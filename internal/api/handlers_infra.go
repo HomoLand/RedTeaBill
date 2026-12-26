@@ -1,0 +1,239 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	promcol "github.com/HomoLand/RedTeaBill/internal/collector/prometheus"
+	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/renewal"
+)
+
+type vpsTrafficView struct {
+	SubscriptionID string  `json:"subscription_id"`
+	Name           string  `json:"name"`
+	Vendor         string  `json:"vendor"`
+	NodeName       string  `json:"node_name"`
+	QuotaGB        float64 `json:"quota_gb"`
+	ResetDay       int     `json:"reset_day"`
+	TrafficMode    string  `json:"traffic_mode"`
+	UsedGB         float64 `json:"used_gb"`
+	PercentUsed    float64 `json:"percent_used"`
+	PeriodStart    string  `json:"period_start"`
+	PeriodEnd      string  `json:"period_end"`
+	SyncedAt       string  `json:"synced_at"`
+	Source         string  `json:"source"`             // provider | prometheus
+	Provider       string  `json:"provider,omitempty"` // aliyun | tencent | virtfusion | virtualizor | prometheus
+}
+
+func (s *Server) buildVPSTrafficViews(ctx context.Context, now time.Time) ([]vpsTrafficView, promcol.TrafficSourceConfig) {
+	vpsSnaps, _ := s.Store.ListLatestVPSTrafficSnapshots(ctx)
+	subs, _ := s.Store.ListSubscriptions(ctx)
+	trafficCfg := s.GetTrafficSourceConfig(ctx)
+
+	snapBySub := map[string]db.VPSTrafficSnapshot{}
+	for _, vs := range vpsSnaps {
+		snapBySub[vs.SubscriptionID] = vs
+	}
+	var vpsList []vpsTrafficView
+	providerSourceIDs := map[string]bool{}
+	panelHosts := map[string]bool{}
+	if trafficCfg.Mode == "provider_first" || trafficCfg.Mode == "provider_only" {
+		if cloudSnaps, err := s.Store.ListLatestCloudSnapshots(ctx); err == nil {
+			for _, cs := range cloudSnaps {
+				if cs.TrafficTotalGB <= 0 {
+					continue
+				}
+				used := math.Max(0, cs.TrafficTotalGB-cs.TrafficRemainingGB)
+				pct := round2((used / cs.TrafficTotalGB) * 100.0)
+				providerSourceIDs[cs.SourceID] = true
+				vpsList = append(vpsList, vpsTrafficView{
+					SubscriptionID: "cloud:" + cs.SourceID,
+					Name:           cs.AccountName,
+					Vendor:         cs.Provider,
+					QuotaGB:        cs.TrafficTotalGB,
+					UsedGB:         round2(used),
+					PercentUsed:    pct,
+					TrafficMode:    "",
+					SyncedAt:       cs.SyncedAt,
+					Source:         "provider",
+					Provider:       cs.Provider,
+				})
+			}
+		}
+		if panelSnaps, err := s.Store.ListPanelTrafficSnapshots(ctx); err == nil {
+			for _, pt := range panelSnaps {
+				providerSourceIDs[pt.SourceID] = true
+				if h := strings.ToLower(strings.TrimSpace(pt.Hostname)); h != "" {
+					panelHosts[h] = true
+				}
+				if nm := strings.ToLower(strings.TrimSpace(pt.ServerName)); nm != "" {
+					panelHosts[nm] = true
+				}
+				vpsList = append(vpsList, vpsTrafficView{
+					SubscriptionID: "panel:" + pt.ID,
+					Name:           pt.ServerName,
+					Vendor:         pt.AccountName,
+					NodeName:       pt.Hostname,
+					QuotaGB:        pt.QuotaGB,
+					UsedGB:         pt.UsedGB,
+					PercentUsed:    pt.PercentUsed,
+					PeriodStart:    pt.PeriodStart,
+					PeriodEnd:      pt.PeriodEnd,
+					TrafficMode:    pt.TrafficMode,
+					SyncedAt:       pt.SyncedAt,
+					Source:         "provider",
+					Provider:       pt.Provider,
+				})
+			}
+		}
+	}
+	if trafficCfg.Mode == "provider_first" || trafficCfg.Mode == "prometheus_only" {
+		for _, sub := range subs {
+			if sub.Status != "active" || sub.Category != "vps" || sub.TrafficQuotaGB <= 0 {
+				continue
+			}
+			if trafficCfg.Mode == "provider_first" {
+				if strings.HasPrefix(sub.ExternalRef, "source:") {
+					rest := strings.TrimPrefix(sub.ExternalRef, "source:")
+					srcID := rest
+					if idx := strings.IndexByte(rest, ':'); idx >= 0 {
+						srcID = rest[:idx]
+					}
+					if providerSourceIDs[srcID] {
+						continue
+					}
+				}
+				if le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity)); le != "" && panelHosts[le] {
+					continue
+				}
+				if nm := strings.ToLower(strings.TrimSpace(sub.Name)); nm != "" && panelHosts[nm] {
+					continue
+				}
+			}
+			ps, pe, _ := promcol.BillingCycleWindow(sub.TrafficResetDay, now)
+			item := vpsTrafficView{
+				SubscriptionID: sub.ID,
+				Name:           sub.Name,
+				Vendor:         sub.Vendor,
+				NodeName:       sub.LinkedEntity,
+				QuotaGB:        sub.TrafficQuotaGB,
+				ResetDay:       sub.TrafficResetDay,
+				TrafficMode:    sub.TrafficMode,
+				PeriodStart:    ps.Format("2006-01-02"),
+				PeriodEnd:      pe.Format("2006-01-02"),
+				Source:         "prometheus",
+				Provider:       "prometheus",
+			}
+			if snap, ok := snapBySub[sub.ID]; ok {
+				item.UsedGB = snap.UsedGB
+				item.PercentUsed = snap.PercentUsed
+				item.SyncedAt = snap.SyncedAt
+			}
+			vpsList = append(vpsList, item)
+		}
+	}
+	sort.Slice(vpsList, func(i, j int) bool { return vpsList[i].PercentUsed > vpsList[j].PercentUsed })
+	if vpsList == nil {
+		vpsList = []vpsTrafficView{}
+	}
+	return vpsList, trafficCfg
+}
+
+func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	baseCur := s.GetBaseCurrency(ctx)
+	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx)
+	doms, _ := s.Store.ListDomainRecords(ctx)
+	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx)
+	allBills, _ := s.Store.ListBills(ctx, "")
+	elecBills := []db.Bill{}
+	for _, b := range allBills {
+		if strings.EqualFold(b.Category, "electricity") {
+			elecBills = append(elecBills, b)
+		}
+	}
+
+	now := time.Now().UTC()
+	type domView struct {
+		db.DomainRecord
+		DaysUntil *int     `json:"days_until"`
+		Status    []string `json:"status"`
+	}
+	domViews := make([]domView, 0, len(doms))
+	for _, d := range doms {
+		var st []string
+		_ = json.Unmarshal([]byte(d.StatusJSON), &st)
+		if st == nil {
+			st = []string{}
+		}
+		var du *int
+		if days, ok := renewal.DaysUntil(d.ExpiresAt, now); ok {
+			du = &days
+		}
+		domViews = append(domViews, domView{DomainRecord: d, DaysUntil: du, Status: st})
+	}
+
+	powerCfg := s.GetPowerSourceConfig(ctx)
+	vpsList, trafficCfg := s.buildVPSTrafficViews(ctx, now)
+
+	tariff := s.GetElectricityTariff(ctx)
+	est := s.ResolveElectricityEstimate(ctx)
+	elecInfo := map[string]any{
+		"kwh_30d":      round2(est.KWh),
+		"cost_30d":     round2(est.Cost),
+		"source":       est.Source,
+		"stale_reason": est.StaleReason,
+		"synced_at":    est.SyncedAt,
+		"last_error":   est.LastError,
+		"breakdown":    est.Breakdown,
+		"currency":     baseCur,
+		"tariff":       tariff,
+		"power_source": powerCfg,
+	}
+
+	if cloudSnaps == nil {
+		cloudSnaps = []db.CloudSnapshot{}
+	}
+	if aiSnaps == nil {
+		aiSnaps = []db.AICreditSnapshot{}
+	}
+	promCfg := s.GetPrometheusConfig(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"base_currency":      baseCur,
+		"cloud_accounts":     cloudSnaps,
+		"domains":            domViews,
+		"ai_credits":         aiSnaps,
+		"electricity":        elecInfo,
+		"electricity_bills":  elecBills,
+		"vps_traffic":        vpsList,
+		"traffic_source":     trafficCfg,
+		"prometheus_enabled": promCfg.Enabled && promCfg.URL != "",
+	})
+}
+
+func (s *Server) handleRDAPSync(w http.ResponseWriter, r *http.Request) {
+	checked, warnings := s.SyncRDAPDomains(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"checked": checked, "warnings": warnings})
+}
+
+func (s *Server) handlePrometheusSync(w http.ResponseWriter, r *http.Request) {
+	if err := s.SyncPrometheus(r.Context()); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	est := s.ResolveElectricityEstimate(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           est.LastError == "",
+		"kwh_30d":      round2(est.KWh),
+		"cost_30d":     round2(est.Cost),
+		"source":       est.Source,
+		"stale_reason": est.StaleReason,
+		"error":        est.LastError,
+	})
+}

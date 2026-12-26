@@ -1,0 +1,535 @@
+package notify
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"text/template"
+	"time"
+
+	"github.com/HomoLand/RedTeaBill/internal/crypto"
+	"github.com/HomoLand/RedTeaBill/internal/currency"
+	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/renewal"
+)
+
+// AlertPayload is the normalized notification payload passed to every notifier channel.
+type AlertPayload struct {
+	RuleType  string `json:"rule_type"`
+	EntityKey string `json:"entity_key"`
+	Severity  string `json:"severity"` // info | warning | critical
+	Title     string `json:"title"`
+	Message   string `json:"message"`
+	Timestamp string `json:"timestamp"`
+}
+
+// ValidateHTTPURL requires an http/https URL with a non-empty host and no CRLF control characters.
+// Private/homelab IP ranges are intentionally allowed.
+func ValidateHTTPURL(raw string) error {
+	if strings.ContainsAny(raw, "\r\n") {
+		return fmt.Errorf("URL must not contain control characters")
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("URL must use http or https with a non-empty host")
+	}
+	return nil
+}
+
+func redactToken(err error, token string) error {
+	if err == nil || token == "" {
+		return err
+	}
+	return fmt.Errorf("%s", strings.ReplaceAll(err.Error(), token, "***"))
+}
+
+// Channel defines the extensible notification backend interface (Telegram, Webhook, Feishu, Bark, Email).
+type Channel interface {
+	Type() string
+	Send(ctx context.Context, payload AlertPayload) error
+}
+
+// TelegramNotifier sends HTML-formatted alerts via Telegram Bot API.
+type TelegramNotifier struct {
+	Client   *http.Client
+	APIBase  string
+	BotToken string
+	ChatID   string
+	ThreadID string
+}
+
+func (t *TelegramNotifier) Type() string { return "telegram" }
+
+func (t *TelegramNotifier) Send(ctx context.Context, p AlertPayload) error {
+	if strings.TrimSpace(t.BotToken) == "" || strings.TrimSpace(t.ChatID) == "" {
+		return fmt.Errorf("telegram bot_token and chat_id are required")
+	}
+	base := strings.TrimRight(t.APIBase, "/")
+	if base == "" {
+		base = "https://api.telegram.org"
+	} else if err := ValidateHTTPURL(base); err != nil {
+		return fmt.Errorf("invalid telegram api_base: %w", err)
+	}
+	icon := "ℹ️"
+	if p.Severity == "warning" {
+		icon = "⚠️"
+	} else if p.Severity == "critical" {
+		icon = "🚨"
+	}
+	text := fmt.Sprintf("%s <b>%s</b>\n%s", icon, html.EscapeString(p.Title), html.EscapeString(p.Message))
+	bodyMap := map[string]any{
+		"chat_id":    t.ChatID,
+		"text":       text,
+		"parse_mode": "HTML",
+	}
+	if strings.TrimSpace(t.ThreadID) != "" {
+		bodyMap["message_thread_id"] = t.ThreadID
+	}
+	b, _ := json.Marshal(bodyMap)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/bot%s/sendMessage", base, t.BotToken), bytes.NewReader(b))
+	if err != nil {
+		return redactToken(err, t.BotToken)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	cli := t.Client
+	if cli == nil {
+		cli = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return redactToken(err, t.BotToken)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 400 {
+		return redactToken(fmt.Errorf("telegram HTTP %d: %s", resp.StatusCode, string(raw)), t.BotToken)
+	}
+	return nil
+}
+
+// WebhookNotifier sends customizable JSON webhooks with optional headers & template.
+type WebhookNotifier struct {
+	Client   *http.Client
+	URL      string
+	Method   string
+	Headers  map[string]string
+	Template string
+}
+
+func (w *WebhookNotifier) Type() string { return "webhook" }
+
+func (w *WebhookNotifier) Send(ctx context.Context, p AlertPayload) error {
+	if strings.TrimSpace(w.URL) == "" {
+		return fmt.Errorf("webhook url is required")
+	}
+	if err := ValidateHTTPURL(w.URL); err != nil {
+		return fmt.Errorf("invalid webhook url: %w", err)
+	}
+	method := strings.ToUpper(strings.TrimSpace(w.Method))
+	if method == "" {
+		method = http.MethodPost
+	}
+	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch {
+		return fmt.Errorf("webhook method must be POST, PUT, or PATCH")
+	}
+	var payloadBytes []byte
+	if strings.TrimSpace(w.Template) != "" {
+		tpl, err := template.New("wh").Parse(w.Template)
+		if err != nil {
+			return fmt.Errorf("invalid webhook template: %w", err)
+		}
+		var buf bytes.Buffer
+		if err := tpl.Execute(&buf, p); err != nil {
+			return fmt.Errorf("render webhook template: %w", err)
+		}
+		payloadBytes = buf.Bytes()
+	} else {
+		payloadBytes, _ = json.Marshal(p)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, w.URL, bytes.NewReader(payloadBytes))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range w.Headers {
+		if strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
+			return fmt.Errorf("invalid webhook header control characters")
+		}
+		if strings.TrimSpace(k) != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	cli := w.Client
+	if cli == nil {
+		cli = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("webhook HTTP %d: %s", resp.StatusCode, string(raw))
+	}
+	return nil
+}
+
+// BuildNotifier constructs a Channel implementation from DB config and decrypted secrets.
+func BuildNotifier(ch db.NotificationChannel, secrets map[string]string, client *http.Client) (Channel, error) {
+	cfg := map[string]any{}
+	if strings.TrimSpace(ch.ConfigJSON) != "" {
+		_ = json.Unmarshal([]byte(ch.ConfigJSON), &cfg)
+	}
+	str := func(k string) string {
+		if v, ok := cfg[k]; ok && v != nil {
+			return strings.TrimSpace(fmt.Sprint(v))
+		}
+		return ""
+	}
+	switch strings.ToLower(ch.Type) {
+	case "telegram":
+		return &TelegramNotifier{
+			Client:   client,
+			APIBase:  str("api_base"),
+			BotToken: secrets["bot_token"],
+			ChatID:   str("chat_id"),
+			ThreadID: str("thread_id"),
+		}, nil
+	case "webhook":
+		hdrs := map[string]string{}
+		if rawHdr, ok := cfg["headers"].(map[string]any); ok {
+			for k, v := range rawHdr {
+				hdrs[k] = fmt.Sprint(v)
+			}
+		}
+		if secHdr := strings.TrimSpace(secrets["auth_header_value"]); secHdr != "" {
+			hdrName := str("auth_header_name")
+			if hdrName == "" {
+				hdrName = "Authorization"
+			}
+			hdrs[hdrName] = secHdr
+		}
+		return &WebhookNotifier{
+			Client:   client,
+			URL:      str("url"),
+			Method:   str("method"),
+			Headers:  hdrs,
+			Template: str("template"),
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported notification channel type: %s", ch.Type)
+	}
+}
+
+// Evaluator evaluates all alert rules against DB state with per-day deduplication.
+type Evaluator struct {
+	Store        *db.DB
+	Cipher       *crypto.Cipher
+	FX           *currency.Service
+	HTTPClient   *http.Client
+	BaseCurrency func(ctx context.Context) string
+	Budget       func(ctx context.Context) float64
+	TotalSpend   func(ctx context.Context) float64
+}
+
+func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
+	rules, err := e.Store.ListAlertRules(ctx)
+	if err != nil {
+		return 0, err
+	}
+	ruleMap := map[string]db.AlertRule{}
+	for _, r := range rules {
+		ruleMap[r.RuleType] = r
+	}
+
+	baseCur := "CNY"
+	if e.BaseCurrency != nil {
+		baseCur = e.BaseCurrency(ctx)
+	}
+	var alerts []AlertPayload
+	ts := now.UTC().Format(time.RFC3339)
+
+	// 1. Expiry reminders (subscriptions & domains)
+	if r, ok := ruleMap["expiry_reminder"]; ok && r.Enabled {
+		daysList := parseDaysThreshold(r.ThresholdJSON, []int{30, 7, 1})
+		maxDay := 0
+		for _, d := range daysList {
+			if d > maxDay {
+				maxDay = d
+			}
+		}
+		if subs, err := e.Store.ListSubscriptions(ctx); err == nil {
+			for _, s := range subs {
+				if s.Status != "active" || s.NextRenewalDate == "" {
+					continue
+				}
+				left, ok := renewal.DaysUntil(s.NextRenewalDate, now)
+				if !ok || left < 0 || left > maxDay {
+					continue
+				}
+				if matchedDay := matchReminderBucket(left, daysList); matchedDay >= 0 {
+					sev := "warning"
+					if left <= 7 {
+						sev = "critical"
+					}
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "expiry_reminder",
+						EntityKey: fmt.Sprintf("sub:%s:d%d", s.ID, matchedDay),
+						Severity:  sev,
+						Title:     fmt.Sprintf("Subscription expiring in %d day(s): %s", left, s.Name),
+						Message:   fmt.Sprintf("%s (%s) renews on %s for %.2f %s", s.Name, s.Vendor, s.NextRenewalDate, s.Amount, s.Currency),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
+		if doms, err := e.Store.ListDomainRecords(ctx); err == nil {
+			for _, dom := range doms {
+				if dom.ExpiresAt == "" {
+					continue
+				}
+				left, ok := renewal.DaysUntil(dom.ExpiresAt, now)
+				if !ok || left < 0 || left > maxDay {
+					continue
+				}
+				if matchedDay := matchReminderBucket(left, daysList); matchedDay >= 0 {
+					sev := "warning"
+					if left <= 7 {
+						sev = "critical"
+					}
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "expiry_reminder",
+						EntityKey: fmt.Sprintf("domain:%s:d%d", dom.Domain, matchedDay),
+						Severity:  sev,
+						Title:     fmt.Sprintf("Domain expiring in %d day(s): %s", left, dom.Domain),
+						Message:   fmt.Sprintf("Domain %s (Registrar: %s) expires on %s", dom.Domain, dom.Registrar, dom.ExpiresAt[:minLen(10, len(dom.ExpiresAt))]),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
+	}
+
+	// 2. Cloud low balance
+	if r, ok := ruleMap["cloud_low_balance"]; ok && r.Enabled {
+		minBal := parseFloatField(r.ThresholdJSON, "min_balance", 100)
+		if snaps, err := e.Store.ListLatestCloudSnapshots(ctx); err == nil {
+			for _, s := range snaps {
+				balBase := e.FX.Convert(s.Balance, s.Currency, baseCur)
+				if s.Balance > 0 && balBase < minBal {
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "cloud_low_balance",
+						EntityKey: "cloud:" + s.SourceID,
+						Severity:  "warning",
+						Title:     fmt.Sprintf("Low cloud balance: %s", s.AccountName),
+						Message:   fmt.Sprintf("%s (%s) balance is %.2f %s (≈ %.2f %s < %.2f %s)", s.AccountName, s.Provider, s.Balance, s.Currency, balBase, baseCur, minBal, baseCur),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
+	}
+
+	// 3. AI low balance (skip usage_only post-paid accounts such as OpenAI org costs without prepaid budget)
+	if r, ok := ruleMap["ai_low_balance"]; ok && r.Enabled {
+		minBal := parseFloatField(r.ThresholdJSON, "min_balance", 30)
+		if snaps, err := e.Store.ListLatestAICreditSnapshots(ctx); err == nil {
+			for _, s := range snaps {
+				if isUsageOnlyExtra(s.ExtraJSON) {
+					continue
+				}
+				balBase := e.FX.Convert(s.RemainingBalance, s.Currency, baseCur)
+				if balBase < minBal {
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "ai_low_balance",
+						EntityKey: "ai:" + s.SourceID,
+						Severity:  "warning",
+						Title:     fmt.Sprintf("Low AI credit balance: %s", s.AccountName),
+						Message:   fmt.Sprintf("%s (%s) balance is %.2f %s (≈ %.2f %s < %.2f %s)", s.AccountName, s.Provider, s.RemainingBalance, s.Currency, balBase, baseCur, minBal, baseCur),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
+	}
+
+	// 4. Monthly budget exceeded
+	if r, ok := ruleMap["monthly_budget_exceeded"]; ok && r.Enabled && e.Budget != nil && e.TotalSpend != nil {
+		pct := parseFloatField(r.ThresholdJSON, "percent", 100)
+		budget := e.Budget(ctx)
+		total := e.TotalSpend(ctx)
+		if budget > 0 && total >= budget*pct/100.0 {
+			alerts = append(alerts, AlertPayload{
+				RuleType:  "monthly_budget_exceeded",
+				EntityKey: "budget:" + now.UTC().Format("2006-01"),
+				Severity:  "critical",
+				Title:     "Monthly FinOps budget exceeded",
+				Message:   fmt.Sprintf("Current spend %.2f %s reached %.1f%% of monthly budget %.2f %s", total, baseCur, (total/budget)*100, budget, baseCur),
+				Timestamp: ts,
+			})
+		}
+	}
+
+	// 5. Data source consecutive sync failures
+	if r, ok := ruleMap["sync_failure"]; ok && r.Enabled {
+		limit := int(parseFloatField(r.ThresholdJSON, "consecutive_failures", 3))
+		if sources, err := e.Store.ListDataSources(ctx); err == nil {
+			for _, ds := range sources {
+				if ds.Enabled && ds.ConsecutiveFailures >= limit {
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "sync_failure",
+						EntityKey: "source:" + ds.ID,
+						Severity:  "critical",
+						Title:     fmt.Sprintf("Data source sync failing: %s", ds.Name),
+						Message:   fmt.Sprintf("%s (%s) failed %d times in a row: %s", ds.Name, ds.Provider, ds.ConsecutiveFailures, ds.LastError),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
+	}
+
+	// 6. VPS monthly traffic high
+	if r, ok := ruleMap["vps_traffic_high"]; ok && r.Enabled {
+		thresh := parseFloatField(r.ThresholdJSON, "percent", 85)
+		if snaps, err := e.Store.ListLatestVPSTrafficSnapshots(ctx); err == nil {
+			for _, v := range snaps {
+				if v.PercentUsed >= thresh {
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "vps_traffic_high",
+						EntityKey: "vps:" + v.SubscriptionID,
+						Severity:  "warning",
+						Title:     fmt.Sprintf("VPS traffic high: %s (%.1f%%)", v.NodeName, v.PercentUsed),
+						Message:   fmt.Sprintf("Node %s used %.2f / %.2f GB (%.1f%% >= %.0f%%)", v.NodeName, v.UsedGB, v.QuotaGB, v.PercentUsed, thresh),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
+		if panelSnaps, err := e.Store.ListPanelTrafficSnapshots(ctx); err == nil {
+			for _, pt := range panelSnaps {
+				if pt.QuotaGB > 0 && pt.PercentUsed >= thresh {
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "vps_traffic_high",
+						EntityKey: "panel:" + pt.SourceID + ":" + pt.ServerID,
+						Severity:  "warning",
+						Title:     fmt.Sprintf("VPS traffic high: %s (%.1f%%)", pt.ServerName, pt.PercentUsed),
+						Message:   fmt.Sprintf("Server %s (%s) used %.2f / %.2f GB (%.1f%% >= %.0f%%)", pt.ServerName, pt.AccountName, pt.UsedGB, pt.QuotaGB, pt.PercentUsed, thresh),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
+	}
+
+	if len(alerts) == 0 {
+		return 0, nil
+	}
+
+	channels, err := e.Store.ListNotificationChannels(ctx)
+	if err != nil {
+		return 0, err
+	}
+	dedupDate := now.UTC().Format("2006-01-02")
+	sentCount := 0
+
+	for _, ch := range channels {
+		if !ch.Enabled {
+			continue
+		}
+		secrets, _ := e.Cipher.DecryptMap(ch.SecretsEnc)
+		notifier, err := BuildNotifier(ch, secrets, e.HTTPClient)
+		if err != nil {
+			continue
+		}
+		for _, alert := range alerts {
+			dup, err := e.Store.HasAlertLogToday(ctx, alert.RuleType, alert.EntityKey, dedupDate, ch.ID)
+			if err != nil || dup {
+				continue
+			}
+			sendErr := notifier.Send(ctx, alert)
+			status := "sent"
+			errTxt := ""
+			if sendErr != nil {
+				status = "failed"
+				errTxt = sendErr.Error()
+			} else {
+				sentCount++
+			}
+			_ = e.Store.InsertAlertLog(ctx, &db.AlertLog{
+				RuleType:  alert.RuleType,
+				EntityKey: alert.EntityKey,
+				DedupDate: dedupDate,
+				Severity:  alert.Severity,
+				Title:     alert.Title,
+				Message:   alert.Message,
+				ChannelID: ch.ID,
+				Status:    status,
+				ErrorText: errTxt,
+			})
+		}
+	}
+	return sentCount, nil
+}
+
+func parseDaysThreshold(raw string, def []int) []int {
+	var obj struct {
+		Days []int `json:"days"`
+	}
+	if json.Unmarshal([]byte(raw), &obj) == nil && len(obj.Days) > 0 {
+		return obj.Days
+	}
+	return def
+}
+
+func matchReminderBucket(daysLeft int, buckets []int) int {
+	best := -1
+	for _, b := range buckets {
+		if daysLeft <= b {
+			if best == -1 || b < best {
+				best = b
+			}
+		}
+	}
+	return best
+}
+
+func parseFloatField(raw, key string, def float64) float64 {
+	m := map[string]any{}
+	if json.Unmarshal([]byte(raw), &m) == nil {
+		if v, ok := m[key].(float64); ok {
+			return v
+		}
+	}
+	return def
+}
+
+func isUsageOnlyExtra(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	var obj struct {
+		UsageOnly bool `json:"usage_only"`
+	}
+	if json.Unmarshal([]byte(raw), &obj) == nil {
+		return obj.UsageOnly
+	}
+	return false
+}
+
+func minLen(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

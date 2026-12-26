@@ -1,0 +1,102 @@
+import type { Lang } from '../../i18n/dict'
+import type { ToastFn } from '../../components/FluentUI'
+
+export type NotifyFn = (
+  text: string,
+  variant?: 'info' | 'success' | 'warning' | 'error'
+) => void
+
+export interface GeneralSettings {
+  base_currency: string
+  monthly_budget: number
+  redtea_unit_price_cny?: number
+  redtea_rate_to_usd?: number
+  redtea_unit_price_base?: number
+}
+
+export interface FXRateItem {
+  currency: string
+  rate_to_usd: number
+  manual_override?: number | null
+  is_override: boolean
+}
+
+export interface PrometheusSettings {
+  enabled: boolean
+  url: string
+  auth_type: 'none' | 'basic' | 'bearer' | string
+  username: string
+  password: string
+  bearer_token: string
+}
+
+export interface PowerSourceSettings {
+  mode: 'prometheus_fallback' | 'prometheus' | 'static' | 'manual' | string
+  promql_expr: string
+  static_watts: number
+}
+
+export interface TrafficSourceSettings {
+  mode: 'provider_first' | 'prometheus_only' | 'provider_only' | string
+  vps_tx_expr: string
+  vps_rx_expr: string
+}
+
+export interface ElectricityTariffTier {
+  up_to_kwh: number
+  rate: number
+}
+
+export interface ElectricityTariff {
+  mode: 'flat' | 'tiered' | string
+  flat_rate: number
+  tiers: ElectricityTariffTier[]
+  currency?: string
+}
+
+export interface LLMSettings {
+  enabled: boolean
+  provider: 'openai' | 'gemini' | string
+  base_url: string
+  model: string
+  api_key: string
+  supports_vision: boolean
+  source_id?: string
+}
+
+export interface AISourceOption {
+  id: string
+  name: string
+  provider: string
+  category?: string
+  config_json?: string
+  masked_secrets?: Record<string, string>
+}
+
+export interface SSOSettings {
+  mode: 'disabled' | 'header' | 'oidc' | string
+  header_user?: string
+  trusted_proxies?: string
+  display_name?: string
+  oidc_issuer?: string
+  oidc_client_id?: string
+  oidc_client_secret?: string
+}
+
+export interface MetricsAuthSettings {
+  mode: 'none' | 'bearer' | string
+  bearer_token?: string
+}
+
+export interface AuthSettings {
+  sso: SSOSettings
+  metrics: MetricsAuthSettings
+}
+
+export interface APITokenItem {
+  id: string
+  name: string
+  token_prefix: string
+  revoked_at?: string | null
+  created_at?: string
+}

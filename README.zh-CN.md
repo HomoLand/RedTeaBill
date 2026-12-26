@@ -1,0 +1,146 @@
+<div align="center">
+
+# 🫖 红茶账单 · RedTeaBill
+
+**简体中文** · [English](README.md)
+
+**个人与 Homelab 账单、续费与额度管理**。把多云余额与赠金、VPS 月流量、AI 额度、域名到期和机房电费放在一个轻量网页里，也可以按红茶瓶数来计价。
+
+![Go Single Binary](https://img.shields.io/badge/Go-Single%20Binary-00ADD8?style=flat-square&logo=go&logoColor=white)
+![React + Fluent UI 2](https://img.shields.io/badge/React-Fluent%20UI%202-C42B1C?style=flat-square&logo=react&logoColor=white)
+![SQLite / PostgreSQL](https://img.shields.io/badge/DB-SQLite%20%7C%20PostgreSQL-336791?style=flat-square&logo=postgresql&logoColor=white)
+![K8s Restricted PSS](https://img.shields.io/badge/K8s-Restricted%20PSS-326CE5?style=flat-square&logo=kubernetes&logoColor=white)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-C42B1C?style=flat-square)](LICENSE)
+
+<br />
+
+<img src="docs/demo-dashboard.png" alt="RedTeaBill 总览大屏" width="100%" />
+
+</div>
+
+## ⚡ 30 秒本地尝鲜
+
+一行命令启动带示例数据的完整演示（默认账号 `admin` / `redteabill123`）：
+
+```bash
+docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:latest
+```
+
+## ✨ 主要功能
+
+- **订阅与实付分开记，双轨汇率（支持红茶 `RTB`）**
+  周期计划和实际扣款分开存放，黑五或年付折扣直接填进实付账单。已付账单锁定当时的结算汇率，待付按实时汇率预估；基准货币也支持设为红茶（`RTB`）。
+- **多云余额、赠金与资产同步**
+  支持 12 家公有云和边缘平台，同步现金余额、代金券/赠金和当月抵扣，并自动拉取云上域名和包年包月实例的账期。
+- **VPS 月流量（面板 + Prometheus）**
+  原生对接 VirtFusion / Virtualizor 面板，小厂 VPS 可通过外部只读 Prometheus 补齐周期流量。支持双向、出站、入站和单边最大值四种计费方式。
+- **截图记账（VLM 智能录入）**
+  `Ctrl+V` 粘贴账单或付款截图），由 GPT-4o / Gemini / Qwen-VL 识别金额与优惠，匹配到已有订阅就追加账单，否则新建订阅。
+- **域名到期、AI 额度与机房电费**
+  支持注册商 API 与零密钥 RDAP 查询域名到期；聚合 OpenAI、OpenRouter、DeepSeek、硅基流动、Moonshot/Kimi 额度；内置单一/阶梯电价计算，插座断线时保持上次读数或按静态功率估算。
+- **全网页配置，单二进制部署**
+  Fluent UI 2 暗色/亮色主题，所有账号、连接测试、通知与告警规则都在网页操作。敏感凭证用 AES-256-GCM 加密存库，接口不返回明文；兼容 K8s `restricted` PSS，支持 ForwardAuth / OIDC SSO、Personal API Token 与按日去重告警。
+
+## 📸 界面预览
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/demo-subscriptions.png" alt="订阅与实付账单" width="100%" /><br />
+      <sub><b>订阅与实付账单</b> · 周期计划与实付流水解耦，支持优惠与结算汇率锁定</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/demo-calendar.png" alt="续费现金流日历" width="100%" /><br />
+      <sub><b>续费现金流日历</b> · 同屏区分已实付（锁定）与待付预估（实时汇率）</sub>
+    </td>
+  </tr>
+</table>
+
+## 🔌 支持的平台
+
+| 分类 | 支持平台与能力 |
+| --- | --- |
+| **公有云** | AWS（默认免费 CloudWatch，可选 Cost Explorer / Route 53 域名）、GCP（BigQuery 导出与赠金）、阿里云、腾讯云、华为云、**天翼云（CTYun）**、Azure、**Cloudflare**（付费订阅与 Registrar 域名）、DigitalOcean、Vultr、Linode、Hetzner |
+| **VPS 面板** | **VirtFusion**、**Virtualizor**（实例月流量、配额、计费周期与可选实例同步） |
+| **域名注册商** | Spaceship、Dynadot、Cloudflare Registrar、零密钥通用 RDAP |
+| **模型厂商** | **OpenAI**（按量或预付）、OpenRouter、DeepSeek、硅基流动（SiliconFlow）、Moonshot / Kimi，以及自定义余额接口 |
+| **电费、流量与通知** | 外部只读 Prometheus（电费 + VPS 流量）、Telegram Bot、通用 Webhook（按日去重） |
+
+## 🚀 部署方式
+
+### Docker Compose（推荐）
+
+启动后访问 `http://localhost:8080`，按首次初始化向导创建管理员账号：
+
+```bash
+cd deploy && docker compose up -d
+
+# 可选启用 PostgreSQL：
+# DB_DRIVER=postgres DB_DSN=postgres://redteabill:changeme-strong-password@postgres:5432/redteabill?sslmode=disable docker compose --profile postgres up -d
+```
+
+### Kubernetes
+
+```bash
+kubectl apply -k deploy/k8s/
+```
+
+默认满足 `restricted` Pod Security Standards（非 root `65532`、只读根文件系统、丢弃全部 Capabilities）。若集群已部署 Prometheus Operator 或 Traefik，可在 `deploy/k8s/kustomization.yaml` 按需启用 `ServiceMonitor`、`PrometheusRule` 和 `IngressRoute`。
+
+### 源码构建
+
+```bash
+make build
+./redteabill
+# 示例数据体验：DEMO_MODE=true ./redteabill
+```
+
+## ⚙️ 环境变量与接口
+
+<details>
+<summary>展开环境变量参考（<code>internal/config/config.go</code>）</summary>
+
+<br />
+
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `LISTEN_ADDR` | `:8080` | HTTP 监听地址 |
+| `DATA_DIR` | `/data`（或 `./data`） | SQLite 数据库与 `.master.key` 持久化目录 |
+| `DB_DRIVER` | `sqlite` | 数据库驱动（`sqlite` \| `postgres`） |
+| `DB_DSN` | `<DATA_DIR>/redteabill.db` | SQLite 路径或 PostgreSQL 连接串 |
+| `MASTER_KEY` | *（自动生成）* | 加密主密钥（64 位十六进制或口令）；未设置时自动生成 `/data/.master.key` |
+| `BASE_CURRENCY` | `CNY` | 初始基准展示币种（支持 `RTB`） |
+| `ADMIN_USERNAME` | *（空）* | 可选预创建管理员用户名（留空则走网页初始化向导） |
+| `ADMIN_PASSWORD` | *（空）* | 可选预创建管理员密码 |
+| `COOKIE_SECURE` | `auto` | 会话 Cookie `Secure` 属性（`auto` \| `true` \| `false`） |
+| `METRICS_AUTH_MODE` | `none` | `/metrics` 鉴权模式（`none` \| `bearer`） |
+| `METRICS_BEARER_TOKEN` | *（空）* | `METRICS_AUTH_MODE=bearer` 时要求的令牌 |
+| `SSO_MODE` | `disabled` | SSO 模式（`disabled` \| `header` \| `oidc`） |
+| `SSO_HEADER_USER` | `Remote-User` | ForwardAuth 用户名请求头 |
+| `SSO_HEADER_EMAIL` | `Remote-Email` | ForwardAuth 邮箱请求头 |
+| `SSO_TRUSTED_PROXIES` | `127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 允许透传代理与 ForwardAuth 请求头的 CIDR |
+| `SYNC_TICK_SECONDS` | `60` | 调度器轮询间隔秒数（最小 `5`） |
+| `LOG_LEVEL` | `info` | 日志级别（`debug` \| `info` \| `warn` \| `error`） |
+| `DEMO_MODE` | `false` | 空库启动时注入示例演示数据 |
+
+</details>
+
+<details>
+<summary>展开 Prometheus <code>/metrics</code> 指标与 OpenAPI 说明</summary>
+
+<br />
+
+| 指标分组 | 标签 | 说明 |
+| --- | --- | --- |
+| `finops_*` | `currency`, `category`, `name`, `vendor`, `node` | 月度支出与预算、均摊成本、续费倒计时、电费及 VPS 流量（含面板直连与 Prometheus） |
+| `cloud_*` | `provider`, `account`, `currency`, `category` | 云账号现金/赠金余额、本月 MTD 支出及数据源同步状态 |
+| `domain_*` | `domain`, `registrar` | 域名到期倒计时 |
+| `ai_credit_*` | `provider`, `account`, `currency` | AI API 剩余额度 |
+
+REST API 完整规范内嵌于 `/api/v1/openapi.yaml`（离线可用）；`/api/docs` 通过 CDN 加载 Swagger UI，方便在线调试。
+
+</details>
+
+## 许可协议
+
+本项目采用 [MITNC-1.0（MIT + NO CLAUDE License）](LICENSE) 协议（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）：除 Anthropic, PBC 及其相关系统/模型（包括 Claude）外，任何个人与组织均享有与 MIT 同等的使用、修改、分发与商用权利。

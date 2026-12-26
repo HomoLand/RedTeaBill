@@ -1,0 +1,45 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: redteabill-alerts
+  namespace: redteabill
+  labels:
+    app.kubernetes.io/name: redteabill
+    # Adjust to match your Prometheus Operator ruleSelector:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: redteabill.finops
+      rules:
+        - alert: RedTeaBillBudgetExceeded
+          expr: finops_monthly_budget > 0 and finops_monthly_total_cost > finops_monthly_budget
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Monthly FinOps budget exceeded"
+            description: "Total monthly spend ({{ $value }}) exceeded configured budget."
+        - alert: RedTeaBillDomainExpiringSoon
+          expr: domain_days_until_expiry < 7 and domain_days_until_expiry >= 0
+          for: 1h
+          labels:
+            severity: critical
+          annotations:
+            summary: "Domain {{ $labels.domain }} expires in {{ $value }} days"
+            description: "Registrar: {{ $labels.registrar }}"
+        - alert: RedTeaBillSourceSyncFailed
+          expr: cloud_source_sync_success == 0
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Data source sync failed: {{ $labels.account }} ({{ $labels.provider }})"
+            description: "Category {{ $labels.category }} has been failing sync for over 2 hours."
+        - alert: RedTeaBillVPSTrafficHigh
+          expr: finops_vps_traffic_usage_ratio >= 0.85
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "VPS node {{ $labels.node }} traffic usage >= 85%"
+            description: "Current usage ratio is {{ $value | humanizePercentage }}."

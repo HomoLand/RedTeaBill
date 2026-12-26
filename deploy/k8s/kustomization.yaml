@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: redteabill
+resources:
+  - namespace.yaml
+  - pvc.yaml
+  - configmap.yaml
+  # Create `redteabill-secret` once (imperatively or copy secret.example.yaml -> secret.yaml)
+  # so subsequent `kubectl apply -k` runs never overwrite live secrets with empty strings:
+  # - secret.yaml
+  - deployment.yaml
+  - service.yaml
+  # Optional CRDs (uncomment if Prometheus Operator / Traefik CRDs are installed):
+  # - servicemonitor.yaml
+  # - prometheusrule.yaml
+  # - ingressroute.yaml

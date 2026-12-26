@@ -1,0 +1,35 @@
+# Example Traefik IngressRoute with optional Authentik/Authelia ForwardAuth middleware.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redteabill-forwardauth
+  namespace: redteabill
+spec:
+  forwardAuth:
+    address: http://authelia.auth.svc.cluster.local:9091/api/verify?rd=https://auth.example.com
+    trustForwardHeader: true
+    authResponseHeaders:
+      - Remote-User
+      - Remote-Email
+      - Remote-Name
+      - Remote-Groups
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: redteabill
+  namespace: redteabill
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`bill.example.com`)
+      kind: Rule
+      # Uncomment to protect with Authentik / Authelia SSO ForwardAuth:
+      # middlewares:
+      #   - name: redteabill-forwardauth
+      services:
+        - name: redteabill
+          port: 8080
+  tls:
+    secretName: bill-example-com-tls

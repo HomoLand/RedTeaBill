@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redteabill-config
+  namespace: redteabill
+  labels:
+    app.kubernetes.io/name: redteabill
+data:
+  LISTEN_ADDR: ":8080"
+  DATA_DIR: "/data"
+  TMPDIR: "/tmp"
+  DB_DRIVER: "sqlite"
+  DB_DSN: "/data/redteabill.db"
+  BASE_CURRENCY: "CNY"
+  COOKIE_SECURE: "auto"
+  METRICS_AUTH_MODE: "none"
+  SSO_MODE: "disabled"
+  SSO_HEADER_USER: "Remote-User"
+  SSO_HEADER_EMAIL: "Remote-Email"
+  SSO_TRUSTED_PROXIES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+  SYNC_TICK_SECONDS: "60"
+  LOG_LEVEL: "info"

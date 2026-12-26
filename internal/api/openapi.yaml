@@ -1,0 +1,468 @@
+openapi: 3.1.0
+info:
+  title: RedTeaBill API
+  version: 1.0.0
+  description: Self-hosted personal & homelab billing, multi-cloud & voucher/credit tracking (including Cloudflare paid plans and CTYun), VPS panel traffic (VirtFusion/Virtualizor), domain renewals, AI credits/usage (including OpenAI), decoupled power/traffic sources, and subscription management platform.
+servers:
+  - url: /
+security:
+  - cookieAuth: []
+  - bearerToken: []
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: redteabill_session
+    bearerToken:
+      type: http
+      scheme: bearer
+      description: Personal API Token prefixed with rtb_
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: Service healthy
+  /metrics:
+    get:
+      summary: Native Prometheus metrics exposition
+      description: Low-cardinality metrics (finops_*, cloud_account_balance, cloud_credit_balance, cloud_mtd_spend, domain_*, ai_credit_*).
+      responses:
+        "200":
+          description: Prometheus text exposition format
+  /api/v1/auth/status:
+    get:
+      summary: Auth & first-run setup status
+      security: []
+      responses:
+        "200":
+          description: Status payload
+  /api/v1/auth/setup:
+    post:
+      summary: Create initial administrator account
+      security: []
+      responses:
+        "200":
+          description: Admin initialized
+  /api/v1/auth/login:
+    post:
+      summary: Login with local username & password
+      security: []
+      responses:
+        "200":
+          description: Session cookie issued
+  /api/v1/auth/logout:
+    post:
+      summary: Clear current session
+      responses:
+        "200":
+          description: Logged out
+  /api/v1/auth/me:
+    get:
+      summary: Current authenticated user metadata
+      responses:
+        "200":
+          description: Current user
+  /api/v1/auth/password:
+    put:
+      summary: Change local password and rotate active sessions
+      responses:
+        "200":
+          description: Password updated
+  /api/v1/tokens:
+    get:
+      summary: List personal API tokens
+      responses:
+        "200":
+          description: Token metadata list
+    post:
+      summary: Issue a new personal API token (shown once)
+      responses:
+        "201":
+          description: Newly created token
+  /api/v1/tokens/{id}:
+    delete:
+      summary: Revoke a personal API token
+      responses:
+        "200":
+          description: Token revoked
+  /api/v1/dashboard/overview:
+    get:
+      summary: All-in FinOps KPIs (supports RTB black-tea bottle currency), expiring alerts, category share, top vendors, 12m history
+      responses:
+        "200":
+          description: Dashboard overview including redtea_unit_price
+  /api/v1/dashboard/calendar:
+    get:
+      summary: Monthly cashflow calendar combining locked paid bills and live-FX pending renewals
+      parameters:
+        - name: year
+          in: query
+          schema: { type: integer }
+        - name: month
+          in: query
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Calendar events, paid_events, paid_total, pending_total, and month_total
+  /api/v1/infrastructure/overview:
+    get:
+      summary: Domain renewals (RDAP & registrar), AI credits/usage, Electricity & VPS traffic overview
+      responses:
+        "200":
+          description: Infrastructure overview
+  /api/v1/prometheus/sync:
+    post:
+      summary: Trigger immediate Prometheus power & VPS traffic sync
+      responses:
+        "200":
+          description: Sync status and resolved electricity source
+  /api/v1/sources/providers:
+    get:
+      summary: List supported collector provider schemas for the UI wizard
+      responses:
+        "200":
+          description: Provider metadata
+  /api/v1/sources:
+    get:
+      summary: List configured data sources (secrets always masked)
+      responses:
+        "200":
+          description: Masked data sources
+    post:
+      summary: Create a new encrypted data source
+      responses:
+        "201":
+          description: Created data source
+  /api/v1/sources/test:
+    post:
+      summary: Test connection and preview live balance/billing data
+      responses:
+        "200":
+          description: Test result with latency and preview
+  /api/v1/sources/{id}:
+    get:
+      summary: Get one configured data source (secrets masked)
+      responses:
+        "200":
+          description: Masked data source
+    put:
+      summary: Update a data source (masked placeholders preserve existing secrets)
+      responses:
+        "200":
+          description: Updated data source
+    delete:
+      summary: Delete a data source and cascade its snapshots
+      responses:
+        "200":
+          description: Deleted
+  /api/v1/sources/{id}/sync:
+    post:
+      summary: Trigger manual sync for a data source
+      responses:
+        "200":
+          description: Sync result
+  /api/v1/sources/sync-all:
+    post:
+      summary: Trigger manual sync for all enabled data sources and Prometheus
+      responses:
+        "200":
+          description: Batch sync summary
+  /api/v1/subscriptions:
+    get:
+      summary: List recurring subscriptions & fixed assets (includes auto-synced cloud assets with external_ref)
+      responses:
+        "200":
+          description: Subscriptions list
+    post:
+      summary: Create subscription or fixed asset entry
+      responses:
+        "201":
+          description: Created subscription
+  /api/v1/subscriptions/{id}:
+    get:
+      summary: Get one subscription
+      responses:
+        "200":
+          description: Subscription record
+    put:
+      summary: Update a subscription
+      responses:
+        "200":
+          description: Updated subscription
+    delete:
+      summary: Delete a subscription
+      responses:
+        "200":
+          description: Deleted
+  /api/v1/subscriptions/{id}/renew:
+    post:
+      summary: Roll over next renewal date (leap-year safe) and record actual bill (supports discounts & FX locking)
+      responses:
+        "200":
+          description: Renewed subscription and bill record
+  /api/v1/bills:
+    get:
+      summary: List actual paid bills (including category=electricity with usage_kwh) with locked historical FX summary and live pending estimate
+      parameters:
+        - name: subscription_id
+          in: query
+          schema: { type: string }
+        - name: month
+          in: query
+          schema: { type: string }
+        - name: category
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Bills list with base_currency, redtea_unit_price, fx_rate, fx_source, locked totals, month_pending_estimate, and month_projected_total
+    post:
+      summary: Create a standalone or subscription-linked bill (supports category=electricity, usage_kwh, optional fx_rate/base_amount/base_currency lock)
+      responses:
+        "201":
+          description: Created bill
+  /api/v1/bills/{id}:
+    put:
+      summary: Update an actual bill record (preserves locked fx_rate/base_amount when omitted)
+      responses:
+        "200":
+          description: Updated bill
+    delete:
+      summary: Delete an actual bill record
+      responses:
+        "200":
+          description: Deleted bill
+  /api/v1/subscriptions/export:
+    get:
+      summary: Export subscriptions as JSON or CSV
+      parameters:
+        - name: format
+          in: query
+          schema: { type: string, enum: [json, csv] }
+      responses:
+        "200":
+          description: Exported file
+  /api/v1/subscriptions/import:
+    post:
+      summary: Batch import subscriptions from JSON or CSV
+      responses:
+        "200":
+          description: Import count
+  /api/v1/llm/parse-subscription:
+    post:
+      summary: Context-aware multimodal LLM smart entry routing existing matches to add_bill and new items to create_subscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                text:
+                  type: string
+                images:
+                  type: array
+                  maxItems: 4
+                  items:
+                    type: object
+                    properties:
+                      mime_type:
+                        type: string
+                        enum: [image/png, image/jpeg, image/webp, image/gif]
+                      data:
+                        type: string
+                        description: Base64-encoded raster image (max 5 MiB decoded)
+      responses:
+        "200":
+          description: Parsed smart-entry draft with action (create_subscription or add_bill), optional matched_subscription, and bill discount fields
+        "400":
+          description: Empty input, invalid image, or vision disabled (supports_vision=false)
+  /api/v1/settings/prometheus:
+    get:
+      summary: Get Prometheus connection settings (secrets masked)
+      responses:
+        "200":
+          description: Connection settings
+    put:
+      summary: Update Prometheus connection settings
+      responses:
+        "200":
+          description: Updated settings
+  /api/v1/settings/prometheus/test:
+    post:
+      summary: Test Prometheus connectivity using vector(1)
+      responses:
+        "200":
+          description: Connectivity test result
+  /api/v1/settings/power-source:
+    get:
+      summary: Get homelab electricity collection strategy
+      responses:
+        "200":
+          description: Power source config
+    put:
+      summary: Update homelab electricity collection strategy
+      responses:
+        "200":
+          description: Updated power source config
+  /api/v1/settings/power-source/test:
+    post:
+      summary: Test electricity PromQL expression and estimate monthly cost
+      responses:
+        "200":
+          description: Sampled kWh and estimated cost
+  /api/v1/settings/traffic-source:
+    get:
+      summary: Get VPS traffic collection strategy
+      responses:
+        "200":
+          description: Traffic source config
+    put:
+      summary: Update VPS traffic collection strategy
+      responses:
+        "200":
+          description: Updated traffic source config
+  /api/v1/settings/electricity:
+    get:
+      summary: Get flat/tiered electricity tariff
+      responses:
+        "200":
+          description: Electricity tariff
+    put:
+      summary: Update flat/tiered electricity tariff
+      responses:
+        "200":
+          description: Updated tariff
+  /api/v1/settings/llm:
+    get:
+      summary: Get LLM smart entry settings (including optional source_id & supports_vision flag; API key masked)
+      responses:
+        "200":
+          description: LLM configuration
+    put:
+      summary: Update LLM smart entry settings (enabled, provider, base_url, model, api_key, optional AI source_id reuse, supports_vision)
+      responses:
+        "200":
+          description: Updated LLM configuration
+  /api/v1/settings/llm/test:
+    post:
+      summary: Test LLM smart entry connectivity with a sample prompt
+      responses:
+        "200":
+          description: Test result
+  /api/v1/settings/auth:
+    get:
+      summary: Get SSO and /metrics auth settings (secrets masked)
+      responses:
+        "200":
+          description: Auth settings
+    put:
+      summary: Update SSO and /metrics auth settings
+      responses:
+        "200":
+          description: Updated auth settings
+  /api/v1/domains/rdap-sync:
+    post:
+      summary: Run zero-key RFC 7480 RDAP check on all tracked domains
+      responses:
+        "200":
+          description: Check summary
+  /api/v1/notifications/channels:
+    get:
+      summary: List notification channels (masked secrets)
+      responses:
+        "200":
+          description: Channels list
+    post:
+      summary: Create Telegram or Webhook notification channel
+      responses:
+        "201":
+          description: Created channel
+  /api/v1/notifications/channels/{id}:
+    put:
+      summary: Update a notification channel
+      responses:
+        "200":
+          description: Updated channel
+    delete:
+      summary: Delete a notification channel
+      responses:
+        "200":
+          description: Deleted
+  /api/v1/notifications/channels/test:
+    post:
+      summary: Test an unsaved notification channel configuration
+      responses:
+        "200":
+          description: Test status
+  /api/v1/notifications/channels/{id}/test:
+    post:
+      summary: Send test notification through configured channel
+      responses:
+        "200":
+          description: Test status
+  /api/v1/alerts/rules:
+    get:
+      summary: List alert rules & thresholds
+      responses:
+        "200":
+          description: Rules list
+    put:
+      summary: Update alert rules & thresholds
+      responses:
+        "200":
+          description: Updated rules
+  /api/v1/alerts/evaluate:
+    post:
+      summary: Evaluate all alert rules immediately with daily deduplication
+      responses:
+        "200":
+          description: Number of alerts dispatched
+  /api/v1/alerts/logs:
+    get:
+      summary: List recent alert dispatch logs
+      responses:
+        "200":
+          description: Alert logs
+  /api/v1/settings/general:
+    get:
+      summary: Get base currency (including RTB), monthly budget, and redtea_unit_price_cny
+      responses:
+        "200":
+          description: General settings including redtea_rate_to_usd and redtea_unit_price_base
+    put:
+      summary: Update base currency, monthly budget, and redtea_unit_price_cny
+      responses:
+        "200":
+          description: Updated general settings
+  /api/v1/currency/rates:
+    get:
+      summary: List FX rates and manual overrides
+      responses:
+        "200":
+          description: Rates list
+  /api/v1/currency/sync:
+    post:
+      summary: Refresh live FX rates from upstream API
+      responses:
+        "200":
+          description: Refreshed rates
+  /api/v1/currency/override:
+    put:
+      summary: Set or clear manual FX rate override
+      responses:
+        "200":
+          description: Updated rates
+  /api/v1/backup/export:
+    get:
+      summary: Download JSON backup (secrets masked)
+      responses:
+        "200":
+          description: Backup file

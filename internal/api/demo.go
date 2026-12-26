@@ -1,0 +1,425 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"time"
+
+	promcol "github.com/HomoLand/RedTeaBill/internal/collector/prometheus"
+	"github.com/HomoLand/RedTeaBill/internal/db"
+)
+
+// SeedDemoData populates realistic sample FinOps data for live demos when DB is empty.
+// It is strictly idempotent and never overwrites existing user or subscription data.
+func (s *Server) SeedDemoData(ctx context.Context) error {
+	userCount, err := s.Store.CountUsers(ctx)
+	if err != nil {
+		return err
+	}
+	existingSubs, err := s.Store.ListSubscriptions(ctx)
+	if err != nil {
+		return err
+	}
+	if userCount > 0 || len(existingSubs) > 0 {
+		slog.Info("demo seed skipped: database already initialized")
+		return nil
+	}
+
+	// Demo admin credentials: admin / redteabill123
+	if err := s.Auth.BootstrapAdmin(ctx, "admin", "redteabill123"); err != nil {
+		return err
+	}
+	_ = s.Store.SetSetting(ctx, "base_currency", "CNY", false)
+	_ = s.Store.SetSetting(ctx, "monthly_budget", "1600.00", false)
+
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+	day := func(offset int) string {
+		return now.AddDate(0, 0, offset).Format("2006-01-02")
+	}
+
+	// 1. Seed 10 realistic subscriptions (including 3 expiring <=7d, 3 in 9-24d, and 3 VPS w/ traffic quotas)
+	subs := []*db.Subscription{
+		{
+			Name: "GreenCloud Tokyo JP", Category: "vps", Vendor: "greencloudvps",
+			BillingType: "fixed", Currency: "USD", Amount: 25, BillingCycle: "annual",
+			NextRenewalDate: day(4), AutoRenew: false, Status: "active",
+			LinkedEntity: "jp-tyo-01", TrafficQuotaGB: 1000, TrafficResetDay: 15, TrafficMode: "both",
+			Tags: []string{"homelab", "jp", "proxy"}, Notes: "Softbank线路 2C2G",
+		},
+		{
+			Name: "GGY Hong Kong Edge", Category: "vps", Vendor: "ggy",
+			BillingType: "fixed", Currency: "CNY", Amount: 68, BillingCycle: "monthly",
+			NextRenewalDate: day(12), AutoRenew: true, Status: "active",
+			LinkedEntity: "hk-edge-02", TrafficQuotaGB: 800, TrafficResetDay: 1, TrafficMode: "both",
+			Tags: []string{"edge", "hk"}, Notes: "K3s edge gateway node",
+		},
+		{
+			Name: "Hetzner Falkenstein", Category: "vps", Vendor: "hetzner",
+			BillingType: "fixed", Currency: "EUR", Amount: 4.51, BillingCycle: "monthly",
+			NextRenewalDate: day(21), AutoRenew: true, Status: "active",
+			LinkedEntity: "de-fsn-01", TrafficQuotaGB: 2000, TrafficResetDay: 1, TrafficMode: "tx",
+			Tags: []string{"eu", "backup"}, Notes: "Offsite BorgBackup & monitoring",
+		},
+		{
+			Name: "redteabill.dev", Category: "domain", Vendor: "Cloudflare Registrar",
+			BillingType: "fixed", Currency: "USD", Amount: 12.18, BillingCycle: "annual",
+			NextRenewalDate: day(6), AutoRenew: true, Status: "active",
+			LinkedEntity: "redteabill.dev", Tags: []string{"domain", "prod"}, Notes: "Primary demo domain",
+		},
+		{
+			Name: "homelab.org", Category: "domain", Vendor: "Spaceship",
+			BillingType: "fixed", Currency: "USD", Amount: 9.88, BillingCycle: "annual",
+			NextRenewalDate: day(24), AutoRenew: true, Status: "active",
+			LinkedEntity: "homelab.org", Tags: []string{"domain", "internal"},
+		},
+		{
+			Name: "Claude Pro", Category: "ai_member", Vendor: "Anthropic",
+			BillingType: "fixed", Currency: "USD", Amount: 20, BillingCycle: "monthly",
+			NextRenewalDate: day(2), AutoRenew: true, Status: "active",
+			Tags: []string{"ai", "coding"},
+		},
+		{
+			Name: "ChatGPT Plus", Category: "ai_member", Vendor: "OpenAI",
+			BillingType: "fixed", Currency: "USD", Amount: 20, BillingCycle: "monthly",
+			NextRenewalDate: day(16), AutoRenew: true, Status: "active",
+			Tags: []string{"ai", "daily"},
+		},
+		{
+			Name: "中国电信千兆宽带", Category: "telecom", Vendor: "China Telecom",
+			BillingType: "fixed", Currency: "CNY", Amount: 199, BillingCycle: "monthly",
+			NextRenewalDate: day(9), AutoRenew: true, Status: "active",
+			LinkedEntity: "broadband-home", Tags: []string{"isp", "home"}, Notes: "1000M 下行 / 100M 上行，公网 IPv4",
+		},
+		{
+			Name: "Apple One Premier", Category: "media", Vendor: "Apple",
+			BillingType: "fixed", Currency: "HKD", Amount: 228, BillingCycle: "monthly",
+			NextRenewalDate: day(27), AutoRenew: true, Status: "active",
+			Tags: []string{"family", "icloud"},
+		},
+		{
+			Name: "PVE 服务器硬件摊销 (36m)", Category: "hardware", Vendor: "Minisforum / Intel",
+			BillingType: "prepaid", Currency: "CNY", Amount: 5400, BillingCycle: "custom", CustomCycleMonths: 36,
+			NextRenewalDate: day(180), AutoRenew: false, Status: "active",
+			LinkedEntity: "pve-node-01", Tags: []string{"homelab", "capex"}, Notes: "按 36 个月折旧摊销至月度成本",
+		},
+	}
+
+	var vpsIDs []string
+	for _, sub := range subs {
+		if err := s.Store.CreateSubscription(ctx, sub); err != nil {
+			return err
+		}
+		if sub.Category == "vps" {
+			vpsIDs = append(vpsIDs, sub.ID)
+		}
+	}
+
+	// Seed 5 realistic actual bills (with locked historical settlement FX rates)
+	demoBills := []*db.Bill{
+		{
+			SubscriptionID: subs[0].ID, Title: "GreenCloud Tokyo JP 黑五续费", Vendor: "greencloudvps", Category: "vps",
+			PaidDate: day(-14), PeriodStart: now.AddDate(-1, 0, 4).Format("2006-01-02"), PeriodEnd: subs[0].NextRenewalDate,
+			ListAmount: 25, DiscountAmount: 5, PaidAmount: 20, Currency: "USD",
+			BaseAmount: 146.40, BaseCurrency: "CNY", FXRate: 7.32, FXSource: "manual", PromoNote: "BF20", Notes: "黑五折扣码减免 $5，按实扣汇率锁定 (Demo)",
+		},
+		{
+			SubscriptionID: subs[5].ID, Title: "Claude Pro 本月实付", Vendor: "Anthropic", Category: "ai_member",
+			PaidDate: day(-28), PeriodStart: now.AddDate(0, -1, 2).Format("2006-01-02"), PeriodEnd: subs[5].NextRenewalDate,
+			ListAmount: 20, DiscountAmount: 0, PaidAmount: 20, Currency: "USD",
+			BaseAmount: 144.80, BaseCurrency: "CNY", FXRate: 7.24, FXSource: "auto", Notes: "自动扣款实付 (Demo)",
+		},
+		{
+			SubscriptionID: subs[3].ID, Title: "redteabill.dev 年付续费", Vendor: "Cloudflare Registrar", Category: "domain",
+			PaidDate: day(-5), PeriodStart: now.AddDate(-1, 0, 6).Format("2006-01-02"), PeriodEnd: subs[3].NextRenewalDate,
+			ListAmount: 12.18, DiscountAmount: 0, PaidAmount: 12.18, Currency: "USD",
+			BaseAmount: 88.43, BaseCurrency: "CNY", FXRate: 7.26, FXSource: "auto", Notes: "Cloudflare 成本价续费 (Demo)",
+		},
+		{
+			SubscriptionID: subs[7].ID, Title: "中国电信千兆宽带", Vendor: "China Telecom", Category: "telecom",
+			PaidDate: day(-3), PeriodStart: now.AddDate(0, -1, 9).Format("2006-01-02"), PeriodEnd: subs[7].NextRenewalDate,
+			ListAmount: 199, DiscountAmount: 20, PaidAmount: 179, Currency: "CNY",
+			BaseAmount: 179.00, BaseCurrency: "CNY", FXRate: 1.0, FXSource: "auto", PromoNote: "翼支付立减", Notes: "话费券立减 20 元 (Demo)",
+		},
+		{
+			SubscriptionID: "", Title: "域名隐私与 SSL 证书续购", Vendor: "Namecheap", Category: "domain",
+			PaidDate: day(-1), ListAmount: 68, DiscountAmount: 10, PaidAmount: 58, Currency: "CNY",
+			BaseAmount: 58.00, BaseCurrency: "CNY", FXRate: 1.0, FXSource: "auto", PromoNote: "新客券", Notes: "单次独立账单 (Demo)",
+		},
+	}
+	for _, b := range demoBills {
+		_ = s.Store.CreateBill(ctx, b)
+	}
+
+	// 2. Seed 8 multi-account Data Sources (disabled so background scheduler won't overwrite demo snapshots)
+	makeSource := func(name, provider, category, cfgJSON string, secrets map[string]string) string {
+		enc, _ := s.Cipher.EncryptMap(secrets)
+		ds := &db.DataSource{
+			Name:                name,
+			Provider:            provider,
+			Category:            category,
+			Enabled:             false,
+			SyncIntervalMinutes: 60,
+			ConfigJSON:          cfgJSON,
+			SecretsEnc:          enc,
+		}
+		_ = s.Store.CreateDataSource(ctx, ds)
+		_ = s.Store.UpdateDataSourceSyncResult(ctx, ds.ID, "ok", "", 0)
+		return ds.ID
+	}
+
+	awsID := makeSource("AWS Production (us-east-1)", "aws", "cloud",
+		`{"region":"us-east-1","enable_cost_explorer":true}`,
+		map[string]string{"access_key_id": "AKIAIOSFODNN7DEMO", "secret_access_key": "aws-secret-demo-9f2a"})
+	aliCNID := makeSource("阿里云 · 国内主账号", "aliyun", "cloud",
+		`{"site":"cn","include_traffic_packages":true}`,
+		map[string]string{"access_key_id": "LTAI5tDemoCN88a1", "access_key_secret": "aliyun-cn-secret-demo"})
+	aliIntlID := makeSource("阿里云 · 国际站 SG", "aliyun", "cloud",
+		`{"site":"intl","include_traffic_packages":true}`,
+		map[string]string{"access_key_id": "LTAI5tDemoSG44b2", "access_key_secret": "aliyun-sg-secret-demo"})
+	txID := makeSource("腾讯云 · 华东与轻量", "tencent", "cloud",
+		`{"enable_lighthouse":true,"lighthouse_regions":"ap-shanghai,ap-hongkong"}`,
+		map[string]string{"secret_id": "AKIDDemoTencent3c1", "secret_key": "tencent-secret-demo"})
+	gcpID := makeSource("GCP · Homelab Free Tier", "gcp", "cloud",
+		`{"billing_table":"homelab.billing.gcp_billing_export_v1_DEMO","currency":"USD","promo_credit_total":300}`,
+		map[string]string{"service_account_json": `{"client_email":"demo@homelab.iam.gserviceaccount.com","project_id":"homelab"}`})
+	cfID := makeSource("Cloudflare Main", "cloudflare", "cloud",
+		`{"account_id":"demo-cf-account-01","account_name":"Homelab CF"}`,
+		map[string]string{"api_token": "cf-token-demo-7e31"})
+	vfID := makeSource("Crunchbits · VirtFusion", "virtfusion", "vps_panel",
+		`{"panel_url":"https://panel.demo.example.com","sync_instances":false}`,
+		map[string]string{"api_token": "vf-token-demo-5a22"})
+	oaID := makeSource("OpenAI API", "openai", "ai",
+		`{"credit_budget":0,"base_url":"https://api.openai.com"}`,
+		map[string]string{"admin_api_key": "sk-admin-demo-11aa"})
+	orID := makeSource("OpenRouter 主账号", "openrouter", "ai", `{}`,
+		map[string]string{"api_key": "sk-or-v1-demo-88af"})
+	dsID := makeSource("DeepSeek API", "deepseek", "ai", `{}`,
+		map[string]string{"api_key": "sk-ds-demo-41bc"})
+	sfID := makeSource("SiliconFlow 硅基流动", "siliconflow", "ai", `{}`,
+		map[string]string{"api_key": "sk-sf-demo-29de"})
+
+	// 3. Cloud Snapshots
+	awsSvcs, _ := json.Marshal([]db.CloudServiceCost{
+		{Service: "Amazon EC2", Amount: 18.40, Currency: "USD"},
+		{Service: "Amazon S3", Amount: 4.15, Currency: "USD"},
+		{Service: "Amazon Route 53", Amount: 1.50, Currency: "USD"},
+	})
+	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		SourceID: awsID, Provider: "aws", AccountName: "AWS Production (us-east-1)",
+		Balance: 0, MTDSpend: 24.05, Currency: "USD",
+		ServicesJSON: string(awsSvcs), ExtraJSON: `{"source_api":"cost_explorer"}`, SyncedAt: nowStr,
+	})
+
+	aliCNSvcs, _ := json.Marshal([]db.CloudServiceCost{
+		{Service: "云服务器 ECS", Amount: 86.20, Currency: "CNY"},
+		{Service: "对象存储 OSS", Amount: 14.50, Currency: "CNY"},
+		{Service: "云数据传输 CDT", Amount: 8.80, Currency: "CNY"},
+	})
+	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		SourceID: aliCNID, Provider: "aliyun", AccountName: "阿里云 · 国内主账号",
+		Balance: 520.00, CashBalance: 220.00, CreditBalance: 300.00, CreditsApplied: 48.50, MTDSpend: 109.50, Currency: "CNY",
+		ServicesJSON: string(aliCNSvcs), TrafficRemainingGB: 142.5, TrafficTotalGB: 200,
+		ExtraJSON: `{"site":"cn"}`, SyncedAt: nowStr,
+	})
+
+	aliIntlSvcs, _ := json.Marshal([]db.CloudServiceCost{
+		{Service: "Simple Application Server", Amount: 4.50, Currency: "USD"},
+		{Service: "OSS", Amount: 0.85, Currency: "USD"},
+	})
+	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		SourceID: aliIntlID, Provider: "aliyun", AccountName: "阿里云 · 国际站 SG",
+		Balance: 42.30, MTDSpend: 5.35, Currency: "USD",
+		ServicesJSON: string(aliIntlSvcs), ExtraJSON: `{"site":"intl"}`, SyncedAt: nowStr,
+	})
+
+	txSvcs, _ := json.Marshal([]db.CloudServiceCost{
+		{Service: "轻量应用服务器 Lighthouse", Amount: 45.00, Currency: "CNY"},
+		{Service: "对象存储 COS", Amount: 6.40, Currency: "CNY"},
+	})
+	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		SourceID: txID, Provider: "tencent", AccountName: "腾讯云 · 华东与轻量",
+		Balance: 548.20, MTDSpend: 51.40, Currency: "CNY",
+		ServicesJSON: string(txSvcs), TrafficRemainingGB: 712.0, TrafficTotalGB: 1024.0,
+		ExtraJSON: `{}`, SyncedAt: nowStr,
+	})
+
+	// 4. GCP & Cloudflare Cloud Snapshots + auto-synced plan subscription
+	gcpSvcs, _ := json.Marshal([]db.CloudServiceCost{
+		{Service: "Compute Engine", Amount: 0, Currency: "USD"},
+	})
+	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		SourceID: gcpID, Provider: "gcp", AccountName: "GCP · Homelab Free Tier",
+		Balance: 185.00, CashBalance: 0, CreditBalance: 185.00, CreditsApplied: 34.20, MTDSpend: 0.00, Currency: "USD",
+		ServicesJSON: string(gcpSvcs), ExtraJSON: `{"promo_credit_total":300}`, SyncedAt: nowStr,
+	})
+	cfSvcs, _ := json.Marshal([]db.CloudServiceCost{
+		{Service: "homelab.org · Pro Website", Amount: 20.00, Currency: "USD"},
+	})
+	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		SourceID: cfID, Provider: "cloudflare", AccountName: "Cloudflare Main",
+		Balance: 0, MTDSpend: 20.00, Currency: "USD",
+		ServicesJSON: string(cfSvcs), ExtraJSON: `{"account_id":"demo-cf-account-01"}`, SyncedAt: nowStr,
+	})
+	_ = s.Store.UpsertSyncedSubscription(ctx, &db.Subscription{
+		Name: "homelab.org · Pro Website", Category: "cloud_fixed", Vendor: "Cloudflare",
+		BillingType: "fixed", Currency: "USD", Amount: 20.00, BillingCycle: "monthly",
+		NextRenewalDate: day(18), AutoRenew: true, Status: "active",
+		LinkedEntity: "homelab.org", Tags: []string{"cloudflare", "cdn"},
+		Notes: "Synced from Cloudflare billing API (Demo)", ExternalRef: "source:" + cfID + ":sub:demo-pro",
+	})
+
+	// 5. Domain Records (RDAP & Registrar)
+	domains := []*db.DomainRecord{
+		{SourceID: cfID, Domain: "redteabill.dev", Registrar: "Cloudflare Registrar", ExpiresAt: day(6) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "cloudflare", SyncedAt: nowStr},
+		{SourceID: "", Domain: "homelab.org", Registrar: "Spaceship", ExpiresAt: day(24) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "spaceship", SyncedAt: nowStr},
+		{SourceID: "", Domain: "my-nas.xyz", Registrar: "Dynadot", ExpiresAt: day(118) + "T00:00:00Z", AutoRenew: false, StatusJSON: `["ok"]`, SourceType: "dynadot", SyncedAt: nowStr},
+		{SourceID: "", Domain: "edge-cdn.net", Registrar: "Porkbun LLC", ExpiresAt: day(245) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "rdap", SyncedAt: nowStr},
+	}
+	for _, dom := range domains {
+		_ = s.Store.UpsertDomainRecord(ctx, dom)
+	}
+
+	// 6. AI API Credit Snapshots
+	_ = s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		SourceID: oaID, Provider: "openai", AccountName: "OpenAI API",
+		RemainingBalance: 0, TotalUsage: 18.60, Currency: "USD", ExtraJSON: `{"usage_only":true,"mtd_cost":18.6,"credit_budget":0}`, SyncedAt: nowStr,
+	})
+	_ = s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		SourceID: orID, Provider: "openrouter", AccountName: "OpenRouter 主账号",
+		RemainingBalance: 36.40, TotalUsage: 63.60, Currency: "USD", ExtraJSON: `{"total_credits":100}`, SyncedAt: nowStr,
+	})
+	_ = s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		SourceID: dsID, Provider: "deepseek", AccountName: "DeepSeek API",
+		RemainingBalance: 142.80, TotalUsage: 57.20, Currency: "CNY", ExtraJSON: `{"is_available":true}`, SyncedAt: nowStr,
+	})
+	_ = s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		SourceID: sfID, Provider: "siliconflow", AccountName: "SiliconFlow 硅基流动",
+		RemainingBalance: 58.50, TotalUsage: 41.50, Currency: "CNY", ExtraJSON: `{}`, SyncedAt: nowStr,
+	})
+
+	// 7. Homelab Electricity (tiered PromQL snapshot + actual bills)
+	tariff := s.GetElectricityTariff(ctx)
+	elecKWh := 296.4
+	elecCost, _ := promcol.CalculateElectricityCost(elecKWh, tariff)
+	s.elecMu.Lock()
+	s.lastElecKWh = elecKWh
+	s.lastElecAt = nowStr
+	s.lastElecErr = ""
+	s.elecMu.Unlock()
+
+	for _, m := range []struct {
+		offset int
+		dayNum int
+		kwh    float64
+		amt    float64
+		notes  string
+	}{
+		{0, 20, 296.4, round2(elecCost), "当月机房估算 (Demo)"},
+		{-1, 15, 281.0, 149.17, "上月国家电网实付"},
+		{-2, 15, 312.5, 167.13, "前月空调叠加峰谷"},
+	} {
+		t := now.AddDate(0, m.offset, 0)
+		ym := t.Format("2006-01")
+		paidDate := ym + "-" + day(0)[8:10]
+		if m.offset < 0 {
+			paidDate = ym + "-15"
+		}
+		_ = s.Store.CreateBill(ctx, &db.Bill{
+			Title:        "机房电费 (" + ym + ")",
+			Vendor:       "国家电网",
+			Category:     "electricity",
+			PaidDate:     paidDate,
+			ListAmount:   m.amt,
+			PaidAmount:   m.amt,
+			Currency:     "CNY",
+			BaseCurrency: "CNY",
+			FXRate:       1.0,
+			BaseAmount:   m.amt,
+			FXSource:     "auto",
+			UsageKWh:     m.kwh,
+			Notes:        m.notes,
+		})
+	}
+
+	// 8. VPS Traffic Snapshots matching the 3 VPS subscriptions
+	if len(vpsIDs) >= 3 {
+		ps, pe, _ := promcol.BillingCycleWindow(15, now)
+		_ = s.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+			SubscriptionID: vpsIDs[0], NodeName: "jp-tyo-01",
+			UsedGB: 884.0, QuotaGB: 1000.0, PercentUsed: 88.4,
+			PeriodStart: ps.Format("2006-01-02"), PeriodEnd: pe.Format("2006-01-02"), SyncedAt: nowStr,
+		})
+		ps2, pe2, _ := promcol.BillingCycleWindow(1, now)
+		_ = s.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+			SubscriptionID: vpsIDs[1], NodeName: "hk-edge-02",
+			UsedGB: 496.8, QuotaGB: 800.0, PercentUsed: 62.1,
+			PeriodStart: ps2.Format("2006-01-02"), PeriodEnd: pe2.Format("2006-01-02"), SyncedAt: nowStr,
+		})
+		_ = s.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+			SubscriptionID: vpsIDs[2], NodeName: "de-fsn-01",
+			UsedGB: 492.0, QuotaGB: 2000.0, PercentUsed: 24.6,
+			PeriodStart: ps2.Format("2006-01-02"), PeriodEnd: pe2.Format("2006-01-02"), SyncedAt: nowStr,
+		})
+		_ = s.Store.ReplacePanelTrafficSnapshots(ctx, vfID, []db.PanelTrafficSnapshot{
+			{
+				SourceID: vfID, Provider: "virtfusion", AccountName: "Crunchbits · VirtFusion",
+				ServerID: "101", ServerName: "crunchbits-us-01", Hostname: "us-spokane-01",
+				UsedGB: 1420.0, QuotaGB: 4000.0, PercentUsed: 35.5,
+				PeriodStart: ps2.Format("2006-01-02"), PeriodEnd: pe2.Format("2006-01-02"), SyncedAt: nowStr,
+			},
+		})
+	}
+
+	// 9. Historical 11 months of spend trend (plus current month rolled up live)
+	pastMonths := []struct {
+		fixed, cloud, elec float64
+	}{
+		{740, 260, 128}, {740, 310, 134}, {760, 280, 140}, {790, 360, 152},
+		{810, 420, 168}, {820, 390, 195}, {840, 460, 218}, {840, 510, 246},
+		{860, 430, 189}, {880, 395, 162}, {885, 370, 149},
+	}
+	for i, pm := range pastMonths {
+		offset := -(len(pastMonths) - i)
+		month := now.AddDate(0, offset, 0).Format("2006-01")
+		_ = s.Store.UpsertMonthlySpend(ctx, &db.MonthlySpendHistory{
+			Month: month, Currency: "CNY",
+			FixedAmount: pm.fixed, CloudAmount: pm.cloud, ElectricityAmount: pm.elec,
+			TotalAmount: round2(pm.fixed + pm.cloud + pm.elec),
+		})
+	}
+	s.RollupCurrentMonth(ctx)
+
+	// 10. Demo Notification Channel (disabled) & Alert Logs
+	tgEnc, _ := s.Cipher.EncryptMap(map[string]string{"bot_token": "000000000:AAHdemoTokenOnlyForPreview"})
+	tgCh := &db.NotificationChannel{
+		Name: "Homelab Telegram Bot (Demo)", Type: "telegram", Enabled: false,
+		ConfigJSON: `{"chat_id":"-1001234567890"}`, SecretsEnc: tgEnc,
+	}
+	_ = s.Store.CreateNotificationChannel(ctx, tgCh)
+	_ = s.Store.UpdateNotificationChannelTest(ctx, tgCh.ID, "ok", "")
+
+	today := now.Format("2006-01-02")
+	_ = s.Store.InsertAlertLog(ctx, &db.AlertLog{
+		RuleType: "vps_traffic_high", EntityKey: "demo:jp-tyo-01", DedupDate: today,
+		Severity: "warning", Title: "VPS traffic high: jp-tyo-01 (88.4%)",
+		Message: "Node jp-tyo-01 used 884.0 / 1000.0 GB (88.4% >= 85%)",
+		ChannelID: tgCh.ID, Status: "sent",
+	})
+	_ = s.Store.InsertAlertLog(ctx, &db.AlertLog{
+		RuleType: "expiry_reminder", EntityKey: "demo:claude-pro", DedupDate: today,
+		Severity: "critical", Title: "Subscription expiring in 2 day(s): Claude Pro",
+		Message: "Claude Pro (Anthropic) renews for 20.00 USD",
+		ChannelID: tgCh.ID, Status: "sent",
+	})
+	_ = s.Store.InsertAlertLog(ctx, &db.AlertLog{
+		RuleType: "cloud_low_balance", EntityKey: "demo:aliyun-intl", DedupDate: today,
+		Severity: "warning", Title: "阿里国际站余额偏低: 42.30 USD",
+		Message: "阿里云 · 国际站 SG 当前余额 42.30 USD，低于预警阈值，请及时关注账单与续费",
+		ChannelID: tgCh.ID, Status: "sent",
+	})
+
+	slog.Info("demo data seeded successfully", "admin_user", "admin", "subscriptions", len(subs), "domains", len(domains))
+	return nil
+}

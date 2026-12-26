@@ -1,0 +1,482 @@
+package api
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/llm"
+	"github.com/HomoLand/RedTeaBill/internal/renewal"
+)
+
+const maxImportSubscriptions = 2000
+
+func csvCell(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
+}
+
+func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	items, err := s.Store.ListSubscriptions(ctx)
+	if err != nil {
+		writeInternalError(w, "list subscriptions failed", err)
+		return
+	}
+	baseCur := s.GetBaseCurrency(ctx)
+	now := time.Now().UTC()
+	catFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))
+	statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+
+	type enrichedSub struct {
+		db.Subscription
+		BaseAmount      float64 `json:"base_amount"`
+		MonthlyBaseCost float64 `json:"monthly_base_cost"`
+		AnnualBaseCost  float64 `json:"annual_base_cost"`
+		DaysUntil       *int    `json:"days_until"`
+		FXLocked        bool    `json:"fx_locked"`
+	}
+	activeBills := s.activeBillsBySub(ctx, now)
+	out := make([]enrichedSub, 0, len(items))
+	for _, it := range items {
+		if catFilter != "" && catFilter != "all" && strings.ToLower(it.Category) != catFilter {
+			continue
+		}
+		if statusFilter != "" && statusFilter != "all" && strings.ToLower(it.Status) != statusFilter {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(it.Name + " " + it.Vendor + " " + it.LinkedEntity + " " + it.Notes + " " + strings.Join(it.Tags, " "))
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		baseAmt, fxLocked := s.effectiveSubBaseAmount(ctx, it, activeBills, baseCur)
+		var du *int
+		if d, ok := renewal.DaysUntil(it.NextRenewalDate, now); ok {
+			du = &d
+		}
+		out = append(out, enrichedSub{
+			Subscription:    it,
+			BaseAmount:      round2(baseAmt),
+			MonthlyBaseCost: round2(renewal.MonthlyAmortized(baseAmt, it.BillingCycle, it.CustomCycleMonths)),
+			AnnualBaseCost:  round2(renewal.AnnualAmortized(baseAmt, it.BillingCycle, it.CustomCycleMonths)),
+			DaysUntil:       du,
+			FXLocked:        fxLocked,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "base_currency": baseCur})
+}
+
+func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
+	sub, err := s.Store.GetSubscription(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeInternalError(w, "get subscription failed", err)
+		return
+	}
+	if sub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "subscription not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, sub)
+}
+
+func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
+	var sub db.Subscription
+	if err := readJSON(w, r, &sub); err != nil {
+		writeJSONDecodeError(w, err)
+		return
+	}
+	sub.ID = ""
+	if strings.TrimSpace(sub.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
+		return
+	}
+	sub.Currency = strings.ToUpper(strings.TrimSpace(sub.Currency))
+	if err := s.Store.CreateSubscription(r.Context(), &sub); err != nil {
+		writeInternalError(w, "create subscription failed", err)
+		return
+	}
+	s.RollupCurrentMonth(r.Context())
+	writeJSON(w, http.StatusCreated, sub)
+}
+
+func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	existing, err := s.Store.GetSubscription(r.Context(), id)
+	if err != nil {
+		writeInternalError(w, "get subscription failed", err)
+		return
+	}
+	if existing == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "subscription not found"})
+		return
+	}
+	var sub db.Subscription
+	if err := readJSON(w, r, &sub); err != nil {
+		writeJSONDecodeError(w, err)
+		return
+	}
+	sub.ID = id
+	sub.Currency = strings.ToUpper(strings.TrimSpace(sub.Currency))
+	if err := s.Store.UpdateSubscription(r.Context(), &sub); err != nil {
+		writeInternalError(w, "update subscription failed", err)
+		return
+	}
+	s.RollupCurrentMonth(r.Context())
+	writeJSON(w, http.StatusOK, sub)
+}
+
+func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.DeleteSubscription(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeInternalError(w, "delete subscription failed", err)
+		return
+	}
+	s.RollupCurrentMonth(r.Context())
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleRenewSubscription(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := chi.URLParam(r, "id")
+	sub, err := s.Store.GetSubscription(ctx, id)
+	if err != nil {
+		writeInternalError(w, "get subscription failed", err)
+		return
+	}
+	if sub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "subscription not found"})
+		return
+	}
+	var req struct {
+		PaidAmount          *float64 `json:"paid_amount"`
+		ListAmount          *float64 `json:"list_amount"`
+		DiscountAmount      *float64 `json:"discount_amount"`
+		PaidDate            string   `json:"paid_date"`
+		PromoNote           string   `json:"promo_note"`
+		Notes               string   `json:"notes"`
+		UpdateDefaultAmount bool     `json:"update_default_amount"`
+		FXRate              *float64 `json:"fx_rate"`
+		BaseAmount          *float64 `json:"base_amount"`
+		BaseCurrency        string   `json:"base_currency"`
+	}
+	if err := readJSON(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSONDecodeError(w, err)
+		return
+	}
+
+	prevDate := sub.NextRenewalDate
+	if prevDate == "" {
+		prevDate = time.Now().UTC().Format("2006-01-02")
+	}
+	newDate, err := renewal.AdvanceDateString(prevDate, sub.BillingCycle, sub.CustomCycleMonths)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	listAmt := sub.Amount
+	if req.ListAmount != nil && *req.ListAmount >= 0 {
+		listAmt = *req.ListAmount
+	}
+	paidAmt := sub.Amount
+	switch {
+	case req.PaidAmount != nil && *req.PaidAmount >= 0:
+		paidAmt = *req.PaidAmount
+	case req.DiscountAmount != nil && *req.DiscountAmount >= 0:
+		paidAmt = math.Max(0, listAmt-*req.DiscountAmount)
+	}
+	discAmt := math.Max(0, round2(listAmt-paidAmt))
+	if req.DiscountAmount != nil && *req.DiscountAmount >= 0 {
+		discAmt = *req.DiscountAmount
+	}
+	paidDate := strings.TrimSpace(req.PaidDate)
+	if paidDate == "" {
+		paidDate = time.Now().UTC().Format("2006-01-02")
+	}
+
+	sub.NextRenewalDate = newDate
+	if req.UpdateDefaultAmount {
+		sub.Amount = round2(paidAmt)
+	}
+	if err := s.Store.UpdateSubscription(ctx, sub); err != nil {
+		writeInternalError(w, "update subscription failed", err)
+		return
+	}
+	baseCur, fxRate, baseAmt, fxSource := s.resolveBillFX(ctx, round2(paidAmt), sub.Currency, req.BaseCurrency, req.FXRate, req.BaseAmount, nil)
+
+	bill := &db.Bill{
+		SubscriptionID: sub.ID,
+		Title:          sub.Name,
+		Vendor:         sub.Vendor,
+		Category:       sub.Category,
+		PaidDate:       paidDate,
+		PeriodStart:    prevDate,
+		PeriodEnd:      newDate,
+		ListAmount:     round2(listAmt),
+		DiscountAmount: round2(discAmt),
+		PaidAmount:     round2(paidAmt),
+		Currency:       sub.Currency,
+		BaseAmount:     baseAmt,
+		BaseCurrency:   baseCur,
+		FXRate:         fxRate,
+		FXSource:       fxSource,
+		PromoNote:      strings.TrimSpace(req.PromoNote),
+		Notes:          req.Notes,
+	}
+	if err := s.Store.CreateBill(ctx, bill); err != nil {
+		writeInternalError(w, "create renewal bill failed", err)
+		return
+	}
+	if req.UpdateDefaultAmount {
+		s.RollupCurrentMonth(ctx)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"subscription": sub, "bill": bill})
+}
+
+func (s *Server) handleExportSubscriptions(w http.ResponseWriter, r *http.Request) {
+	items, err := s.Store.ListSubscriptions(r.Context())
+	if err != nil {
+		writeInternalError(w, "export subscriptions failed", err)
+		return
+	}
+	format := strings.ToLower(r.URL.Query().Get("format"))
+	if format == "csv" {
+		var buf bytes.Buffer
+		cw := csv.NewWriter(&buf)
+		_ = cw.Write([]string{"name", "category", "vendor", "billing_type", "currency", "amount", "billing_cycle", "custom_cycle_months", "next_renewal_date", "auto_renew", "status", "linked_entity", "traffic_quota_gb", "traffic_reset_day", "traffic_mode", "tags", "notes"})
+		for _, it := range items {
+			_ = cw.Write([]string{
+				csvCell(it.Name), csvCell(it.Category), csvCell(it.Vendor), csvCell(it.BillingType), csvCell(it.Currency),
+				strconv.FormatFloat(it.Amount, 'f', 2, 64),
+				csvCell(it.BillingCycle), strconv.Itoa(it.CustomCycleMonths),
+				csvCell(it.NextRenewalDate), strconv.FormatBool(it.AutoRenew), csvCell(it.Status),
+				csvCell(it.LinkedEntity), strconv.FormatFloat(it.TrafficQuotaGB, 'f', 2, 64),
+				strconv.Itoa(it.TrafficResetDay), csvCell(it.TrafficMode),
+				csvCell(strings.Join(it.Tags, ";")), csvCell(it.Notes),
+			})
+		}
+		cw.Flush()
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="redteabill-subscriptions.csv"`)
+		_, _ = w.Write(buf.Bytes())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="redteabill-subscriptions.json"`)
+	_ = json.NewEncoder(w).Encode(items)
+}
+
+func (s *Server) handleImportSubscriptions(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Format string            `json:"format"` // json | csv
+		Data   string            `json:"data"`
+		Items  []db.Subscription `json:"items"`
+	}
+	if err := readJSONLimit(w, r, &req, 5<<20); err != nil {
+		writeJSONDecodeError(w, err)
+		return
+	}
+	items := req.Items
+	if len(items) == 0 && strings.TrimSpace(req.Data) != "" {
+		if strings.EqualFold(req.Format, "csv") {
+			parsed, err := parseSubscriptionsCSV(req.Data)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			items = parsed
+		} else {
+			if err := json.Unmarshal([]byte(req.Data), &items); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON array: " + err.Error()})
+				return
+			}
+		}
+	}
+	if len(items) > maxImportSubscriptions {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("import exceeds max %d items", maxImportSubscriptions)})
+		return
+	}
+	imported := 0
+	for i := range items {
+		sub := items[i]
+		sub.ID = ""
+		if strings.TrimSpace(sub.Name) == "" {
+			continue
+		}
+		if err := s.Store.CreateSubscription(r.Context(), &sub); err == nil {
+			imported++
+		}
+	}
+	s.RollupCurrentMonth(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"imported": imported})
+}
+
+func parseSubscriptionsCSV(raw string) ([]db.Subscription, error) {
+	cr := csv.NewReader(strings.NewReader(raw))
+	records, err := cr.ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("parse csv: %w", err)
+	}
+	if len(records) < 2 {
+		return nil, fmt.Errorf("csv requires header and at least one row")
+	}
+	idx := map[string]int{}
+	for i, h := range records[0] {
+		idx[strings.ToLower(strings.TrimSpace(h))] = i
+	}
+	col := func(row []string, key string) string {
+		if i, ok := idx[key]; ok && i < len(row) {
+			return strings.TrimSpace(row[i])
+		}
+		return ""
+	}
+	var out []db.Subscription
+	for _, row := range records[1:] {
+		amt, _ := strconv.ParseFloat(col(row, "amount"), 64)
+		cm, _ := strconv.Atoi(col(row, "custom_cycle_months"))
+		tq, _ := strconv.ParseFloat(col(row, "traffic_quota_gb"), 64)
+		rd, _ := strconv.Atoi(col(row, "traffic_reset_day"))
+		ar := true
+		if v := col(row, "auto_renew"); v != "" {
+			ar = strings.EqualFold(v, "true") || v == "1"
+		}
+		var tags []string
+		if tv := col(row, "tags"); tv != "" {
+			for _, t := range strings.Split(tv, ";") {
+				if tt := strings.TrimSpace(t); tt != "" {
+					tags = append(tags, tt)
+				}
+			}
+		}
+		out = append(out, db.Subscription{
+			Name:              col(row, "name"),
+			Category:          col(row, "category"),
+			Vendor:            col(row, "vendor"),
+			BillingType:       col(row, "billing_type"),
+			Currency:          col(row, "currency"),
+			Amount:            amt,
+			BillingCycle:      col(row, "billing_cycle"),
+			CustomCycleMonths: cm,
+			NextRenewalDate:   col(row, "next_renewal_date"),
+			AutoRenew:         ar,
+			Status:            col(row, "status"),
+			LinkedEntity:      col(row, "linked_entity"),
+			TrafficQuotaGB:    tq,
+			TrafficResetDay:   rd,
+			TrafficMode:       col(row, "traffic_mode"),
+			Tags:              tags,
+			Notes:             col(row, "notes"),
+		})
+	}
+	return out, nil
+}
+
+func (s *Server) handleLLMParseSubscription(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text   string           `json:"text"`
+		Images []llm.ImageInput `json:"images"`
+	}
+	if err := readJSONLimit(w, r, &req, 12<<20); err != nil {
+		writeJSONDecodeError(w, err)
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" && len(req.Images) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text or screenshot is required"})
+		return
+	}
+	cfg := s.GetLLMConfig(r.Context())
+	if !cfg.Enabled || cfg.APIKey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "LLM smart entry is not configured. Enable it in Settings -> LLM."})
+		return
+	}
+	if len(req.Images) > 0 && !cfg.SupportsVision {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Vision (multimodal) is disabled for the configured LLM. Enable it in Settings -> LLM."})
+		return
+	}
+	var existing []llm.ExistingSubscription
+	if subs, err := s.Store.ListSubscriptions(r.Context()); err == nil {
+		for _, sub := range subs {
+			if strings.EqualFold(sub.Status, "retired") {
+				continue
+			}
+			existing = append(existing, llm.ExistingSubscription{
+				ID:              sub.ID,
+				Name:            sub.Name,
+				Vendor:          sub.Vendor,
+				Category:        sub.Category,
+				Currency:        sub.Currency,
+				Amount:          sub.Amount,
+				BillingCycle:    sub.BillingCycle,
+				NextRenewalDate: sub.NextRenewalDate,
+				LinkedEntity:    sub.LinkedEntity,
+			})
+		}
+	}
+	parsed, err := llm.ParseSmartEntry(r.Context(), nil, cfg, req.Text, req.Images, existing, time.Now().UTC())
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, parsed)
+}
+
+func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	subs, _ := s.Store.ListSubscriptions(ctx)
+	allBills, _ := s.Store.ListBills(ctx, "")
+	doms, _ := s.Store.ListDomainRecords(ctx)
+	hist, _ := s.Store.ListMonthlySpendHistory(ctx, 24)
+	rules, _ := s.Store.ListAlertRules(ctx)
+	rates, _ := s.Store.ListExchangeRates(ctx)
+	sources, _ := s.Store.ListDataSources(ctx)
+	maskedSources := make([]db.DataSource, 0, len(sources))
+	for _, ds := range sources {
+		maskedSources = append(maskedSources, s.maskSource(ds))
+	}
+
+	promCfg := s.GetPrometheusConfig(ctx)
+	promCfg.Password = ""
+	promCfg.BearerToken = ""
+	llmCfg := s.GetLLMConfig(ctx)
+	llmCfg.APIKey = ""
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="redteabill-backup-%s.json"`, time.Now().UTC().Format("20060102")))
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"exported_at":           db.NowRFC3339(),
+		"base_currency":         s.GetBaseCurrency(ctx),
+		"monthly_budget":        s.GetMonthlyBudget(ctx),
+		"redtea_unit_price_cny": round2(s.FX.RedTeaPriceCNY()),
+		"power_source_config":   s.GetPowerSourceConfig(ctx),
+		"traffic_source_config": s.GetTrafficSourceConfig(ctx),
+		"prometheus_config":     promCfg,
+		"electricity_tariff":    s.GetElectricityTariff(ctx),
+		"llm_config":            llmCfg,
+		"subscriptions":         subs,
+		"bills":                 allBills,
+		"domains":               doms,
+		"spend_history":         hist,
+		"alert_rules":           rules,
+		"exchange_rates":        rates,
+		"data_sources":          maskedSources,
+	})
+}

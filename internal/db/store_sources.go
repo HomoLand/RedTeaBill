@@ -1,0 +1,375 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/google/uuid"
+)
+
+// --- Exchange Rates ---
+
+func (d *DB) ListExchangeRates(ctx context.Context) ([]ExchangeRate, error) {
+	rows, err := d.Query(ctx, `SELECT currency, rate_to_usd, manual_override, is_override, updated_at
+		FROM exchange_rates ORDER BY currency ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ExchangeRate
+	for rows.Next() {
+		var r ExchangeRate
+		var ov sql.NullFloat64
+		var isOv int
+		if err := rows.Scan(&r.Currency, &r.RateToUSD, &ov, &isOv, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if ov.Valid {
+			v := ov.Float64
+			r.ManualOverride = &v
+		}
+		r.IsOverride = intToBool(isOv)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) UpsertExchangeRate(ctx context.Context, currency string, rateToUSD float64) error {
+	now := NowRFC3339()
+	_, err := d.Exec(ctx, `INSERT INTO exchange_rates (currency, rate_to_usd, manual_override, is_override, updated_at)
+		VALUES (?, ?, NULL, 0, ?)
+		ON CONFLICT (currency) DO UPDATE SET rate_to_usd = excluded.rate_to_usd, updated_at = excluded.updated_at`,
+		currency, rateToUSD, now)
+	return err
+}
+
+func (d *DB) SetExchangeRateOverride(ctx context.Context, currency string, override *float64) error {
+	now := NowRFC3339()
+	if override == nil {
+		_, err := d.Exec(ctx, `UPDATE exchange_rates SET manual_override = NULL, is_override = 0, updated_at = ? WHERE currency = ?`,
+			now, currency)
+		return err
+	}
+	_, err := d.Exec(ctx, `INSERT INTO exchange_rates (currency, rate_to_usd, manual_override, is_override, updated_at)
+		VALUES (?, ?, ?, 1, ?)
+		ON CONFLICT (currency) DO UPDATE SET manual_override = excluded.manual_override, is_override = 1, updated_at = excluded.updated_at`,
+		currency, *override, *override, now)
+	return err
+}
+
+// --- Data Sources ---
+
+func (d *DB) ListDataSources(ctx context.Context) ([]DataSource, error) {
+	rows, err := d.Query(ctx, `SELECT id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc,
+		last_sync_at, last_status, last_error, consecutive_failures, created_at, updated_at
+		FROM data_sources ORDER BY category, provider, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []DataSource
+	for rows.Next() {
+		var ds DataSource
+		var en int
+		if err := rows.Scan(&ds.ID, &ds.Name, &ds.Provider, &ds.Category, &en, &ds.SyncIntervalMinutes,
+			&ds.ConfigJSON, &ds.SecretsEnc, &ds.LastSyncAt, &ds.LastStatus, &ds.LastError,
+			&ds.ConsecutiveFailures, &ds.CreatedAt, &ds.UpdatedAt); err != nil {
+			return nil, err
+		}
+		ds.Enabled = intToBool(en)
+		out = append(out, ds)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) GetDataSource(ctx context.Context, id string) (*DataSource, error) {
+	var ds DataSource
+	var en int
+	err := d.QueryRow(ctx, `SELECT id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc,
+		last_sync_at, last_status, last_error, consecutive_failures, created_at, updated_at
+		FROM data_sources WHERE id = ?`, id).
+		Scan(&ds.ID, &ds.Name, &ds.Provider, &ds.Category, &en, &ds.SyncIntervalMinutes,
+			&ds.ConfigJSON, &ds.SecretsEnc, &ds.LastSyncAt, &ds.LastStatus, &ds.LastError,
+			&ds.ConsecutiveFailures, &ds.CreatedAt, &ds.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ds.Enabled = intToBool(en)
+	return &ds, nil
+}
+
+func (d *DB) CreateDataSource(ctx context.Context, ds *DataSource) error {
+	if ds.ID == "" {
+		ds.ID = uuid.NewString()
+	}
+	if ds.ConfigJSON == "" {
+		ds.ConfigJSON = "{}"
+	}
+	if ds.SyncIntervalMinutes <= 0 {
+		ds.SyncIntervalMinutes = 60
+	}
+	now := NowRFC3339()
+	ds.CreatedAt = now
+	ds.UpdatedAt = now
+	ds.LastStatus = "pending"
+	_, err := d.Exec(ctx, `INSERT INTO data_sources
+		(id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc,
+		last_sync_at, last_status, last_error, consecutive_failures, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', '', 0, ?, ?)`,
+		ds.ID, ds.Name, ds.Provider, ds.Category, boolToInt(ds.Enabled), ds.SyncIntervalMinutes,
+		ds.ConfigJSON, ds.SecretsEnc, ds.CreatedAt, ds.UpdatedAt)
+	return err
+}
+
+func (d *DB) UpdateDataSource(ctx context.Context, ds *DataSource) error {
+	if ds.ConfigJSON == "" {
+		ds.ConfigJSON = "{}"
+	}
+	if ds.SyncIntervalMinutes <= 0 {
+		ds.SyncIntervalMinutes = 60
+	}
+	ds.UpdatedAt = NowRFC3339()
+	_, err := d.Exec(ctx, `UPDATE data_sources SET
+		name = ?, provider = ?, category = ?, enabled = ?, sync_interval_minutes = ?,
+		config_json = ?, secrets_enc = ?, updated_at = ?
+		WHERE id = ?`,
+		ds.Name, ds.Provider, ds.Category, boolToInt(ds.Enabled), ds.SyncIntervalMinutes,
+		ds.ConfigJSON, ds.SecretsEnc, ds.UpdatedAt, ds.ID)
+	return err
+}
+
+func (d *DB) UpdateDataSourceSyncResult(ctx context.Context, id, status, errMsg string, failures int) error {
+	now := NowRFC3339()
+	_, err := d.Exec(ctx, `UPDATE data_sources SET
+		last_sync_at = ?, last_status = ?, last_error = ?, consecutive_failures = ?, updated_at = ?
+		WHERE id = ?`, now, status, errMsg, failures, now, id)
+	return err
+}
+
+func (d *DB) DeleteDataSource(ctx context.Context, id string) error {
+	_, _ = d.Exec(ctx, `DELETE FROM cloud_snapshots WHERE source_id = ?`, id)
+	_, _ = d.Exec(ctx, `DELETE FROM panel_traffic_snapshots WHERE source_id = ?`, id)
+	_, _ = d.Exec(ctx, `DELETE FROM ai_credit_snapshots WHERE source_id = ?`, id)
+	_, _ = d.Exec(ctx, `DELETE FROM domain_records WHERE source_id = ?`, id)
+	_, err := d.Exec(ctx, `DELETE FROM data_sources WHERE id = ?`, id)
+	return err
+}
+
+// --- Snapshots ---
+
+func (d *DB) InsertCloudSnapshot(ctx context.Context, s *CloudSnapshot) error {
+	if s.ID == "" {
+		s.ID = uuid.NewString()
+	}
+	if s.ServicesJSON == "" {
+		s.ServicesJSON = "[]"
+	}
+	if s.ExtraJSON == "" {
+		s.ExtraJSON = "{}"
+	}
+	if s.SyncedAt == "" {
+		s.SyncedAt = NowRFC3339()
+	}
+	_, err := d.Exec(ctx, `INSERT INTO cloud_snapshots
+		(id, source_id, provider, account_name, balance, cash_balance, credit_balance, credits_applied, mtd_spend, currency, services_json, traffic_remaining_gb, traffic_total_gb, extra_json, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.SourceID, s.Provider, s.AccountName, s.Balance, s.CashBalance, s.CreditBalance, s.CreditsApplied, s.MTDSpend, s.Currency,
+		s.ServicesJSON, s.TrafficRemainingGB, s.TrafficTotalGB, s.ExtraJSON, s.SyncedAt)
+	return err
+}
+
+func (d *DB) ListLatestCloudSnapshots(ctx context.Context) ([]CloudSnapshot, error) {
+	rows, err := d.Query(ctx, `SELECT c.id, c.source_id, c.provider, c.account_name, c.balance, c.cash_balance, c.credit_balance, c.credits_applied, c.mtd_spend, c.currency,
+		c.services_json, c.traffic_remaining_gb, c.traffic_total_gb, c.extra_json, c.synced_at
+		FROM cloud_snapshots c
+		INNER JOIN (
+			SELECT source_id, MAX(synced_at) AS max_synced FROM cloud_snapshots GROUP BY source_id
+		) latest ON c.source_id = latest.source_id AND c.synced_at = latest.max_synced
+		ORDER BY c.provider, c.account_name`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	seen := map[string]bool{}
+	var out []CloudSnapshot
+	for rows.Next() {
+		var s CloudSnapshot
+		if err := rows.Scan(&s.ID, &s.SourceID, &s.Provider, &s.AccountName, &s.Balance, &s.CashBalance, &s.CreditBalance, &s.CreditsApplied, &s.MTDSpend, &s.Currency,
+			&s.ServicesJSON, &s.TrafficRemainingGB, &s.TrafficTotalGB, &s.ExtraJSON, &s.SyncedAt); err != nil {
+			return nil, err
+		}
+		if seen[s.SourceID] {
+			continue
+		}
+		seen[s.SourceID] = true
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) UpsertDomainRecord(ctx context.Context, r *DomainRecord) error {
+	if r.ID == "" {
+		r.ID = uuid.NewString()
+	}
+	if r.StatusJSON == "" {
+		r.StatusJSON = "[]"
+	}
+	if r.SyncedAt == "" {
+		r.SyncedAt = NowRFC3339()
+	}
+	_, err := d.Exec(ctx, `INSERT INTO domain_records
+		(id, source_id, domain, registrar, expires_at, auto_renew, status_json, source_type, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (domain) DO UPDATE SET
+			source_id = CASE WHEN excluded.source_id != '' THEN excluded.source_id ELSE domain_records.source_id END,
+			registrar = CASE WHEN excluded.registrar != '' THEN excluded.registrar ELSE domain_records.registrar END,
+			expires_at = CASE WHEN excluded.expires_at != '' THEN excluded.expires_at ELSE domain_records.expires_at END,
+			auto_renew = excluded.auto_renew,
+			status_json = excluded.status_json,
+			source_type = excluded.source_type,
+			synced_at = excluded.synced_at`,
+		r.ID, r.SourceID, r.Domain, r.Registrar, r.ExpiresAt, boolToInt(r.AutoRenew),
+		r.StatusJSON, r.SourceType, r.SyncedAt)
+	return err
+}
+
+func (d *DB) ListDomainRecords(ctx context.Context) ([]DomainRecord, error) {
+	rows, err := d.Query(ctx, `SELECT id, source_id, domain, registrar, expires_at, auto_renew, status_json, source_type, synced_at
+		FROM domain_records ORDER BY expires_at ASC, domain ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []DomainRecord
+	for rows.Next() {
+		var r DomainRecord
+		var ar int
+		if err := rows.Scan(&r.ID, &r.SourceID, &r.Domain, &r.Registrar, &r.ExpiresAt, &ar, &r.StatusJSON, &r.SourceType, &r.SyncedAt); err != nil {
+			return nil, err
+		}
+		r.AutoRenew = intToBool(ar)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) InsertAICreditSnapshot(ctx context.Context, s *AICreditSnapshot) error {
+	if s.ID == "" {
+		s.ID = uuid.NewString()
+	}
+	if s.ExtraJSON == "" {
+		s.ExtraJSON = "{}"
+	}
+	if s.SyncedAt == "" {
+		s.SyncedAt = NowRFC3339()
+	}
+	_, err := d.Exec(ctx, `INSERT INTO ai_credit_snapshots
+		(id, source_id, provider, account_name, remaining_balance, total_usage, currency, extra_json, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.SourceID, s.Provider, s.AccountName, s.RemainingBalance, s.TotalUsage, s.Currency, s.ExtraJSON, s.SyncedAt)
+	return err
+}
+
+func (d *DB) ListLatestAICreditSnapshots(ctx context.Context) ([]AICreditSnapshot, error) {
+	rows, err := d.Query(ctx, `SELECT c.id, c.source_id, c.provider, c.account_name, c.remaining_balance, c.total_usage, c.currency, c.extra_json, c.synced_at
+		FROM ai_credit_snapshots c
+		INNER JOIN (
+			SELECT source_id, MAX(synced_at) AS max_synced FROM ai_credit_snapshots GROUP BY source_id
+		) latest ON c.source_id = latest.source_id AND c.synced_at = latest.max_synced
+		ORDER BY c.provider, c.account_name`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	seen := map[string]bool{}
+	var out []AICreditSnapshot
+	for rows.Next() {
+		var s AICreditSnapshot
+		if err := rows.Scan(&s.ID, &s.SourceID, &s.Provider, &s.AccountName, &s.RemainingBalance, &s.TotalUsage, &s.Currency, &s.ExtraJSON, &s.SyncedAt); err != nil {
+			return nil, err
+		}
+		if seen[s.SourceID] {
+			continue
+		}
+		seen[s.SourceID] = true
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// PruneOldSnapshots removes historical snapshot rows older than cutoffRFC3339 while retaining
+// the latest row per source_id / subscription_id (SQLite & PostgreSQL portable).
+func (d *DB) PruneOldSnapshots(ctx context.Context, cutoffRFC3339 string) error {
+	stmts := []struct {
+		query string
+	}{
+		{`DELETE FROM cloud_snapshots WHERE synced_at < ? AND id NOT IN (
+			SELECT c.id FROM cloud_snapshots c
+			INNER JOIN (SELECT source_id, MAX(synced_at) AS max_synced FROM cloud_snapshots GROUP BY source_id) latest
+			ON c.source_id = latest.source_id AND c.synced_at = latest.max_synced
+		)`},
+		{`DELETE FROM ai_credit_snapshots WHERE synced_at < ? AND id NOT IN (
+			SELECT c.id FROM ai_credit_snapshots c
+			INNER JOIN (SELECT source_id, MAX(synced_at) AS max_synced FROM ai_credit_snapshots GROUP BY source_id) latest
+			ON c.source_id = latest.source_id AND c.synced_at = latest.max_synced
+		)`},
+		{`DELETE FROM vps_traffic_snapshots WHERE synced_at < ? AND id NOT IN (
+			SELECT v.id FROM vps_traffic_snapshots v
+			INNER JOIN (SELECT subscription_id, MAX(synced_at) AS max_synced FROM vps_traffic_snapshots GROUP BY subscription_id) latest
+			ON v.subscription_id = latest.subscription_id AND v.synced_at = latest.max_synced
+		)`},
+	}
+	for _, st := range stmts {
+		if _, err := d.Exec(ctx, st.query, cutoffRFC3339); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *DB) ReplacePanelTrafficSnapshots(ctx context.Context, sourceID string, items []PanelTrafficSnapshot) error {
+	if _, err := d.Exec(ctx, `DELETE FROM panel_traffic_snapshots WHERE source_id = ?`, sourceID); err != nil {
+		return err
+	}
+	now := NowRFC3339()
+	for _, s := range items {
+		if s.ID == "" {
+			s.ID = uuid.NewString()
+		}
+		if s.SyncedAt == "" {
+			s.SyncedAt = now
+		}
+		if _, err := d.Exec(ctx, `INSERT INTO panel_traffic_snapshots
+			(id, source_id, provider, account_name, server_id, server_name, hostname, used_gb, quota_gb, percent_used, traffic_mode, period_start, period_end, synced_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			s.ID, sourceID, s.Provider, s.AccountName, s.ServerID, s.ServerName, s.Hostname,
+			s.UsedGB, s.QuotaGB, s.PercentUsed, s.TrafficMode, s.PeriodStart, s.PeriodEnd, s.SyncedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *DB) ListPanelTrafficSnapshots(ctx context.Context) ([]PanelTrafficSnapshot, error) {
+	rows, err := d.Query(ctx, `SELECT id, source_id, provider, account_name, server_id, server_name, hostname,
+		used_gb, quota_gb, percent_used, traffic_mode, period_start, period_end, synced_at
+		FROM panel_traffic_snapshots ORDER BY percent_used DESC, server_name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PanelTrafficSnapshot
+	for rows.Next() {
+		var s PanelTrafficSnapshot
+		if err := rows.Scan(&s.ID, &s.SourceID, &s.Provider, &s.AccountName, &s.ServerID, &s.ServerName, &s.Hostname,
+			&s.UsedGB, &s.QuotaGB, &s.PercentUsed, &s.TrafficMode, &s.PeriodStart, &s.PeriodEnd, &s.SyncedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}

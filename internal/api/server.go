@@ -1,0 +1,941 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/collector"
+	promcol "github.com/HomoLand/RedTeaBill/internal/collector/prometheus"
+	"github.com/HomoLand/RedTeaBill/internal/collector/registrar"
+	"github.com/HomoLand/RedTeaBill/internal/crypto"
+	"github.com/HomoLand/RedTeaBill/internal/currency"
+	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/llm"
+	"github.com/HomoLand/RedTeaBill/internal/notify"
+	"github.com/HomoLand/RedTeaBill/internal/renewal"
+)
+
+const maxCachedElectricityAge = 7 * 24 * time.Hour
+
+// ElectricityEstimate describes the resolved 30-day electricity usage & cost along with provenance.
+type ElectricityEstimate struct {
+	KWh         float64             `json:"kwh_30d"`
+	Cost        float64             `json:"cost_30d"`
+	Source      string              `json:"source"` // live | cached | bill | static | static_fallback | none
+	SyncedAt    string              `json:"synced_at,omitempty"`
+	LastError   string              `json:"last_error,omitempty"`
+	StaleReason string              `json:"stale_reason,omitempty"` // "" | "no_data" | "query_error"
+	Breakdown   []promcol.TierUsage `json:"breakdown,omitempty"`
+}
+
+// Server wires together DB, cipher, FX, collectors, auth, notifier, and scheduler.
+type Server struct {
+	Store          *db.DB
+	Cipher         *crypto.Cipher
+	FX             *currency.Service
+	Auth           *auth.Service
+	Registry       *collector.Registry
+	RDAP           *registrar.RDAP
+	Notifier       *notify.Evaluator
+	BaseCurDefault string
+
+	syncMu  sync.Mutex
+	running map[string]bool
+
+	elecMu              sync.RWMutex
+	lastElecKWh         float64
+	lastElecAt          string
+	lastElecErr         string
+	lastElecStaleReason string
+}
+
+func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSvc *auth.Service, reg *collector.Registry, rdap *registrar.RDAP, baseCur string) *Server {
+	s := &Server{
+		Store:          store,
+		Cipher:         cipher,
+		FX:             fx,
+		Auth:           authSvc,
+		Registry:       reg,
+		RDAP:           rdap,
+		BaseCurDefault: baseCur,
+		running:        map[string]bool{},
+	}
+	s.Notifier = &notify.Evaluator{
+		Store:        store,
+		Cipher:       cipher,
+		FX:           fx,
+		BaseCurrency: s.GetBaseCurrency,
+		Budget:       s.GetMonthlyBudget,
+		TotalSpend:   s.ComputeCurrentMonthlyTotal,
+	}
+	return s
+}
+
+func (s *Server) GetBaseCurrency(ctx context.Context) string {
+	if st, ok, err := s.Store.GetSetting(ctx, "base_currency"); err == nil && ok && strings.TrimSpace(st.ValueText) != "" {
+		return strings.ToUpper(strings.TrimSpace(st.ValueText))
+	}
+	if s.BaseCurDefault != "" {
+		return s.BaseCurDefault
+	}
+	return "CNY"
+}
+
+func (s *Server) GetMonthlyBudget(ctx context.Context) float64 {
+	if st, ok, err := s.Store.GetSetting(ctx, "monthly_budget"); err == nil && ok && st.ValueText != "" {
+		var v float64
+		if _, err := fmt.Sscanf(st.ValueText, "%f", &v); err == nil && v >= 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func (s *Server) GetPrometheusConfig(ctx context.Context) promcol.Config {
+	cfg := promcol.DefaultConfig()
+	if st, ok, err := s.Store.GetSetting(ctx, "prometheus_config"); err == nil && ok && st.ValueText != "" {
+		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
+	}
+	if sec, ok, err := s.Store.GetSetting(ctx, "prometheus_secrets"); err == nil && ok && sec.ValueText != "" {
+		if m, err := s.Cipher.DecryptMap(sec.ValueText); err == nil {
+			if p := m["password"]; p != "" {
+				cfg.Password = p
+			}
+			if b := m["bearer_token"]; b != "" {
+				cfg.BearerToken = b
+			}
+		}
+	}
+	return cfg
+}
+
+func (s *Server) GetPowerSourceConfig(ctx context.Context) promcol.PowerSourceConfig {
+	def := promcol.DefaultPowerSourceConfig()
+	cfg := def
+	if st, ok, err := s.Store.GetSetting(ctx, "power_source_config"); err == nil && ok && st.ValueText != "" {
+		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
+	}
+	switch cfg.Mode {
+	case "prometheus_fallback", "prometheus", "static", "manual":
+	default:
+		cfg.Mode = def.Mode
+	}
+	if cfg.StaticWatts < 0 {
+		cfg.StaticWatts = 0
+	}
+	if strings.TrimSpace(cfg.PromQLExpr) == "" {
+		cfg.PromQLExpr = def.PromQLExpr
+	}
+	return cfg
+}
+
+func (s *Server) GetTrafficSourceConfig(ctx context.Context) promcol.TrafficSourceConfig {
+	def := promcol.DefaultTrafficSourceConfig()
+	cfg := def
+	if st, ok, err := s.Store.GetSetting(ctx, "traffic_source_config"); err == nil && ok && st.ValueText != "" {
+		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
+	}
+	switch cfg.Mode {
+	case "provider_first", "prometheus_only", "provider_only":
+	default:
+		cfg.Mode = def.Mode
+	}
+	if strings.TrimSpace(cfg.VPSTXExpr) == "" {
+		cfg.VPSTXExpr = def.VPSTXExpr
+	}
+	if strings.TrimSpace(cfg.VPSRXExpr) == "" {
+		cfg.VPSRXExpr = def.VPSRXExpr
+	}
+	return cfg
+}
+
+func (s *Server) GetElectricityTariff(ctx context.Context) promcol.ElectricityTariff {
+	t := promcol.DefaultTariff()
+	if st, ok, err := s.Store.GetSetting(ctx, "electricity_tariff"); err == nil && ok && st.ValueText != "" {
+		_ = json.Unmarshal([]byte(st.ValueText), &t)
+	}
+	if t.Currency == "" {
+		t.Currency = s.GetBaseCurrency(ctx)
+	}
+	return t
+}
+
+func (s *Server) resolveLLMSourceKey(ctx context.Context, sourceID string) (string, error) {
+	id := strings.TrimSpace(sourceID)
+	ds, err := s.Store.GetDataSource(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if ds == nil {
+		return "", fmt.Errorf("referenced model provider source not found")
+	}
+	if !strings.EqualFold(ds.Category, "ai") {
+		return "", fmt.Errorf("only model provider (ai) data sources can be reused for LLM")
+	}
+	secrets, err := s.Cipher.DecryptMap(ds.SecretsEnc)
+	if err != nil {
+		return "", fmt.Errorf("decrypt referenced source credentials: %w", err)
+	}
+	apiKey := strings.TrimSpace(secrets["api_key"])
+	if apiKey == "" {
+		if strings.EqualFold(ds.Provider, "openai") && strings.TrimSpace(secrets["admin_api_key"]) != "" {
+			return "", fmt.Errorf("OpenAI source only has admin_api_key configured; please add a standard api_key (sk-proj-...) for Smart Entry reuse")
+		}
+		return "", fmt.Errorf("referenced model provider source has no api_key configured")
+	}
+	return apiKey, nil
+}
+
+func (s *Server) GetLLMConfig(ctx context.Context) llm.Config {
+	cfg := llm.DefaultConfig()
+	if st, ok, err := s.Store.GetSetting(ctx, "llm_config"); err == nil && ok && st.ValueText != "" {
+		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
+	}
+	if strings.TrimSpace(cfg.SourceID) != "" {
+		if key, err := s.resolveLLMSourceKey(ctx, cfg.SourceID); err == nil {
+			cfg.APIKey = key
+		} else {
+			cfg.APIKey = ""
+		}
+		return cfg
+	}
+	if sec, ok, err := s.Store.GetSetting(ctx, "llm_api_key"); err == nil && ok && sec.ValueText != "" {
+		if plain, err := s.Cipher.DecryptString(sec.ValueText); err == nil {
+			cfg.APIKey = plain
+		}
+	}
+	return cfg
+}
+
+func (s *Server) loadLastGoodElectricity(ctx context.Context) (float64, string) {
+	st, ok, err := s.Store.GetSetting(ctx, "last_good_electricity")
+	if err != nil || !ok || strings.TrimSpace(st.ValueText) == "" {
+		return 0, ""
+	}
+	var payload struct {
+		KWh      float64 `json:"kwh"`
+		SyncedAt string  `json:"synced_at"`
+	}
+	if err := json.Unmarshal([]byte(st.ValueText), &payload); err != nil {
+		return 0, ""
+	}
+	return payload.KWh, payload.SyncedAt
+}
+
+func (s *Server) saveLastGoodElectricity(ctx context.Context, kwh float64, syncedAt string) {
+	b, err := json.Marshal(map[string]any{
+		"kwh":       kwh,
+		"synced_at": syncedAt,
+	})
+	if err != nil {
+		return
+	}
+	_ = s.Store.SetSetting(ctx, "last_good_electricity", string(b), false)
+}
+
+func (s *Server) sumCurrentMonthElectricityBills(ctx context.Context, now time.Time, baseCur string, tariff promcol.ElectricityTariff) (float64, float64, []promcol.TierUsage, bool) {
+	month := now.Format("2006-01")
+	bills, err := s.Store.ListBills(ctx, "")
+	if err != nil {
+		return 0, 0, nil, false
+	}
+	var mKWh, mCost float64
+	for _, b := range bills {
+		if strings.EqualFold(b.Category, "electricity") && strings.HasPrefix(b.PaidDate, month) {
+			paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
+			mKWh += b.UsageKWh
+			mCost += paidBase
+		}
+	}
+	if mCost <= 0 && mKWh <= 0 {
+		return 0, 0, nil, false
+	}
+	var bd []promcol.TierUsage
+	if mKWh > 0 {
+		_, bd = promcol.CalculateElectricityCost(mKWh, tariff)
+	}
+	return mKWh, mCost, bd, true
+}
+
+func (s *Server) ResolveElectricityEstimate(ctx context.Context) ElectricityEstimate {
+	tariff := s.GetElectricityTariff(ctx)
+	baseCur := s.GetBaseCurrency(ctx)
+	promCfg := s.GetPrometheusConfig(ctx)
+	powerCfg := s.GetPowerSourceConfig(ctx)
+	now := time.Now().UTC()
+
+	calcBase := func(kwh float64) (float64, []promcol.TierUsage) {
+		costNative, bd := promcol.CalculateElectricityCost(kwh, tariff)
+		return s.FX.Convert(costNative, tariff.Currency, baseCur), bd
+	}
+
+	if powerCfg.Mode == "static" {
+		if powerCfg.StaticWatts > 0 {
+			kwh := promcol.FallbackKWh30d(powerCfg.StaticWatts)
+			cost, bd := calcBase(kwh)
+			return ElectricityEstimate{
+				KWh:       kwh,
+				Cost:      cost,
+				Source:    "static",
+				Breakdown: bd,
+			}
+		}
+		return ElectricityEstimate{Source: "none"}
+	}
+
+	if powerCfg.Mode == "manual" {
+		if mKWh, mCost, bd, ok := s.sumCurrentMonthElectricityBills(ctx, now, baseCur, tariff); ok {
+			return ElectricityEstimate{
+				KWh:       mKWh,
+				Cost:      mCost,
+				Source:    "bill",
+				Breakdown: bd,
+			}
+		}
+		return ElectricityEstimate{Source: "none"}
+	}
+
+	s.elecMu.RLock()
+	memKWh := s.lastElecKWh
+	memAt := s.lastElecAt
+	memErr := s.lastElecErr
+	memStale := s.lastElecStaleReason
+	s.elecMu.RUnlock()
+
+	// 1. Live Prometheus sample
+	if memKWh > 0 && memStale == "" && memErr == "" {
+		cost, bd := calcBase(memKWh)
+		return ElectricityEstimate{
+			KWh:       memKWh,
+			Cost:      cost,
+			Source:    "live",
+			SyncedAt:  memAt,
+			Breakdown: bd,
+		}
+	}
+
+	// 2. Last-known-good cached Prometheus reading (memory or persisted)
+	candKWh, candAt := memKWh, memAt
+	if candKWh <= 0 && promCfg.Enabled && strings.TrimSpace(promCfg.URL) != "" {
+		candKWh, candAt = s.loadLastGoodElectricity(ctx)
+	}
+	if candKWh > 0 && candAt != "" {
+		if t, err := time.Parse(time.RFC3339, candAt); err == nil && now.Sub(t) <= maxCachedElectricityAge {
+			reason := memStale
+			if reason == "" {
+				if memErr != "" {
+					reason = "query_error"
+				} else {
+					reason = "no_data"
+				}
+			}
+			cost, bd := calcBase(candKWh)
+			return ElectricityEstimate{
+				KWh:         candKWh,
+				Cost:        cost,
+				Source:      "cached",
+				SyncedAt:    candAt,
+				LastError:   memErr,
+				StaleReason: reason,
+				Breakdown:   bd,
+			}
+		}
+	}
+
+	// 3. Current-month unified electricity bills
+	if mKWh, mCost, bd, ok := s.sumCurrentMonthElectricityBills(ctx, now, baseCur, tariff); ok {
+		return ElectricityEstimate{
+			KWh:         mKWh,
+			Cost:        mCost,
+			Source:      "bill",
+			SyncedAt:    memAt,
+			LastError:   memErr,
+			StaleReason: memStale,
+			Breakdown:   bd,
+		}
+	}
+
+	// 4. Static fallback wattage estimate (prometheus_fallback mode only)
+	if powerCfg.Mode == "prometheus_fallback" && powerCfg.StaticWatts > 0 {
+		fbKWh := promcol.FallbackKWh30d(powerCfg.StaticWatts)
+		cost, bd := calcBase(fbKWh)
+		return ElectricityEstimate{
+			KWh:         fbKWh,
+			Cost:        cost,
+			Source:      "static_fallback",
+			SyncedAt:    memAt,
+			LastError:   memErr,
+			StaleReason: memStale,
+			Breakdown:   bd,
+		}
+	}
+
+	return ElectricityEstimate{
+		Source:      "none",
+		SyncedAt:    memAt,
+		LastError:   memErr,
+		StaleReason: memStale,
+	}
+}
+
+func (s *Server) GetElectricityStats(ctx context.Context) (float64, float64) {
+	est := s.ResolveElectricityEstimate(ctx)
+	return est.KWh, est.Cost
+}
+
+func (s *Server) ComputeCurrentMonthlyTotal(ctx context.Context) float64 {
+	fixed, cloud, elec := s.computeBreakdown(ctx)
+	return fixed + cloud + elec
+}
+
+func (s *Server) computeBreakdown(ctx context.Context) (fixed, cloud, elec float64) {
+	baseCur := s.GetBaseCurrency(ctx)
+	activeBills := s.activeBillsBySub(ctx, time.Now().UTC())
+	if subs, err := s.Store.ListSubscriptions(ctx); err == nil {
+		for _, sub := range subs {
+			if sub.Status != "active" {
+				continue
+			}
+			baseAmt, _ := s.effectiveSubBaseAmount(ctx, sub, activeBills, baseCur)
+			fixed += renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
+		}
+	}
+	if snaps, err := s.Store.ListLatestCloudSnapshots(ctx); err == nil {
+		for _, cs := range snaps {
+			cloud += s.FX.Convert(cs.MTDSpend, cs.Currency, baseCur)
+		}
+	}
+	_, elec = s.GetElectricityStats(ctx)
+	return fixed, cloud, elec
+}
+
+// resolveBillFX locks settlement exchange rate and base-currency amount for a bill.
+func (s *Server) resolveBillFX(ctx context.Context, paidAmt float64, cur, reqBaseCur string, reqFXRate, reqBaseAmt *float64, existing *db.Bill) (baseCur string, fxRate, baseAmt float64, fxSource string) {
+	cur = strings.ToUpper(strings.TrimSpace(cur))
+	baseCur = strings.ToUpper(strings.TrimSpace(reqBaseCur))
+	if baseCur == "" {
+		if existing != nil && strings.TrimSpace(existing.BaseCurrency) != "" && strings.EqualFold(existing.Currency, cur) {
+			baseCur = strings.ToUpper(strings.TrimSpace(existing.BaseCurrency))
+		} else {
+			baseCur = s.GetBaseCurrency(ctx)
+		}
+	}
+	if strings.EqualFold(cur, baseCur) {
+		return baseCur, 1.0, round2(paidAmt), "auto"
+	}
+	if reqBaseAmt != nil && *reqBaseAmt > 0 {
+		baseAmt = round2(*reqBaseAmt)
+		if reqFXRate != nil && *reqFXRate > 0 {
+			fxRate = round4(*reqFXRate)
+		} else if paidAmt > 0 {
+			fxRate = round4(baseAmt / paidAmt)
+		}
+		return baseCur, fxRate, baseAmt, "manual"
+	}
+	if reqFXRate != nil && *reqFXRate > 0 {
+		fxRate = round4(*reqFXRate)
+		baseAmt = round2(paidAmt * fxRate)
+		return baseCur, fxRate, baseAmt, "manual"
+	}
+	if existing != nil && existing.FXRate > 0 && strings.EqualFold(existing.Currency, cur) && strings.EqualFold(existing.BaseCurrency, baseCur) {
+		src := existing.FXSource
+		if src == "" {
+			src = "auto"
+		}
+		return baseCur, existing.FXRate, round2(paidAmt * existing.FXRate), src
+	}
+	fxRate = round4(s.FX.Convert(1, cur, baseCur))
+	baseAmt = round2(paidAmt * fxRate)
+	return baseCur, fxRate, baseAmt, "auto"
+}
+
+// billBaseAmounts returns locked settlement amounts converted only if the global base currency changed.
+func (s *Server) billBaseAmounts(_ context.Context, b db.Bill, targetBaseCur string) (paidBase, discBase float64) {
+	if strings.EqualFold(b.BaseCurrency, targetBaseCur) {
+		paidBase = round2(b.BaseAmount)
+		if b.FXRate > 0 {
+			discBase = round2(b.DiscountAmount * b.FXRate)
+		} else {
+			discBase = round2(s.FX.Convert(b.DiscountAmount, b.Currency, targetBaseCur))
+		}
+		return paidBase, discBase
+	}
+	paidBase = round2(s.FX.Convert(b.BaseAmount, b.BaseCurrency, targetBaseCur))
+	if b.FXRate > 0 {
+		discBase = round2(s.FX.Convert(b.DiscountAmount*b.FXRate, b.BaseCurrency, targetBaseCur))
+	} else {
+		discBase = round2(s.FX.Convert(b.DiscountAmount, b.Currency, targetBaseCur))
+	}
+	return paidBase, discBase
+}
+
+// activeBillsBySub returns the most recent bill covering today's service period per subscription.
+func (s *Server) activeBillsBySub(ctx context.Context, now time.Time) map[string]db.Bill {
+	today := now.UTC().Format("2006-01-02")
+	out := map[string]db.Bill{}
+	bills, err := s.Store.ListBills(ctx, "")
+	if err != nil {
+		return out
+	}
+	for _, b := range bills {
+		if b.SubscriptionID == "" || b.PeriodStart == "" || b.PeriodEnd == "" {
+			continue
+		}
+		if _, exists := out[b.SubscriptionID]; exists {
+			continue
+		}
+		if b.PeriodStart <= today && today < b.PeriodEnd {
+			out[b.SubscriptionID] = b
+		}
+	}
+	return out
+}
+
+func (s *Server) effectiveSubBaseAmount(ctx context.Context, sub db.Subscription, activeBills map[string]db.Bill, baseCur string) (float64, bool) {
+	if b, ok := activeBills[sub.ID]; ok {
+		if paidBase, _ := s.billBaseAmounts(ctx, b, baseCur); paidBase > 0 {
+			return paidBase, true
+		}
+	}
+	return s.FX.Convert(sub.Amount, sub.Currency, baseCur), false
+}
+
+func (s *Server) RollupCurrentMonth(ctx context.Context) {
+	fixed, cloud, elec := s.computeBreakdown(ctx)
+	baseCur := s.GetBaseCurrency(ctx)
+	month := time.Now().UTC().Format("2006-01")
+	_ = s.Store.UpsertMonthlySpend(ctx, &db.MonthlySpendHistory{
+		Month:             month,
+		Currency:          baseCur,
+		FixedAmount:       round2(fixed),
+		CloudAmount:       round2(cloud),
+		ElectricityAmount: round2(elec),
+		TotalAmount:       round2(fixed + cloud + elec),
+	})
+}
+
+// SyncDataSource executes a single data source collector and persists its snapshot.
+func (s *Server) SyncDataSource(ctx context.Context, sourceID string) (*collector.CollectResult, error) {
+	s.syncMu.Lock()
+	if s.running[sourceID] {
+		s.syncMu.Unlock()
+		return nil, fmt.Errorf("sync already in progress")
+	}
+	s.running[sourceID] = true
+	s.syncMu.Unlock()
+	defer func() {
+		s.syncMu.Lock()
+		delete(s.running, sourceID)
+		s.syncMu.Unlock()
+	}()
+
+	ds, err := s.Store.GetDataSource(ctx, sourceID)
+	if err != nil || ds == nil {
+		return nil, fmt.Errorf("data source not found")
+	}
+	col, ok := s.Registry.Get(ds.Provider)
+	if !ok {
+		return nil, fmt.Errorf("unknown provider %q", ds.Provider)
+	}
+	secrets, err := s.Cipher.DecryptMap(ds.SecretsEnc)
+	if err != nil {
+		_ = s.Store.UpdateDataSourceSyncResult(ctx, ds.ID, "error", "decrypt secrets: "+err.Error(), ds.ConsecutiveFailures+1)
+		return nil, err
+	}
+	cfg := collector.ParseJSONConfig(ds.ConfigJSON)
+	res, err := col.Collect(ctx, cfg, secrets)
+	if err != nil {
+		_ = s.Store.UpdateDataSourceSyncResult(ctx, ds.ID, "error", err.Error(), ds.ConsecutiveFailures+1)
+		return nil, err
+	}
+
+	now := db.NowRFC3339()
+	if res.Cloud != nil {
+		svcJSON, _ := json.Marshal(res.Cloud.Services)
+		extraJSON, _ := json.Marshal(res.Cloud.Extra)
+		if err := s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+			SourceID:           ds.ID,
+			Provider:           ds.Provider,
+			AccountName:        ds.Name,
+			Balance:            res.Cloud.Balance,
+			CashBalance:        res.Cloud.CashBalance,
+			CreditBalance:      res.Cloud.CreditBalance,
+			CreditsApplied:     res.Cloud.CreditsApplied,
+			MTDSpend:           res.Cloud.MTDSpend,
+			Currency:           res.Cloud.Currency,
+			ServicesJSON:       string(svcJSON),
+			TrafficRemainingGB: res.Cloud.TrafficRemainingGB,
+			TrafficTotalGB:     res.Cloud.TrafficTotalGB,
+			ExtraJSON:          string(extraJSON),
+			SyncedAt:           now,
+		}); err != nil {
+			slog.Warn("insert cloud snapshot failed", "source_id", ds.ID, "err", err)
+		}
+	}
+	if len(res.Subscriptions) > 0 {
+		for _, item := range res.Subscriptions {
+			extKey := strings.TrimSpace(item.ExternalKey)
+			if extKey == "" {
+				continue
+			}
+			cat := item.Category
+			if cat == "" {
+				cat = "cloud_fixed"
+			}
+			vendor := item.Vendor
+			if vendor == "" {
+				vendor = ds.Provider
+			}
+			cur := item.Currency
+			if cur == "" {
+				cur = "USD"
+			}
+			cycle := item.BillingCycle
+			if cycle == "" {
+				cycle = "monthly"
+			}
+			if err := s.Store.UpsertSyncedSubscription(ctx, &db.Subscription{
+				Name:            item.Name,
+				Category:        cat,
+				Vendor:          vendor,
+				BillingType:     "fixed",
+				Currency:        cur,
+				Amount:          item.Amount,
+				BillingCycle:    cycle,
+				NextRenewalDate: item.NextRenewalDate,
+				AutoRenew:       item.AutoRenew,
+				Status:          "active",
+				LinkedEntity:    item.LinkedEntity,
+				TrafficQuotaGB:  item.TrafficQuotaGB,
+				Notes:           item.Notes,
+				ExternalRef:     fmt.Sprintf("source:%s:%s", ds.ID, extKey),
+			}); err != nil {
+				slog.Warn("upsert synced subscription failed", "source_id", ds.ID, "external_key", extKey, "err", err)
+			}
+		}
+	}
+	if ds.Category == "vps_panel" || len(res.Traffic) > 0 {
+		items := make([]db.PanelTrafficSnapshot, 0, len(res.Traffic))
+		for _, tr := range res.Traffic {
+			pct := 0.0
+			if tr.QuotaGB > 0 {
+				pct = round2((tr.UsedGB / tr.QuotaGB) * 100.0)
+			}
+			items = append(items, db.PanelTrafficSnapshot{
+				SourceID:    ds.ID,
+				Provider:    ds.Provider,
+				AccountName: ds.Name,
+				ServerID:    tr.ServerID,
+				ServerName:  tr.ServerName,
+				Hostname:    tr.Hostname,
+				UsedGB:      round2(tr.UsedGB),
+				QuotaGB:     round2(tr.QuotaGB),
+				PercentUsed: pct,
+				TrafficMode: tr.TrafficMode,
+				PeriodStart: tr.PeriodStart,
+				PeriodEnd:   tr.PeriodEnd,
+				SyncedAt:    now,
+			})
+		}
+		if err := s.Store.ReplacePanelTrafficSnapshots(ctx, ds.ID, items); err != nil {
+			slog.Warn("replace panel traffic snapshots failed", "source_id", ds.ID, "err", err)
+		}
+	}
+	if len(res.Domains) > 0 {
+		for _, dom := range res.Domains {
+			stJSON, _ := json.Marshal(dom.Status)
+			if err := s.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+				SourceID:   ds.ID,
+				Domain:     dom.Domain,
+				Registrar:  dom.Registrar,
+				ExpiresAt:  dom.ExpiresAt,
+				AutoRenew:  dom.AutoRenew,
+				StatusJSON: string(stJSON),
+				SourceType: ds.Provider,
+				SyncedAt:   now,
+			}); err != nil {
+				slog.Warn("upsert domain record failed", "source_id", ds.ID, "domain", dom.Domain, "err", err)
+			}
+		}
+	}
+	if res.AI != nil {
+		extraJSON, _ := json.Marshal(res.AI.Extra)
+		if err := s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+			SourceID:         ds.ID,
+			Provider:         ds.Provider,
+			AccountName:      ds.Name,
+			RemainingBalance: res.AI.RemainingBalance,
+			TotalUsage:       res.AI.TotalUsage,
+			Currency:         res.AI.Currency,
+			ExtraJSON:        string(extraJSON),
+			SyncedAt:         now,
+		}); err != nil {
+			slog.Warn("insert ai credit snapshot failed", "source_id", ds.ID, "err", err)
+		}
+	}
+
+	status := "ok"
+	warnMsg := ""
+	if len(res.Warnings) > 0 {
+		warnMsg = strings.Join(res.Warnings, "; ")
+	}
+	if err := s.Store.UpdateDataSourceSyncResult(ctx, ds.ID, status, warnMsg, 0); err != nil {
+		slog.Warn("update data source sync result failed", "source_id", ds.ID, "err", err)
+	}
+	s.RollupCurrentMonth(ctx)
+	return res, nil
+}
+
+func (s *Server) pollPrometheusElectricity(ctx context.Context, cli *promcol.Client, expr string, now time.Time) {
+	kwh, found, err := cli.QueryScalarOptional(ctx, expr)
+	var persistAt string
+	s.elecMu.Lock()
+	switch {
+	case err != nil:
+		s.lastElecErr = err.Error()
+		s.lastElecStaleReason = "query_error"
+	case !found || kwh <= 0:
+		s.lastElecErr = ""
+		s.lastElecStaleReason = "no_data"
+	default:
+		persistAt = now.Format(time.RFC3339)
+		s.lastElecKWh = kwh
+		s.lastElecAt = persistAt
+		s.lastElecErr = ""
+		s.lastElecStaleReason = ""
+	}
+	s.elecMu.Unlock()
+	if persistAt != "" {
+		s.saveLastGoodElectricity(ctx, kwh, persistAt)
+	}
+}
+
+// SyncPrometheus polls external Prometheus for homelab electricity & VPS traffic quotas.
+func (s *Server) SyncPrometheus(ctx context.Context) error {
+	cfg := s.GetPrometheusConfig(ctx)
+	if !cfg.Enabled || strings.TrimSpace(cfg.URL) == "" {
+		return nil
+	}
+	cli := promcol.NewClient(cfg)
+	powerCfg := s.GetPowerSourceConfig(ctx)
+	trafficCfg := s.GetTrafficSourceConfig(ctx)
+	now := time.Now().UTC()
+
+	// 1. Homelab electricity
+	if (powerCfg.Mode == "prometheus" || powerCfg.Mode == "prometheus_fallback") && strings.TrimSpace(powerCfg.PromQLExpr) != "" {
+		s.pollPrometheusElectricity(ctx, cli, powerCfg.PromQLExpr, now)
+	}
+
+	// 2. Small-vendor VPS monthly traffic quotas
+	if trafficCfg.Mode != "provider_only" {
+		subs, err := s.Store.ListSubscriptions(ctx)
+		if err == nil {
+			for _, sub := range subs {
+				if sub.Status != "active" || sub.Category != "vps" || sub.TrafficQuotaGB <= 0 || strings.TrimSpace(sub.LinkedEntity) == "" {
+					continue
+				}
+				pStart, pEnd, win := promcol.BillingCycleWindow(sub.TrafficResetDay, now)
+				node := strings.TrimSpace(sub.LinkedEntity)
+				var txBytes, rxBytes float64
+				if trafficCfg.VPSTXExpr != "" {
+					txBytes, _ = cli.QueryScalar(ctx, promcol.RenderVPSTrafficExpr(trafficCfg.VPSTXExpr, node, win))
+				}
+				if trafficCfg.VPSRXExpr != "" {
+					rxBytes, _ = cli.QueryScalar(ctx, promcol.RenderVPSTrafficExpr(trafficCfg.VPSRXExpr, node, win))
+				}
+				var usedBytes float64
+				switch strings.ToLower(sub.TrafficMode) {
+				case "tx":
+					usedBytes = txBytes
+				case "rx":
+					usedBytes = rxBytes
+				case "max":
+					usedBytes = math.Max(txBytes, rxBytes)
+				default:
+					usedBytes = txBytes + rxBytes
+				}
+				usedGB := usedBytes / (1024 * 1024 * 1024)
+				pct := 0.0
+				if sub.TrafficQuotaGB > 0 {
+					pct = (usedGB / sub.TrafficQuotaGB) * 100.0
+				}
+				_ = s.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+					SubscriptionID: sub.ID,
+					NodeName:       node,
+					UsedGB:         round2(usedGB),
+					QuotaGB:        sub.TrafficQuotaGB,
+					PercentUsed:    round2(pct),
+					PeriodStart:    pStart.Format("2006-01-02"),
+					PeriodEnd:      pEnd.Format("2006-01-02"),
+					SyncedAt:       now.Format(time.RFC3339),
+				})
+			}
+		}
+	}
+	s.RollupCurrentMonth(ctx)
+	return nil
+}
+
+// SyncRDAPDomains runs zero-key RDAP checks for all known domains & domain-category subscriptions.
+func (s *Server) SyncRDAPDomains(ctx context.Context) (int, []string) {
+	seen := map[string]bool{}
+	var domains []string
+	if doms, err := s.Store.ListDomainRecords(ctx); err == nil {
+		for _, d := range doms {
+			name := strings.ToLower(strings.TrimSpace(d.Domain))
+			if name != "" && strings.Contains(name, ".") && !seen[name] {
+				seen[name] = true
+				domains = append(domains, name)
+			}
+		}
+	}
+	if subs, err := s.Store.ListSubscriptions(ctx); err == nil {
+		for _, sub := range subs {
+			if sub.Status != "active" || sub.Category != "domain" {
+				continue
+			}
+			cand := strings.ToLower(strings.TrimSpace(sub.LinkedEntity))
+			if cand == "" {
+				cand = strings.ToLower(strings.TrimSpace(sub.Name))
+			}
+			if cand != "" && strings.Contains(cand, ".") && !strings.Contains(cand, " ") && !seen[cand] {
+				seen[cand] = true
+				domains = append(domains, cand)
+			}
+		}
+	}
+	checked := 0
+	var warnings []string
+	for _, d := range domains {
+		item, err := s.RDAP.Lookup(ctx, d)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v", d, err))
+			continue
+		}
+		stJSON, _ := json.Marshal(item.Status)
+		_ = s.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+			Domain:     item.Domain,
+			Registrar:  item.Registrar,
+			ExpiresAt:  item.ExpiresAt,
+			StatusJSON: string(stJSON),
+			SourceType: "rdap",
+			SyncedAt:   db.NowRFC3339(),
+		})
+		checked++
+	}
+	return checked, warnings
+}
+
+// StartScheduler runs periodic background syncs until ctx is canceled.
+func (s *Server) StartScheduler(ctx context.Context, tickSeconds int) {
+	if tickSeconds < 10 {
+		tickSeconds = 60
+	}
+	go func() {
+		var wg sync.WaitGroup
+		defer wg.Wait()
+
+		// Initial async FX & monthly rollup.
+		_ = s.FX.SyncRates(ctx)
+		s.RollupCurrentMonth(ctx)
+
+		ticker := time.NewTicker(time.Duration(tickSeconds) * time.Second)
+		defer ticker.Stop()
+		lastFXDay := time.Now().UTC().Format("2006-01-02")
+		lastPromAt := time.Time{}
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				utc := now.UTC()
+				today := utc.Format("2006-01-02")
+
+				// Daily FX, session/snapshot/alert retention cleanup & RDAP check
+				if today != lastFXDay {
+					lastFXDay = today
+					cutoff := utc.AddDate(0, 0, -90).Format(time.RFC3339)
+					if err := s.Store.PruneExpiredSessions(ctx); err != nil {
+						slog.Warn("prune expired sessions failed", "err", err)
+					}
+					if err := s.Store.PruneOldSnapshots(ctx, cutoff); err != nil {
+						slog.Warn("prune old snapshots failed", "err", err)
+					}
+					if err := s.Store.PruneOldAlertLogs(ctx, cutoff); err != nil {
+						slog.Warn("prune old alert logs failed", "err", err)
+					}
+					if err := s.FX.SyncRates(ctx); err != nil {
+						slog.Warn("scheduled fx sync failed", "err", err)
+					}
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+						defer cancel()
+						_, _ = s.SyncRDAPDomains(rCtx)
+					}()
+				}
+
+				// Poll enabled data sources whose interval elapsed
+				if sources, err := s.Store.ListDataSources(ctx); err == nil {
+					for _, ds := range sources {
+						if !ds.Enabled {
+							continue
+						}
+						due := ds.LastSyncAt == ""
+						if !due {
+							if last, err := time.Parse(time.RFC3339, ds.LastSyncAt); err == nil {
+								interval := time.Duration(ds.SyncIntervalMinutes) * time.Minute
+								if interval < time.Minute {
+									interval = time.Minute
+								}
+								due = utc.Sub(last) >= interval
+							} else {
+								due = true
+							}
+						}
+						if due {
+							id := ds.ID
+							wg.Add(1)
+							go func() {
+								defer wg.Done()
+								sCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+								defer cancel()
+								if _, err := s.SyncDataSource(sCtx, id); err != nil {
+									slog.Warn("data source sync failed", "source_id", id, "err", err)
+								}
+							}()
+						}
+					}
+				}
+
+				// Poll Prometheus every 5 minutes when enabled
+				if utc.Sub(lastPromAt) >= 5*time.Minute {
+					lastPromAt = utc
+					_ = s.SyncPrometheus(ctx)
+				}
+
+				// Evaluate alert rules with daily dedup
+				if _, err := s.Notifier.Evaluate(ctx, utc); err != nil {
+					slog.Warn("alert evaluation failed", "err", err)
+				}
+			}
+		}
+	}()
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+func round4(v float64) float64 {
+	return math.Round(v*10000) / 10000
+}

@@ -1,0 +1,285 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/HomoLand/RedTeaBill/internal/collector"
+	"github.com/HomoLand/RedTeaBill/internal/crypto"
+	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/notify"
+)
+
+func validateSourceConfigURLs(cfg map[string]any) error {
+	for _, key := range []string{"endpoint_url", "base_url", "billing_endpoint", "panel_url"} {
+		if raw, ok := cfg[key].(string); ok && strings.TrimSpace(raw) != "" {
+			if err := notify.ValidateHTTPURL(raw); err != nil {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) maskSource(ds db.DataSource) db.DataSource {
+	if ds.SecretsEnc != "" {
+		if plain, err := s.Cipher.DecryptMap(ds.SecretsEnc); err == nil {
+			ds.MaskedSecrets = crypto.MaskMap(plain)
+		}
+	}
+	if ds.MaskedSecrets == nil {
+		ds.MaskedSecrets = map[string]string{}
+	}
+	ds.SecretsEnc = ""
+	return ds
+}
+
+func (s *Server) handleListProviders(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"providers": s.Registry.ListMeta()})
+}
+
+func (s *Server) handleListSources(w http.ResponseWriter, r *http.Request) {
+	items, err := s.Store.ListDataSources(r.Context())
+	if err != nil {
+		writeInternalError(w, "list data sources failed", err)
+		return
+	}
+	out := make([]db.DataSource, 0, len(items))
+	for _, it := range items {
+		out = append(out, s.maskSource(it))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleGetSource(w http.ResponseWriter, r *http.Request) {
+	ds, err := s.Store.GetDataSource(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeInternalError(w, "get data source failed", err)
+		return
+	}
+	if ds == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "data source not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.maskSource(*ds))
+}
+
+type sourcePayload struct {
+	Name                string            `json:"name"`
+	Provider            string            `json:"provider"`
+	Enabled             *bool             `json:"enabled"`
+	SyncIntervalMinutes int               `json:"sync_interval_minutes"`
+	Config              map[string]any    `json:"config"`
+	Secrets             map[string]string `json:"secrets"`
+}
+
+func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
+	var req sourcePayload
+	if err := readJSON(w, r, &req); err != nil {
+		writeJSONDecodeError(w, err)
+		return
+	}
+	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
+	col, ok := s.Registry.Get(req.Provider)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported provider"})
+		return
+	}
+	if err := validateSourceConfigURLs(req.Config); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = col.Meta().DisplayName
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	cfgBytes, _ := json.Marshal(req.Config)
+	if len(cfgBytes) == 0 || string(cfgBytes) == "null" {
+		cfgBytes = []byte("{}")
+	}
+	secEnc, err := s.Cipher.EncryptMap(req.Secrets)
+	if err != nil {
+		writeInternalError(w, "encrypt source secrets failed", err)
+		return
+	}
+	ds := &db.DataSource{
+		Name:                name,
+		Provider:            req.Provider,
+		Category:            col.Meta().Category,
+		Enabled:             enabled,
+		SyncIntervalMinutes: req.SyncIntervalMinutes,
+		ConfigJSON:          string(cfgBytes),
+		SecretsEnc:          secEnc,
+	}
+	if err := s.Store.CreateDataSource(r.Context(), ds); err != nil {
+		writeInternalError(w, "create data source failed", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, s.maskSource(*ds))
+}
+
+func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	existing, err := s.Store.GetDataSource(r.Context(), id)
+	if err != nil {
+		writeInternalError(w, "get data source failed", err)
+		return
+	}
+	if existing == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "data source not found"})
+		return
+	}
+	var req sourcePayload
+	if err := readJSON(w, r, &req); err != nil {
+		writeJSONDecodeError(w, err)
+		return
+	}
+	if strings.TrimSpace(req.Name) != "" {
+		existing.Name = strings.TrimSpace(req.Name)
+	}
+	if req.Enabled != nil {
+		existing.Enabled = *req.Enabled
+	}
+	if req.SyncIntervalMinutes > 0 {
+		existing.SyncIntervalMinutes = req.SyncIntervalMinutes
+	}
+	if req.Config != nil {
+		if err := validateSourceConfigURLs(req.Config); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		cfgBytes, _ := json.Marshal(req.Config)
+		existing.ConfigJSON = string(cfgBytes)
+	}
+	if req.Secrets != nil {
+		curSecrets, err := s.Cipher.DecryptMap(existing.SecretsEnc)
+		if err != nil {
+			slog.Warn("decrypt existing source secrets failed during update", "source_id", existing.ID, "err", err)
+		}
+		merged := crypto.MergeSecrets(curSecrets, req.Secrets)
+		enc, err := s.Cipher.EncryptMap(merged)
+		if err != nil {
+			writeInternalError(w, "encrypt source secrets failed", err)
+			return
+		}
+		existing.SecretsEnc = enc
+	}
+	if err := s.Store.UpdateDataSource(r.Context(), existing); err != nil {
+		writeInternalError(w, "update data source failed", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.maskSource(*existing))
+}
+
+func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.DeleteDataSource(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeInternalError(w, "delete data source failed", err)
+		return
+	}
+	s.RollupCurrentMonth(r.Context())
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleTestSource(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID       string            `json:"id"`
+		Provider string            `json:"provider"`
+		Config   map[string]any    `json:"config"`
+		Secrets  map[string]string `json:"secrets"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeJSONDecodeError(w, err)
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	secrets := req.Secrets
+	cfg := req.Config
+	if req.ID != "" {
+		if existing, err := s.Store.GetDataSource(r.Context(), req.ID); err == nil && existing != nil {
+			if provider == "" {
+				provider = existing.Provider
+			}
+			if cfg == nil {
+				cfg = collector.ParseJSONConfig(existing.ConfigJSON)
+			}
+			curSecrets, _ := s.Cipher.DecryptMap(existing.SecretsEnc)
+			secrets = crypto.MergeSecrets(curSecrets, secrets)
+		}
+	}
+	if err := validateSourceConfigURLs(cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	col, ok := s.Registry.Get(provider)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported provider"})
+		return
+	}
+	start := time.Now()
+	res, err := col.Collect(r.Context(), cfg, secrets)
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         false,
+			"latency_ms": latencyMs,
+			"error":      err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"latency_ms": latencyMs,
+		"summary":    res.Summary,
+		"preview":    res,
+	})
+}
+
+func (s *Server) handleSyncSource(w http.ResponseWriter, r *http.Request) {
+	res, err := s.SyncDataSource(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+}
+
+func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	sources, err := s.Store.ListDataSources(ctx)
+	if err != nil {
+		writeInternalError(w, "list data sources for sync-all failed", err)
+		return
+	}
+	results := map[string]any{}
+	okCount, errCount := 0, 0
+	for _, ds := range sources {
+		if !ds.Enabled {
+			continue
+		}
+		res, err := s.SyncDataSource(ctx, ds.ID)
+		if err != nil {
+			results[ds.Name] = map[string]any{"ok": false, "error": err.Error()}
+			errCount++
+		} else {
+			results[ds.Name] = map[string]any{"ok": true, "summary": res.Summary}
+			okCount++
+		}
+	}
+	_ = s.SyncPrometheus(ctx)
+	s.RollupCurrentMonth(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok_count":  okCount,
+		"err_count": errCount,
+		"results":   results,
+	})
+}

@@ -1,0 +1,314 @@
+import React, { useEffect, useState, useCallback, useRef } from 'react'
+import { Info, CheckCircle2, AlertTriangle, XCircle, X } from 'lucide-react'
+import { api } from './lib/api'
+import { Lang } from './i18n/dict'
+import { Layout, PageKey, SettingsSection, InfraSection, BrandLogo } from './components/Layout'
+import type { ToastFn } from './components/FluentUI'
+import { AuthPage } from './pages/AuthPage'
+import { DashboardPage } from './pages/DashboardPage'
+import { SubscriptionsPage } from './pages/SubscriptionsPage'
+import { CalendarPage } from './pages/CalendarPage'
+import { InfrastructurePage } from './pages/InfrastructurePage'
+import { SettingsPage } from './pages/SettingsPage'
+
+interface AuthStatus {
+  setup_required: boolean
+  authenticated: boolean
+  auth_via?: string
+  user?: { id: string; username: string; email?: string; role: string } | null
+  sso_mode?: string
+  sso_name?: string
+  base_currency?: string
+}
+
+type ToastVariant = 'info' | 'success' | 'warning' | 'error'
+
+interface ToastItem {
+  id: number
+  text: string
+  variant: ToastVariant
+}
+
+const toastStyles: Record<
+  ToastVariant,
+  { accentBar: string; iconClass: string; borderClass: string; Icon: React.ComponentType<{ className?: string }> }
+> = {
+  info: {
+    accentBar: 'bg-sky-500',
+    iconClass: 'text-sky-600 dark:text-sky-400',
+    borderClass: 'border-sky-500/25 dark:border-sky-400/25',
+    Icon: Info,
+  },
+  success: {
+    accentBar: 'bg-emerald-500',
+    iconClass: 'text-emerald-600 dark:text-emerald-400',
+    borderClass: 'border-emerald-500/25 dark:border-emerald-400/25',
+    Icon: CheckCircle2,
+  },
+  warning: {
+    accentBar: 'bg-amber-500',
+    iconClass: 'text-amber-600 dark:text-amber-400',
+    borderClass: 'border-amber-500/30 dark:border-amber-400/30',
+    Icon: AlertTriangle,
+  },
+  error: {
+    accentBar: 'bg-red-500',
+    iconClass: 'text-red-600 dark:text-red-400',
+    borderClass: 'border-red-500/30 dark:border-red-400/30',
+    Icon: XCircle,
+  },
+}
+
+export const App: React.FC = () => {
+  const [lang, setLang] = useState<Lang>(() => {
+    const saved = localStorage.getItem('rtb_lang')
+    return saved === 'en' ? 'en' : 'zh'
+  })
+  const [dark, setDark] = useState<boolean>(() => {
+    const saved = localStorage.getItem('rtb_theme')
+    if (saved === 'light') return false
+    if (saved === 'dark') return true
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true
+  })
+
+  const [auth, setAuth] = useState<AuthStatus | null>(null)
+  const [page, setPage] = useState<PageKey>('dashboard')
+  const [settingsTab, setSettingsTab] = useState<SettingsSection>('billing')
+  const [infraTab, setInfraTab] = useState<InfraSection>('cloud')
+  const [billIntent, setBillIntent] = useState<{ category: string; nonce: number } | null>(null)
+  const [refreshTick, setRefreshTick] = useState(0)
+  const [syncing, setSyncing] = useState(false)
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const toastIdRef = useRef(0)
+  const timersRef = useRef<Map<number, number>>(new Map())
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark)
+    localStorage.setItem('rtb_theme', dark ? 'dark' : 'light')
+  }, [dark])
+
+  useEffect(() => {
+    localStorage.setItem('rtb_lang', lang)
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
+  }, [lang])
+
+  useEffect(() => {
+    const timers = timersRef.current
+    return () => {
+      timers.forEach((tid) => window.clearTimeout(tid))
+      timers.clear()
+    }
+  }, [])
+
+  const dismissToast = useCallback((id: number) => {
+    const tid = timersRef.current.get(id)
+    if (tid) {
+      window.clearTimeout(tid)
+      timersRef.current.delete(id)
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id))
+  }, [])
+
+  const showToast: ToastFn = useCallback(
+    (text, variant = 'info') => {
+      const id = ++toastIdRef.current
+      setToasts((prev) => [...prev.slice(-3), { id, text, variant }])
+      const duration = variant === 'error' ? 5500 : 3800
+      const tid = window.setTimeout(() => {
+        timersRef.current.delete(id)
+        setToasts((prev) => prev.filter((item) => item.id !== id))
+      }, duration)
+      timersRef.current.set(id, tid)
+    },
+    [],
+  )
+
+  const loadAuth = useCallback(async () => {
+    try {
+      const res = await api<AuthStatus>('/api/v1/auth/status')
+      setAuth(res)
+    } catch {
+      setAuth({ setup_required: false, authenticated: false })
+    }
+  }, [])
+
+  useEffect(() => {
+    loadAuth()
+  }, [loadAuth])
+
+  const handleNavigate = useCallback((p: PageKey, subTab?: SettingsSection | InfraSection) => {
+    if (p === 'settings' && subTab) setSettingsTab(subTab as SettingsSection)
+    if (p === 'infra' && subTab) setInfraTab(subTab as InfraSection)
+    setPage(p)
+  }, [])
+
+  const handleQuickAddBill = useCallback((category: string) => {
+    setBillIntent({ category, nonce: Date.now() })
+    setPage('subscriptions')
+  }, [])
+
+  const bumpRefresh = useCallback(() => {
+    setRefreshTick((n) => n + 1)
+    loadAuth()
+  }, [loadAuth])
+
+  const handleSyncAll = async () => {
+    if (syncing) return
+    setSyncing(true)
+    try {
+      const res = await api<{ ok_count: number; err_count: number }>('/api/v1/sources/sync-all', {
+        method: 'POST',
+      })
+      setRefreshTick((n) => n + 1)
+      const variant: ToastVariant =
+        res.err_count > 0 && res.ok_count === 0
+          ? 'error'
+          : res.err_count > 0
+            ? 'warning'
+            : 'success'
+      showToast(
+        lang === 'zh'
+          ? `同步完成：成功 ${res.ok_count}，失败 ${res.err_count}`
+          : `Sync finished: ${res.ok_count} ok, ${res.err_count} failed`,
+        variant,
+      )
+    } catch (e: any) {
+      showToast(e.message || 'Sync failed', 'error')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const handleLogout = async () => {
+    try {
+      await api('/api/v1/auth/logout', { method: 'POST' })
+    } finally {
+      await loadAuth()
+    }
+  }
+
+  if (!auth) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 mica-bg text-sm text-[var(--text-muted)]">
+        <BrandLogo />
+        <span>{lang === 'zh' ? '加载中...' : 'Loading...'}</span>
+      </div>
+    )
+  }
+
+  if (auth.setup_required) {
+    return <AuthPage mode="setup" lang={lang} onSuccess={loadAuth} />
+  }
+
+  if (!auth.authenticated) {
+    return (
+      <AuthPage
+        mode="login"
+        ssoMode={auth.sso_mode}
+        ssoName={auth.sso_name}
+        lang={lang}
+        onSuccess={loadAuth}
+      />
+    )
+  }
+
+  return (
+    <>
+      <Layout
+        page={page}
+        onNavigate={handleNavigate}
+        lang={lang}
+        onToggleLang={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
+        dark={dark}
+        onToggleDark={() => setDark((d) => !d)}
+        baseCurrency={auth.base_currency || 'CNY'}
+        username={auth.user?.username || 'admin'}
+        onSyncAll={handleSyncAll}
+        syncing={syncing}
+        onLogout={handleLogout}
+        onToast={showToast}
+      >
+        {page === 'dashboard' && (
+          <DashboardPage lang={lang} refreshTick={refreshTick} onNavigate={handleNavigate} onToast={showToast} />
+        )}
+        {page === 'subscriptions' && (
+          <SubscriptionsPage
+            lang={lang}
+            baseCurrency={auth.base_currency || 'CNY'}
+            refreshTick={refreshTick}
+            onChanged={bumpRefresh}
+            onToast={showToast}
+            billIntent={billIntent}
+            onConsumeBillIntent={() => setBillIntent(null)}
+          />
+        )}
+        {page === 'calendar' && (
+          <CalendarPage lang={lang} refreshTick={refreshTick} onChanged={bumpRefresh} onToast={showToast} />
+        )}
+        {page === 'infra' && (
+          <InfrastructurePage
+            lang={lang}
+            refreshTick={refreshTick}
+            activeTab={infraTab}
+            onTabChange={setInfraTab}
+            onChanged={bumpRefresh}
+            onNavigate={handleNavigate}
+            onQuickAddBill={handleQuickAddBill}
+            onToast={showToast}
+          />
+        )}
+        {page === 'settings' && (
+          <SettingsPage
+            lang={lang}
+            activeSection={settingsTab}
+            onSectionChange={setSettingsTab}
+            refreshTick={refreshTick}
+            onChanged={bumpRefresh}
+            onToast={showToast}
+          />
+        )}
+      </Layout>
+
+      {/* Fluent 2 MessageBar Toast Stack */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-[60] flex flex-col gap-2 w-[min(360px,calc(100vw-2.5rem))] pointer-events-none"
+        >
+          {toasts.map((item) => {
+            const { accentBar, iconClass, borderClass, Icon } = toastStyles[item.variant]
+            return (
+              <div
+                key={item.id}
+                role={item.variant === 'error' ? 'alert' : 'status'}
+                style={{
+                  backgroundColor: 'var(--surface-dialog)',
+                  boxShadow: 'var(--shadow-16)',
+                }}
+                className={`pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-lg border ${borderClass} px-3.5 py-2.5 pl-4 backdrop-blur-2xl animate-fluent-toast`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`absolute left-0 top-0 bottom-0 w-[3px] ${accentBar}`}
+                />
+                <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${iconClass}`} />
+                <span className="flex-1 min-w-0 text-[12.5px] font-medium leading-snug text-[var(--text)] break-words">
+                  {item.text}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => dismissToast(item.id)}
+                  aria-label="Dismiss notification"
+                  className="shrink-0 p-0.5 -mr-1 rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </>
+  )
+}
+export default App

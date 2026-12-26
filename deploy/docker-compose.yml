@@ -1,0 +1,82 @@
+services:
+  redteabill:
+    # Run `docker compose up -d --build` if building locally before pulling a published release.
+    image: ghcr.io/homoland/redteabill:latest
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: redteabill
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    ports:
+      - "8080:8080"
+    environment:
+      LISTEN_ADDR: ":8080"
+      DATA_DIR: "/data"
+      TMPDIR: "/tmp"
+      DB_DRIVER: "${DB_DRIVER:-sqlite}"
+      DB_DSN: "${DB_DSN:-/data/redteabill.db}"
+      BASE_CURRENCY: "${BASE_CURRENCY:-CNY}"
+      # Optional: provide a stable 64-hex or passphrase MASTER_KEY.
+      # If unset, a random key is auto-generated at /data/.master.key (0600).
+      MASTER_KEY: "${MASTER_KEY:-}"
+      # Optional: pre-create initial admin account (otherwise use first-run Web UI wizard)
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      METRICS_AUTH_MODE: "${METRICS_AUTH_MODE:-none}"
+      METRICS_BEARER_TOKEN: "${METRICS_BEARER_TOKEN:-}"
+      # Optional runtime / SSO settings:
+      # COOKIE_SECURE: "auto"           # auto | true | false
+      # SSO_MODE: "disabled"            # disabled | header | oidc
+      # SSO_HEADER_USER: "Remote-User"
+      # SSO_HEADER_EMAIL: "Remote-Email"
+      # SSO_TRUSTED_PROXIES: "127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+      # SYNC_TICK_SECONDS: "60"
+      # LOG_LEVEL: "info"               # debug | info | warn | error
+      # DEMO_MODE: "false"
+    volumes:
+      # Named volume inherits 65532:65532 automatically.
+      # If using a bind mount (./data:/data), run `chown -R 65532:65532 ./data` first.
+      - redteabill-data:/data
+    healthcheck:
+      test: ["CMD", "/redteabill", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - redteabill-net
+
+  # Optional PostgreSQL backend: run with `docker compose --profile postgres up -d`
+  postgres:
+    image: postgres:19-alpine
+    container_name: redteabill-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: redteabill
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-changeme-strong-password}"
+      POSTGRES_DB: redteabill
+    volumes:
+      - redteabill-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U redteabill -d redteabill"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - redteabill-net
+
+volumes:
+  redteabill-data:
+  redteabill-pgdata:
+
+networks:
+  redteabill-net:

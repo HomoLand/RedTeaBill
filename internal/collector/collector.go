@@ -1,0 +1,237 @@
+package collector
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/HomoLand/RedTeaBill/internal/db"
+)
+
+// FieldSchema describes a config or secret field for the dynamic Web UI wizard.
+type FieldSchema struct {
+	Key         string   `json:"key"`
+	Label       string   `json:"label"`
+	LabelZh     string   `json:"label_zh"`
+	Type        string   `json:"type"` // text | password | textarea | select | bool | number
+	Required    bool     `json:"required"`
+	Secret      bool     `json:"secret"`
+	Placeholder string   `json:"placeholder,omitempty"`
+	Default     any      `json:"default,omitempty"`
+	Options     []Option `json:"options,omitempty"`
+	Help        string   `json:"help,omitempty"`
+	HelpZh      string   `json:"help_zh,omitempty"`
+	Section     string   `json:"section,omitempty"`    // "auth" | "options" | "advanced"
+	DependsOn   string   `json:"depends_on,omitempty"` // parent field key; visible only when parent is truthy / >0
+	FullWidth   bool     `json:"full_width,omitempty"` // span full width in 2-col form grid
+}
+
+type Option struct {
+	Value   string `json:"value"`
+	Label   string `json:"label"`
+	LabelZh string `json:"label_zh"`
+}
+
+// ProviderMeta exposes metadata so the frontend renders the "+ Connect" wizard dynamically.
+type ProviderMeta struct {
+	Provider    string        `json:"provider"`
+	DisplayName string        `json:"display_name"`
+	Category    string        `json:"category"` // cloud | vps_panel | registrar | rdap | ai
+	Description string        `json:"description"`
+	DescZh      string        `json:"description_zh"`
+	Fields      []FieldSchema `json:"fields"`
+}
+
+// CloudResult carries normalized billing & balance data for any cloud provider.
+type CloudResult struct {
+	Balance            float64               `json:"balance"`
+	CashBalance        float64               `json:"cash_balance,omitempty"`
+	CreditBalance      float64               `json:"credit_balance,omitempty"`
+	CreditsApplied     float64               `json:"credits_applied,omitempty"`
+	MTDSpend           float64               `json:"mtd_spend"`
+	Currency           string                `json:"currency"`
+	Services           []db.CloudServiceCost `json:"services,omitempty"`
+	TrafficRemainingGB float64               `json:"traffic_remaining_gb,omitempty"`
+	TrafficTotalGB     float64               `json:"traffic_total_gb,omitempty"`
+	Extra              map[string]any        `json:"extra,omitempty"`
+}
+
+// SyncedSubscription carries a recurring resource or plan auto-synced from a cloud provider.
+type SyncedSubscription struct {
+	ExternalKey     string  `json:"external_key"`
+	Name            string  `json:"name"`
+	Category        string  `json:"category"`
+	Vendor          string  `json:"vendor"`
+	Currency        string  `json:"currency"`
+	Amount          float64 `json:"amount"`
+	BillingCycle    string  `json:"billing_cycle"`
+	NextRenewalDate string  `json:"next_renewal_date"`
+	AutoRenew       bool    `json:"auto_renew"`
+	LinkedEntity    string  `json:"linked_entity,omitempty"`
+	TrafficQuotaGB  float64 `json:"traffic_quota_gb,omitempty"`
+	Notes           string  `json:"notes,omitempty"`
+}
+
+// TrafficQuotaItem carries per-server monthly traffic usage & quota from a VPS control panel.
+type TrafficQuotaItem struct {
+	ServerID    string  `json:"server_id"`
+	ServerName  string  `json:"server_name"`
+	Hostname    string  `json:"hostname,omitempty"`
+	UsedGB      float64 `json:"used_gb"`
+	QuotaGB     float64 `json:"quota_gb"` // 0 means unlimited
+	TrafficMode string  `json:"traffic_mode,omitempty"` // both | tx | rx | max | ""
+	PeriodStart string  `json:"period_start,omitempty"`
+	PeriodEnd   string  `json:"period_end,omitempty"`
+}
+
+// DomainItem carries registrar or RDAP domain expiry & renewal status.
+type DomainItem struct {
+	Domain    string   `json:"domain"`
+	Registrar string   `json:"registrar"`
+	ExpiresAt string   `json:"expires_at"`
+	AutoRenew bool     `json:"auto_renew"`
+	Status    []string `json:"status,omitempty"`
+}
+
+// AICreditResult carries normalized AI platform balance/usage.
+type AICreditResult struct {
+	RemainingBalance float64        `json:"remaining_balance"`
+	TotalUsage       float64        `json:"total_usage"`
+	Currency         string         `json:"currency"`
+	Extra            map[string]any `json:"extra,omitempty"`
+}
+
+// CollectResult is the unified output of any modular collector.
+type CollectResult struct {
+	Category      string               `json:"category"`
+	Summary       string               `json:"summary"`
+	Cloud         *CloudResult         `json:"cloud,omitempty"`
+	Domains       []DomainItem         `json:"domains,omitempty"`
+	Subscriptions []SyncedSubscription `json:"subscriptions,omitempty"`
+	Traffic       []TrafficQuotaItem   `json:"traffic,omitempty"`
+	AI            *AICreditResult      `json:"ai,omitempty"`
+	Warnings      []string             `json:"warnings,omitempty"`
+}
+
+// Collector defines the modular plugin interface.
+type Collector interface {
+	Meta() ProviderMeta
+	Collect(ctx context.Context, cfg map[string]any, secrets map[string]string) (*CollectResult, error)
+}
+
+// Registry maps provider identifiers to their Collector implementations.
+type Registry struct {
+	mu         sync.RWMutex
+	collectors map[string]Collector
+	order      []string
+}
+
+func NewRegistry() *Registry {
+	return &Registry{
+		collectors: make(map[string]Collector),
+	}
+}
+
+func (r *Registry) Register(c Collector) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	name := strings.ToLower(c.Meta().Provider)
+	if _, exists := r.collectors[name]; !exists {
+		r.order = append(r.order, name)
+	}
+	r.collectors[name] = c
+}
+
+func (r *Registry) Get(provider string) (Collector, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	c, ok := r.collectors[strings.ToLower(strings.TrimSpace(provider))]
+	return c, ok
+}
+
+func (r *Registry) ListMeta() []ProviderMeta {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]ProviderMeta, 0, len(r.order))
+	for _, k := range r.order {
+		out = append(out, r.collectors[k].Meta())
+	}
+	return out
+}
+
+// Helper utilities for reading typed values from cfg/secrets maps.
+func CfgString(cfg map[string]any, key, def string) string {
+	if cfg == nil {
+		return def
+	}
+	v, ok := cfg[key]
+	if !ok || v == nil {
+		return def
+	}
+	s := strings.TrimSpace(fmt.Sprint(v))
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func CfgBool(cfg map[string]any, key string, def bool) bool {
+	if cfg == nil {
+		return def
+	}
+	v, ok := cfg[key]
+	if !ok || v == nil {
+		return def
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return strings.EqualFold(x, "true") || x == "1" || strings.EqualFold(x, "yes")
+	case float64:
+		return x != 0
+	default:
+		return def
+	}
+}
+
+func CfgFloat(cfg map[string]any, key string, def float64) float64 {
+	if cfg == nil {
+		return def
+	}
+	v, ok := cfg[key]
+	if !ok || v == nil {
+		return def
+	}
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case json.Number:
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+	case string:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+			return f
+		}
+	}
+	return def
+}
+
+func ParseJSONConfig(raw string) map[string]any {
+	out := map[string]any{}
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	return out
+}

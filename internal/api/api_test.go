@@ -1,0 +1,1758 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/collector"
+	"github.com/HomoLand/RedTeaBill/internal/collector/ai"
+	"github.com/HomoLand/RedTeaBill/internal/collector/aliyun"
+	"github.com/HomoLand/RedTeaBill/internal/collector/aws"
+	"github.com/HomoLand/RedTeaBill/internal/collector/azure"
+	"github.com/HomoLand/RedTeaBill/internal/collector/cloud_extras"
+	"github.com/HomoLand/RedTeaBill/internal/collector/cloudflare"
+	"github.com/HomoLand/RedTeaBill/internal/collector/ctyun"
+	"github.com/HomoLand/RedTeaBill/internal/collector/gcp"
+	"github.com/HomoLand/RedTeaBill/internal/collector/huawei"
+	"github.com/HomoLand/RedTeaBill/internal/collector/registrar"
+	"github.com/HomoLand/RedTeaBill/internal/collector/tencent"
+	"github.com/HomoLand/RedTeaBill/internal/collector/vpspanel"
+	"github.com/HomoLand/RedTeaBill/internal/crypto"
+	"github.com/HomoLand/RedTeaBill/internal/currency"
+	"github.com/HomoLand/RedTeaBill/internal/db"
+)
+
+func newTestServer(t *testing.T) (*Server, http.Handler) {
+	t.Helper()
+	ctx := context.Background()
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "api.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	key, _ := crypto.LoadOrCreateMasterKey("api-integration-key", t.TempDir())
+	cipher, _ := crypto.NewCipher(key)
+	fx := currency.NewService(store)
+	_ = fx.SeedAndLoad(ctx)
+	authSvc := auth.NewService(store, cipher, "false", auth.SSOConfig{Mode: "disabled"}, auth.MetricsAuthConfig{Mode: "none"})
+	reg := collector.NewRegistry()
+	rdap := registrar.NewRDAP()
+	reg.Register(aws.New())
+	reg.Register(gcp.New())
+	reg.Register(aliyun.New())
+	reg.Register(tencent.New())
+	reg.Register(huawei.New())
+	reg.Register(ctyun.New())
+	reg.Register(azure.New())
+	reg.Register(cloud_extras.NewDigitalOcean())
+	reg.Register(cloud_extras.NewVultr())
+	reg.Register(cloud_extras.NewLinode())
+	reg.Register(cloud_extras.NewHetzner())
+	reg.Register(cloudflare.New())
+	reg.Register(vpspanel.NewVirtFusion())
+	reg.Register(vpspanel.NewVirtualizor())
+	reg.Register(registrar.NewSpaceship())
+	reg.Register(registrar.NewDynadot())
+	reg.Register(rdap)
+	reg.Register(ai.NewOpenAI())
+	reg.Register(ai.NewOpenRouter())
+	reg.Register(ai.NewDeepSeek())
+	reg.Register(ai.NewSiliconFlow())
+	reg.Register(ai.NewMoonshot())
+	reg.Register(ai.NewCustomAI())
+
+	srv := NewServer(store, cipher, fx, authSvc, reg, rdap, "CNY")
+	return srv, srv.NewRouter()
+}
+
+func TestAPIEndToEndFlow(t *testing.T) {
+	_, handler := newTestServer(t)
+
+	// 1. Health & OpenAPI
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("healthz status=%d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.yaml", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "openapi: 3.1") {
+		t.Fatalf("openapi failed: %d", w.Code)
+	}
+
+	// 2. Unauthenticated protected route -> 401
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", w.Code)
+	}
+
+	// 3. Initial setup -> sets HttpOnly cookie
+	setupBody := `{"username":"admin","password":"password123","base_currency":"CNY"}`
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(setupBody)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// 4. Create Personal API Token
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tokens", bytes.NewBufferString(`{"name":"integration-cli"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create token failed: %d %s", w.Code, w.Body.String())
+	}
+	var tokResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &tokResp)
+	if !strings.HasPrefix(tokResp.Token, "rtb_") {
+		t.Fatalf("unexpected token: %s", tokResp.Token)
+	}
+
+	// 5. Create data source with secret -> verify masked on GET & preserved on PUT with masked placeholder
+	dsBody := `{"name":"AWS Main","provider":"aws","config":{"region":"us-east-1"},"secrets":{"access_key_id":"AKIA1234567890ABCD","secret_access_key":"supersecret9876"}}`
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(dsBody))
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create source failed: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "supersecret9876") || !strings.Contains(w.Body.String(), "****9876") {
+		t.Fatalf("secret masking failed: %s", w.Body.String())
+	}
+	var dsCreated struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &dsCreated)
+
+	// Update keeping masked secret
+	updBody := `{"name":"AWS Prod Renamed","secrets":{"secret_access_key":"****9876"}}`
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/sources/"+dsCreated.ID, bytes.NewBufferString(updBody))
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "****9876") {
+		t.Fatalf("update source failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 6. Create subscription on leap day -> Renew rolls to 2025-02-28
+	subBody := `{"name":"Leap VPS","category":"vps","vendor":"greencloudvps","currency":"USD","amount":24,"billing_cycle":"annual","next_renewal_date":"2024-02-29","auto_renew":false,"linked_entity":"jp-01","traffic_quota_gb":1000,"traffic_reset_day":15}`
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions", bytes.NewBufferString(subBody))
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create sub failed: %d %s", w.Code, w.Body.String())
+	}
+	var subCreated struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &subCreated)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions/"+subCreated.ID+"/renew", bytes.NewBufferString(`{"notes":"manual renew"}`))
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"2025-02-28"`) {
+		t.Fatalf("leap-year renew failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 7. Export CSV & Dashboard Overview & Metrics
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/export?format=csv", nil)
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Leap VPS") {
+		t.Fatalf("csv export failed: %d", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"fixed_monthly"`) {
+		t.Fatalf("dashboard overview failed: %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "finops_monthly_total_cost") || strings.Contains(w.Body.String(), "supersecret9876") {
+		t.Fatalf("/metrics failed or leaked secret: %d", w.Code)
+	}
+
+	// 8. Toggle /metrics bearer auth
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/auth", bytes.NewBufferString(`{"metrics":{"mode":"bearer","bearer_token":"prom-scrape-secret"}}`))
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update metrics auth failed: %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected /metrics 401 after enabling bearer, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	mReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mReq.Header.Set("Authorization", "Bearer prom-scrape-secret")
+	handler.ServeHTTP(w, mReq)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected /metrics 200 with bearer, got %d", w.Code)
+	}
+}
+
+func TestDemoSeedIdempotent(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	if err := srv.SeedDemoData(ctx); err != nil {
+		t.Fatalf("seed demo: %v", err)
+	}
+	// Second run must be a no-op
+	if err := srv.SeedDemoData(ctx); err != nil {
+		t.Fatalf("re-seed demo: %v", err)
+	}
+	subs, _ := srv.Store.ListSubscriptions(ctx)
+	if len(subs) != 11 {
+		t.Fatalf("expected 11 demo subscriptions (10 manual + 1 synced, idempotent), got %d", len(subs))
+	}
+	hasSynced := false
+	for _, sub := range subs {
+		if sub.ExternalRef != "" {
+			hasSynced = true
+			break
+		}
+	}
+	if !hasSynced {
+		t.Fatalf("expected at least 1 demo subscription with external_ref")
+	}
+	sources, _ := srv.Store.ListDataSources(ctx)
+	if len(sources) != 11 {
+		t.Fatalf("expected 11 demo sources, got %d", len(sources))
+	}
+	for _, ds := range sources {
+		if ds.Category == "cloudflare" {
+			t.Fatalf("expected cloudflare source to be categorized as cloud, got %+v", ds)
+		}
+	}
+	doms, _ := srv.Store.ListDomainRecords(ctx)
+	if len(doms) != 4 {
+		t.Fatalf("expected 4 demo domains, got %d", len(doms))
+	}
+	aiSnaps, _ := srv.Store.ListLatestAICreditSnapshots(ctx)
+	hasOpenAIUsageOnly := false
+	for _, as := range aiSnaps {
+		if as.Provider == "openai" && strings.Contains(as.ExtraJSON, `"usage_only":true`) && math.Abs(as.TotalUsage-18.6) < 1e-6 {
+			hasOpenAIUsageOnly = true
+		}
+	}
+	if !hasOpenAIUsageOnly {
+		t.Fatalf("expected OpenAI usage_only demo snapshot (18.60 USD), got %+v", aiSnaps)
+	}
+	cloudSnaps, _ := srv.Store.ListLatestCloudSnapshots(ctx)
+	hasAliCredits, hasGCPCredits, hasCFCloud := false, false, false
+	for _, cs := range cloudSnaps {
+		if cs.Provider == "aliyun" && math.Abs(cs.CreditBalance-300) < 1e-6 && math.Abs(cs.CashBalance-220) < 1e-6 {
+			hasAliCredits = true
+		}
+		if cs.Provider == "gcp" && math.Abs(cs.CreditBalance-185) < 1e-6 && math.Abs(cs.CreditsApplied-34.2) < 1e-6 {
+			hasGCPCredits = true
+		}
+		if cs.Provider == "cloudflare" && math.Abs(cs.MTDSpend-20) < 1e-6 {
+			hasCFCloud = true
+		}
+	}
+	if !hasAliCredits || !hasGCPCredits || !hasCFCloud {
+		t.Fatalf("missing expected demo cloud snapshots (ali=%v gcp=%v cf=%v): %+v", hasAliCredits, hasGCPCredits, hasCFCloud, cloudSnaps)
+	}
+
+	// Verify demo login works and dashboard returns populated KPIs
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"admin","password":"redteabill123"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("demo login failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"monthly_history"`) {
+		t.Fatalf("demo dashboard failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Simulate server restart on the same DB (empty in-memory lastElec* cache)
+	restarted := NewServer(srv.Store, srv.Cipher, srv.FX, srv.Auth, srv.Registry, srv.RDAP, "CNY")
+	restartedHandler := restarted.NewRouter()
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(cookie)
+	restartedHandler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("restarted infrastructure overview failed: %d %s", w.Code, w.Body.String())
+	}
+	var infraResp struct {
+		Electricity struct {
+			KWh30d    float64 `json:"kwh_30d"`
+			Cost30d   float64 `json:"cost_30d"`
+			Breakdown []struct {
+				Label  string  `json:"label"`
+				KWh    float64 `json:"kwh"`
+				Amount float64 `json:"amount"`
+			} `json:"breakdown"`
+		} `json:"electricity"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &infraResp); err != nil {
+		t.Fatalf("decode infrastructure overview: %v", err)
+	}
+	if infraResp.Electricity.KWh30d <= 0 || infraResp.Electricity.Cost30d <= 0 || len(infraResp.Electricity.Breakdown) == 0 {
+		t.Fatalf("expected non-zero electricity stats & breakdown after restart, got %+v", infraResp.Electricity)
+	}
+}
+
+func TestBillsCRUDAndRenewDiscount(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// Create subscription (amount=100 CNY)
+	subBody := `{"name":"Test VPS","category":"vps","vendor":"greencloud","currency":"CNY","amount":100,"billing_cycle":"annual","next_renewal_date":"2026-12-01","auto_renew":false}`
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions", bytes.NewBufferString(subBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create sub failed: %d %s", w.Code, w.Body.String())
+	}
+	var sub db.Subscription
+	_ = json.Unmarshal(w.Body.Bytes(), &sub)
+
+	// 1. Renew with discount (paid=80, list=100, update_default_amount=false)
+	renewBody := `{"list_amount":100,"paid_amount":80,"promo_note":"BF20","notes":"black friday"}`
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions/"+sub.ID+"/renew", bytes.NewBufferString(renewBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("renew with discount failed: %d %s", w.Code, w.Body.String())
+	}
+	var r1 struct {
+		Subscription db.Subscription `json:"subscription"`
+		Bill         db.Bill         `json:"bill"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &r1)
+	if r1.Subscription.Amount != 100 {
+		t.Fatalf("expected sub.Amount to remain 100, got %v", r1.Subscription.Amount)
+	}
+	if r1.Bill.ListAmount != 100 || r1.Bill.DiscountAmount != 20 || r1.Bill.PaidAmount != 80 || r1.Bill.PromoNote != "BF20" {
+		t.Fatalf("unexpected discount bill: %+v", r1.Bill)
+	}
+
+	// 2. Renew with update_default_amount=true (paid=90)
+	renewBody2 := `{"paid_amount":90,"update_default_amount":true}`
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions/"+sub.ID+"/renew", bytes.NewBufferString(renewBody2))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("renew update default failed: %d %s", w.Code, w.Body.String())
+	}
+	reloaded, _ := srv.Store.GetSubscription(ctx, sub.ID)
+	if reloaded.Amount != 90 {
+		t.Fatalf("expected sub.Amount updated to 90, got %v", reloaded.Amount)
+	}
+
+	// 3. Create standalone bill (list=68, discount=10, paid=58)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(`{"title":"SSL Cert","category":"domain","currency":"CNY","list_amount":68,"discount_amount":10,"paid_amount":58,"promo_note":"coupon"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create standalone bill failed: %d %s", w.Code, w.Body.String())
+	}
+	var createdBill db.Bill
+	_ = json.Unmarshal(w.Body.Bytes(), &createdBill)
+	if createdBill.ID == "" || createdBill.PaidAmount != 58 {
+		t.Fatalf("unexpected created bill: %+v", createdBill)
+	}
+
+	// 4. Update standalone bill
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/bills/"+createdBill.ID, bytes.NewBufferString(`{"title":"SSL Cert Pro","category":"domain","currency":"CNY","list_amount":68,"discount_amount":8,"paid_amount":60,"notes":"updated"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update bill failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 5. List all bills & verify summary (80+90+60=230 paid; 20+10+8=38 discount)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/bills", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list bills failed: %d %s", w.Code, w.Body.String())
+	}
+	var listResp struct {
+		Items   []db.Bill `json:"items"`
+		Summary struct {
+			Count         int     `json:"count"`
+			TotalPaid     float64 `json:"total_paid"`
+			TotalDiscount float64 `json:"total_discount"`
+			MonthPaid     float64 `json:"month_paid"`
+			MonthDiscount float64 `json:"month_discount"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode bills response: %v", err)
+	}
+	if listResp.Summary.Count != 3 || listResp.Summary.TotalPaid != 230 || listResp.Summary.TotalDiscount != 38 {
+		t.Fatalf("unexpected bills summary: %+v", listResp.Summary)
+	}
+	if listResp.Summary.MonthPaid != 230 || listResp.Summary.MonthDiscount != 38 {
+		t.Fatalf("expected current-month totals 230/38, got %+v", listResp.Summary)
+	}
+
+	// 6. Standalone filter
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/bills?subscription_id=standalone", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "SSL Cert Pro") || strings.Contains(w.Body.String(), "Test VPS") {
+		t.Fatalf("standalone filter failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 7. Backup export includes bills
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/backup/export", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"bills"`) {
+		t.Fatalf("backup export missing bills: %d", w.Code)
+	}
+
+	// 8. Delete standalone bill
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/bills/"+createdBill.ID, nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete bill failed: %d %s", w.Code, w.Body.String())
+	}
+	after, _ := srv.Store.ListBills(ctx, "")
+	if len(after) != 2 {
+		t.Fatalf("expected 2 bills after delete, got %d", len(after))
+	}
+}
+
+func TestLLMParseSmartRouting(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// Seed existing subscriptions
+	gc := &db.Subscription{
+		Name: "GreenCloud Tokyo JP", Category: "vps", Vendor: "greencloudvps",
+		Currency: "USD", Amount: 25, BillingCycle: "annual",
+		NextRenewalDate: "2027-01-15", LinkedEntity: "jp-tyo-01", Status: "active",
+	}
+	claude := &db.Subscription{
+		Name: "Claude Pro", Category: "ai_member", Vendor: "Anthropic",
+		Currency: "USD", Amount: 20, BillingCycle: "monthly",
+		NextRenewalDate: "2027-01-02", Status: "active",
+	}
+	_ = srv.Store.CreateSubscription(ctx, gc)
+	_ = srv.Store.CreateSubscription(ctx, claude)
+
+	// Mock OpenAI server checking existing subscriptions injected into system prompt
+	callIdx := 0
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		callIdx++
+		if callIdx == 1 {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"fill_subscription_form","arguments":"{\"action\":\"add_bill\",\"matched_subscription_id\":\"` + gc.ID + `\",\"match_reason\":\"Matches existing GreenCloud Tokyo JP\",\"name\":\"GreenCloud Tokyo JP\",\"category\":\"vps\",\"currency\":\"USD\",\"amount\":20,\"paid_amount\":20,\"list_amount\":25,\"promo_note\":\"BF20\",\"billing_cycle\":\"annual\"}"}}]}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"fill_subscription_form","arguments":"{\"action\":\"create_subscription\",\"name\":\"Cursor Pro\",\"vendor\":\"Cursor\",\"category\":\"ai_member\",\"currency\":\"USD\",\"amount\":20,\"billing_cycle\":\"monthly\"}"}}]}}]}`))
+	}))
+	defer mockLLM.Close()
+
+	// Save LLM settings pointing to mock server
+	llmCfg := `{"enabled":true,"provider":"openai","base_url":"` + mockLLM.URL + `/v1","model":"gpt-4o-mini","api_key":"sk-mock"}`
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(llmCfg))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update llm settings failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 1. Existing subscription -> add_bill
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/parse-subscription", bytes.NewBufferString(`{"text":"Renewed GreenCloud Tokyo JP with BF20 for $20"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("smart parse existing failed: %d %s", w.Code, w.Body.String())
+	}
+	var res1 struct {
+		Action                string `json:"action"`
+		MatchedSubscriptionID string `json:"matched_subscription_id"`
+		DiscountAmount        float64 `json:"discount_amount"`
+		MatchedSubscription   *struct {
+			Name string `json:"name"`
+		} `json:"matched_subscription"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &res1)
+	if res1.Action != "add_bill" || res1.MatchedSubscriptionID != gc.ID || res1.MatchedSubscription == nil || res1.DiscountAmount != 5 {
+		t.Fatalf("expected add_bill for GreenCloud with discount 5, got %+v", res1)
+	}
+
+	// 2. New service Cursor Pro -> create_subscription (no false match on Claude Pro)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/parse-subscription", bytes.NewBufferString(`{"text":"New Cursor Pro $20/month"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("smart parse new failed: %d %s", w.Code, w.Body.String())
+	}
+	var res2 struct {
+		Action                string `json:"action"`
+		MatchedSubscriptionID string `json:"matched_subscription_id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &res2)
+	if res2.Action != "create_subscription" || res2.MatchedSubscriptionID != "" {
+		t.Fatalf("expected create_subscription for Cursor Pro, got %+v", res2)
+	}
+}
+
+func TestBillFXLockingAndCalendarCashflow(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	curMonth := now.Format("2006-01")
+	dueDate := now.Format("2006-01-02")
+
+	// Setup admin with CNY base currency
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// Create active USD subscription due this month
+	subBody := fmt.Sprintf(`{"name":"Monthly USD Sub","category":"ai_member","vendor":"AcmeAI","currency":"USD","amount":10,"billing_cycle":"monthly","next_renewal_date":"%s","status":"active"}`, dueDate)
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions", bytes.NewBufferString(subBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create sub failed: %d %s", w.Code, w.Body.String())
+	}
+	var sub db.Subscription
+	_ = json.Unmarshal(w.Body.Bytes(), &sub)
+
+	// (1) Create standalone USD bill with manual base_amount=146.40 for paid_amount=20 -> fx_rate=7.32, fx_source="manual"
+	billBody := fmt.Sprintf(`{"title":"GreenCloud Manual FX","category":"vps","currency":"USD","paid_date":"%s","list_amount":25,"discount_amount":5,"paid_amount":20,"base_amount":146.40}`, dueDate)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(billBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create bill failed: %d %s", w.Code, w.Body.String())
+	}
+	var created db.Bill
+	_ = json.Unmarshal(w.Body.Bytes(), &created)
+	if created.BaseCurrency != "CNY" || math.Abs(created.BaseAmount-146.40) > 1e-6 || math.Abs(created.FXRate-7.32) > 1e-4 || created.FXSource != "manual" {
+		t.Fatalf("expected manual FX lock 146.40 @7.32, got %+v", created)
+	}
+
+	// (2) Override live CNY rate to 8.00 -> locked bill summary MUST stay 146.40, while month_pending_estimate updates to 10 * 8.00 = 80.00
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/currency/override", bytes.NewBufferString(`{"currency":"CNY","manual_override":8.0}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("override fx failed: %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/bills", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var listResp struct {
+		Summary struct {
+			TotalPaid            float64 `json:"total_paid"`
+			TotalDiscount        float64 `json:"total_discount"`
+			MonthPaid            float64 `json:"month_paid"`
+			MonthPendingEstimate float64 `json:"month_pending_estimate"`
+			MonthProjectedTotal  float64 `json:"month_projected_total"`
+		} `json:"summary"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &listResp)
+	if math.Abs(listResp.Summary.TotalPaid-146.40) > 1e-6 || math.Abs(listResp.Summary.MonthPaid-146.40) > 1e-6 {
+		t.Fatalf("locked bill summary drifted after FX override: %+v", listResp.Summary)
+	}
+	if math.Abs(listResp.Summary.MonthPendingEstimate-80.00) > 1e-6 || math.Abs(listResp.Summary.MonthProjectedTotal-226.40) > 1e-6 {
+		t.Fatalf("expected pending=80.00 projected=226.40 at live FX 8.0, got %+v", listResp.Summary)
+	}
+	if math.Abs(listResp.Summary.TotalDiscount-36.60) > 1e-6 {
+		t.Fatalf("expected locked discount 5 * 7.32 = 36.60, got %+v", listResp.Summary)
+	}
+
+	// (3) PUT editing notes ONLY preserves locked fx_rate=7.32, base_amount=146.40, fx_source="manual"
+	updBody := fmt.Sprintf(`{"title":"GreenCloud Manual FX","category":"vps","currency":"USD","paid_date":"%s","list_amount":25,"discount_amount":5,"paid_amount":20,"notes":"edited note only"}`, dueDate)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/bills/"+created.ID, bytes.NewBufferString(updBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update bill notes failed: %d %s", w.Code, w.Body.String())
+	}
+	reloadedBill, _ := srv.Store.GetBill(ctx, created.ID)
+	if reloadedBill.FXSource != "manual" || math.Abs(reloadedBill.FXRate-7.32) > 1e-4 || math.Abs(reloadedBill.BaseAmount-146.40) > 1e-6 {
+		t.Fatalf("editing notes overwrote locked FX: %+v", reloadedBill)
+	}
+
+	// (4) Calendar before renew: pending_total=80.00, paid_total=146.40
+	calURL := fmt.Sprintf("/api/v1/dashboard/calendar?year=%d&month=%d", now.Year(), int(now.Month()))
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, calURL, nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var calBefore struct {
+		PaidTotal    float64 `json:"paid_total"`
+		PendingTotal float64 `json:"pending_total"`
+		MonthTotal   float64 `json:"month_total"`
+		PaidEvents   []any   `json:"paid_events"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &calBefore)
+	if math.Abs(calBefore.PaidTotal-146.40) > 1e-6 || math.Abs(calBefore.PendingTotal-80.00) > 1e-6 || math.Abs(calBefore.MonthTotal-226.40) > 1e-6 {
+		t.Fatalf("unexpected calendar before renew (%s): %+v", curMonth, calBefore)
+	}
+
+	// Renew subscription (10 USD @ live 8.00 -> locks 80.00 CNY bill)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions/"+sub.ID+"/renew", bytes.NewBufferString(`{"paid_date":"`+dueDate+`"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("renew failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Calendar after renew: subscription moved from pending_total (0) to paid_total (146.40 + 80.00 = 226.40)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, calURL, nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var calAfter struct {
+		PaidTotal    float64 `json:"paid_total"`
+		PendingTotal float64 `json:"pending_total"`
+		MonthTotal   float64 `json:"month_total"`
+		PaidEvents   []any   `json:"paid_events"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &calAfter)
+	if math.Abs(calAfter.PaidTotal-226.40) > 1e-6 || math.Abs(calAfter.PendingTotal-0) > 1e-6 || math.Abs(calAfter.MonthTotal-226.40) > 1e-6 || len(calAfter.PaidEvents) != 2 {
+		t.Fatalf("unexpected calendar after renew: %+v", calAfter)
+	}
+}
+
+func TestRTBCurrencySettingsAndBaseConversion(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// Create 20 CNY/month subscription -> default 4 CNY/RTB = 5 RTB
+	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
+		Name: "Test Plan", Category: "saas", Currency: "CNY", Amount: 20, BillingCycle: "monthly", Status: "active",
+	})
+
+	// Update redtea_unit_price_cny to 5.0 via PUT /api/v1/settings/general
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"redtea_unit_price_cny":5.0}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update general settings failed: %d %s", w.Code, w.Body.String())
+	}
+	var gen struct {
+		BaseCurrency        string  `json:"base_currency"`
+		RedTeaUnitPriceCNY  float64 `json:"redtea_unit_price_cny"`
+		RedTeaRateToUSD     float64 `json:"redtea_rate_to_usd"`
+		RedTeaUnitPriceBase float64 `json:"redtea_unit_price_base"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &gen)
+	if math.Abs(gen.RedTeaUnitPriceCNY-5.0) > 1e-6 || math.Abs(gen.RedTeaRateToUSD-1.45) > 1e-4 || math.Abs(gen.RedTeaUnitPriceBase-5.0) > 1e-4 {
+		t.Fatalf("unexpected general settings after RTB update: %+v", gen)
+	}
+
+	// Dashboard & bills expose updated redtea_unit_price=5.0
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var ov struct {
+		RedTeaUnitPrice float64 `json:"redtea_unit_price"`
+		KPIs            struct {
+			FixedMonthly float64 `json:"fixed_monthly"`
+		} `json:"kpis"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &ov)
+	if math.Abs(ov.RedTeaUnitPrice-5.0) > 1e-4 {
+		t.Fatalf("expected dashboard redtea_unit_price=5.0, got %+v", ov)
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/bills", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var billsResp struct {
+		RedTeaUnitPrice float64 `json:"redtea_unit_price"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &billsResp)
+	if math.Abs(billsResp.RedTeaUnitPrice-5.0) > 1e-4 {
+		t.Fatalf("expected bills redtea_unit_price=5.0, got %+v", billsResp)
+	}
+
+	// Switch base_currency to RTB -> 20 CNY / 5 CNY per RTB = 4.0 RTB
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"base_currency":"RTB"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("switch base currency to RTB failed: %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var rtbOv struct {
+		BaseCurrency    string  `json:"base_currency"`
+		RedTeaUnitPrice float64 `json:"redtea_unit_price"`
+		KPIs            struct {
+			FixedMonthly float64 `json:"fixed_monthly"`
+		} `json:"kpis"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &rtbOv)
+	if rtbOv.BaseCurrency != "RTB" || math.Abs(rtbOv.RedTeaUnitPrice-1.0) > 1e-4 || math.Abs(rtbOv.KPIs.FixedMonthly-4.0) > 1e-4 {
+		t.Fatalf("expected base=RTB, unit=1.0, fixed_monthly=4.0, got %+v", rtbOv)
+	}
+
+	// Verify natural-month cashflow KPIs are present and consistent on overview
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var cashResp struct {
+		KPIs map[string]float64 `json:"kpis"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &cashResp); err != nil {
+		t.Fatalf("decode cashflow KPIs: %v", err)
+	}
+	actual, hasActual := cashResp.KPIs["month_actual_paid"]
+	pending, hasPending := cashResp.KPIs["month_pending_estimate"]
+	projected, hasProjected := cashResp.KPIs["month_cash_projected"]
+	if !hasActual || !hasPending || !hasProjected {
+		t.Fatalf("missing cashflow KPI keys: %+v", cashResp.KPIs)
+	}
+	if math.Abs(projected-round2(actual+pending)) > 1e-6 {
+		t.Fatalf("month_cash_projected mismatch: actual=%v pending=%v projected=%v", actual, pending, projected)
+	}
+}
+
+func TestSecurityHardeningRegressions(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie1 := w.Result().Cookies()[0]
+
+	// Second login for multi-session password-change invalidation check
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"admin","password":"password123"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("login2 failed: %d", w.Code)
+	}
+	cookie2 := w.Result().Cookies()[0]
+
+	// Enable ForwardAuth SSO header mode trusting only 127.0.0.1/32
+	_ = srv.Auth.SaveSSOConfig(ctx, auth.SSOConfig{
+		Mode:           "header",
+		HeaderUser:     "Remote-User",
+		HeaderEmail:    "Remote-Email",
+		TrustedProxies: "127.0.0.1/32",
+	})
+
+	// 1. Untrusted X-Forwarded-For + Remote-User MUST NOT bypass ForwardAuth SSO (401)
+	w = httptest.NewRecorder()
+	spoofReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	spoofReq.RemoteAddr = "203.0.113.99:5555"
+	spoofReq.Header.Set("X-Forwarded-For", "127.0.0.1")
+	spoofReq.Header.Set("Remote-User", "admin")
+	handler.ServeHTTP(w, spoofReq)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for spoofed X-Forwarded-For ForwardAuth, got %d", w.Code)
+	}
+
+	// Create API token for CSRF exemption & expiry tests
+	plainTok, _, err := srv.Auth.CreateAPIToken(ctx, func() string {
+		u, _ := srv.Store.GetUserByUsername(ctx, "admin")
+		return u.ID
+	}(), "csrf-test", "")
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	// 2. CSRF: Cross-site Origin on session-cookie POST -> 403; same-origin -> 201; API token ignores Origin
+	w = httptest.NewRecorder()
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(`{"title":"CSRF Test","paid_amount":10}`))
+	csrfReq.Host = "app.local"
+	csrfReq.Header.Set("Origin", "https://evil.example")
+	csrfReq.AddCookie(cookie1)
+	handler.ServeHTTP(w, csrfReq)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site session POST, got %d", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	sameReq := httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(`{"title":"Same Origin","paid_amount":10}`))
+	sameReq.Host = "app.local"
+	sameReq.Header.Set("Origin", "http://app.local")
+	sameReq.AddCookie(cookie1)
+	handler.ServeHTTP(w, sameReq)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for same-origin session POST, got %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	tokReq := httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(`{"title":"Token Bill","paid_amount":10}`))
+	tokReq.Host = "app.local"
+	tokReq.Header.Set("Origin", "https://evil.example")
+	tokReq.Header.Set("Authorization", "Bearer "+plainTok)
+	handler.ServeHTTP(w, tokReq)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for API token POST ignoring Origin, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. Password change invalidates other session (cookie2) and rotates current session (cookie1)
+	w = httptest.NewRecorder()
+	pwReq := httptest.NewRequest(http.MethodPut, "/api/v1/auth/password", bytes.NewBufferString(`{"current_password":"password123","new_password":"newpassword456"}`))
+	pwReq.AddCookie(cookie1)
+	handler.ServeHTTP(w, pwReq)
+	if w.Code != http.StatusOK {
+		t.Fatalf("change password failed: %d %s", w.Code, w.Body.String())
+	}
+	var rotatedCookie *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			rotatedCookie = c
+		}
+	}
+	if rotatedCookie == nil {
+		t.Fatalf("expected rotated session cookie after password change")
+	}
+	// Old cookie2 must be rejected (401)
+	w = httptest.NewRecorder()
+	oldReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	oldReq.AddCookie(cookie2)
+	handler.ServeHTTP(w, oldReq)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected old session invalidated (401), got %d", w.Code)
+	}
+	// Rotated cookie must succeed (200)
+	w = httptest.NewRecorder()
+	newReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	newReq.AddCookie(rotatedCookie)
+	handler.ServeHTTP(w, newReq)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected rotated session valid (200), got %d", w.Code)
+	}
+
+	// 4. Oversized JSON body (> 2 MiB) rejected cleanly (400 or 413)
+	bigPayload := `{"title":"` + strings.Repeat("A", (2<<20)+1024) + `","paid_amount":1}`
+	w = httptest.NewRecorder()
+	bigReq := httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(bigPayload))
+	bigReq.Header.Set("Authorization", "Bearer "+plainTok)
+	handler.ServeHTTP(w, bigReq)
+	if w.Code != http.StatusRequestEntityTooLarge && w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 413/400 for oversized JSON body, got %d", w.Code)
+	}
+
+	// 5. Expired & malformed API token rejected (401)
+	u, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	_ = srv.Store.CreateAPIToken(ctx, &db.APIToken{
+		UserID: u.ID, Name: "Expired", TokenPrefix: "rtb_exp", TokenHash: auth.HashToken("rtb_expired_tok"),
+		ExpiresAt: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
+	})
+	_ = srv.Store.CreateAPIToken(ctx, &db.APIToken{
+		UserID: u.ID, Name: "BadDate", TokenPrefix: "rtb_bad", TokenHash: auth.HashToken("rtb_baddate_tok"),
+		ExpiresAt: "not-rfc3339",
+	})
+	for _, tok := range []string{"rtb_expired_tok", "rtb_baddate_tok"} {
+		w = httptest.NewRecorder()
+		er := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+		er.Header.Set("Authorization", "Bearer "+tok)
+		handler.ServeHTTP(w, er)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for token %s, got %d", tok, w.Code)
+		}
+	}
+
+	// 6. CSV export neutralizes formula injection with leading single quote
+	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
+		Name: `=cmd|'/C calc'!A0`, Category: "other", Currency: "CNY", Amount: 1, BillingCycle: "monthly", Status: "active",
+	})
+	w = httptest.NewRecorder()
+	csvReq := httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/export?format=csv", nil)
+	csvReq.Header.Set("Authorization", "Bearer "+plainTok)
+	handler.ServeHTTP(w, csvReq)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"'=cmd|'/C calc'!A0"`) && !strings.Contains(w.Body.String(), `'=cmd|'/C calc'!A0`) {
+		t.Fatalf("expected formula-neutralized CSV cell, got: %s", w.Body.String())
+	}
+
+	// 7. Login rate limiter triggers 429 after 10 attempts (we already did 1 login on this router)
+	rlHandler := srv.NewRouter()
+	saw429 := false
+	for i := 0; i < 12; i++ {
+		w = httptest.NewRecorder()
+		lr := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"admin","password":"wrong"}`))
+		lr.RemoteAddr = "198.51.100.42:4000"
+		rlHandler.ServeHTTP(w, lr)
+		if w.Code == http.StatusTooManyRequests {
+			saw429 = true
+			if w.Header().Get("Retry-After") == "" {
+				t.Fatalf("expected Retry-After header on 429")
+			}
+			break
+		}
+	}
+	if !saw429 {
+		t.Fatalf("expected 429 rate limit after 10 login attempts")
+	}
+
+	// 8. Revoking non-existent token returns 404
+	w = httptest.NewRecorder()
+	revReq := httptest.NewRequest(http.MethodDelete, "/api/v1/tokens/does-not-exist", nil)
+	revReq.Header.Set("Authorization", "Bearer "+plainTok)
+	handler.ServeHTTP(w, revReq)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 revoking unknown token, got %d", w.Code)
+	}
+}
+
+func TestLLMParseMultimodalAndVisionToggle(t *testing.T) {
+	_, handler := newTestServer(t)
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	mockVLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"fill_subscription_form","arguments":"{\"action\":\"create_subscription\",\"name\":\"Screenshot SaaS\",\"category\":\"saas\",\"currency\":\"USD\",\"amount\":15,\"billing_cycle\":\"monthly\"}"}}]}}]}`))
+	}))
+	defer mockVLM.Close()
+
+	const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+	body := `{"text":"","images":[{"mime_type":"image/png","data":"` + pngB64 + `"}]}`
+
+	// 1. supports_vision=false -> 400
+	cfgOff := `{"enabled":true,"provider":"openai","base_url":"` + mockVLM.URL + `/v1","model":"text-only","api_key":"sk-mock","supports_vision":false}`
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(cfgOff))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save llm off failed: %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/parse-subscription", bytes.NewBufferString(body))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when supports_vision=false, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. supports_vision=true -> 200 multimodal pass
+	cfgOn := `{"enabled":true,"provider":"openai","base_url":"` + mockVLM.URL + `/v1","model":"gpt-4o-mini","api_key":"sk-mock","supports_vision":true}`
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(cfgOn))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save llm on failed: %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/parse-subscription", bytes.NewBufferString(body))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Screenshot SaaS") {
+		t.Fatalf("expected 200 multimodal parse, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestUnifiedElectricityBillsAndRemovedLegacyRoute(t *testing.T) {
+	_, handler := newTestServer(t)
+	today := time.Now().UTC().Format("2006-01-02")
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// 1. Legacy /api/v1/electricity/bills route must return 404
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/electricity/bills", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed /api/v1/electricity/bills, got %d", w.Code)
+	}
+
+	// 2. Create unified bill with category="electricity" and usage_kwh=310.5
+	billBody := fmt.Sprintf(`{"title":"Homelab Power","vendor":"State Grid","category":"electricity","paid_date":"%s","paid_amount":168.5,"currency":"CNY","usage_kwh":310.5}`, today)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(billBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create electricity bill failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. Infrastructure overview exposes it in electricity_bills and electricity.kwh_30d/cost_30d
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("infra overview failed: %d %s", w.Code, w.Body.String())
+	}
+	var infra struct {
+		Electricity struct {
+			KWh30d  float64 `json:"kwh_30d"`
+			Cost30d float64 `json:"cost_30d"`
+		} `json:"electricity"`
+		ElectricityBills []db.Bill `json:"electricity_bills"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &infra); err != nil {
+		t.Fatalf("decode infra overview: %v", err)
+	}
+	if len(infra.ElectricityBills) != 1 || math.Abs(infra.ElectricityBills[0].UsageKWh-310.5) > 1e-6 {
+		t.Fatalf("expected 1 unified electricity bill with 310.5 kWh, got %+v", infra.ElectricityBills)
+	}
+	if math.Abs(infra.Electricity.KWh30d-310.5) > 1e-6 || math.Abs(infra.Electricity.Cost30d-168.5) > 1e-6 {
+		t.Fatalf("expected electricity stats 310.5 kWh / 168.5, got %+v", infra.Electricity)
+	}
+}
+
+func TestLLMSettingsReuseAISourceSecurity(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// Seed an AI model provider source (deepseek) and a non-AI source (aws)
+	aiEnc, _ := srv.Cipher.EncryptMap(map[string]string{"api_key": "sk-reused-secret-9999"})
+	aiSrc := &db.DataSource{
+		Name: "DeepSeek Main", Provider: "deepseek", Category: "ai", Enabled: true, SecretsEnc: aiEnc,
+	}
+	if err := srv.Store.CreateDataSource(ctx, aiSrc); err != nil {
+		t.Fatalf("create ai source: %v", err)
+	}
+	awsEnc, _ := srv.Cipher.EncryptMap(map[string]string{"access_key_id": "AKIA", "secret_access_key": "aws-secret"})
+	awsSrc := &db.DataSource{
+		Name: "AWS Prod", Provider: "aws", Category: "cloud", Enabled: true, SecretsEnc: awsEnc,
+	}
+	if err := srv.Store.CreateDataSource(ctx, awsSrc); err != nil {
+		t.Fatalf("create aws source: %v", err)
+	}
+
+	// 1. Reusing non-AI source_id MUST fail with 400
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":"https://api.deepseek.com/v1","model":"deepseek-chat","source_id":"%s"}`, awsSrc.ID)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 reusing non-AI aws source, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. Mock OpenAI server verifies Authorization header uses the reused key
+	var gotAuth string
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"fill_subscription_form","arguments":"{\"name\":\"Test VPS\",\"category\":\"vps\",\"currency\":\"USD\",\"amount\":10,\"billing_cycle\":\"monthly\"}"}}]}}]}`))
+	}))
+	defer mockLLM.Close()
+
+	// 3. Reusing deepseek AI source_id succeeds, masks key as ****9999, never leaks plaintext
+	cfgBody := fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":"%s/v1","model":"deepseek-chat","source_id":"%s","supports_vision":false}`, mockLLM.URL, aiSrc.ID)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(cfgBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 reusing AI source, got %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "sk-reused-secret-9999") || !strings.Contains(w.Body.String(), "****9999") {
+		t.Fatalf("expected masked ****9999 without plaintext leak, got: %s", w.Body.String())
+	}
+
+	// 4. POST /api/v1/settings/llm/test resolves reused secret server-side
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/settings/llm/test", bytes.NewBufferString(cfgBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
+		t.Fatalf("expected llm test ok:true, got %d %s", w.Code, w.Body.String())
+	}
+	if gotAuth != "Bearer sk-reused-secret-9999" {
+		t.Fatalf("expected upstream Bearer sk-reused-secret-9999, got %q", gotAuth)
+	}
+}
+
+func TestCloudCreditsSyncedSubsAndOpenAIReuseError(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// 1. OpenAI source with only admin_api_key must fail clearly on LLM reuse
+	oaAdminEnc, _ := srv.Cipher.EncryptMap(map[string]string{"admin_api_key": "sk-admin-only"})
+	oaSrc := &db.DataSource{
+		Name: "OpenAI Org", Provider: "openai", Category: "ai", Enabled: false, SecretsEnc: oaAdminEnc,
+	}
+	if err := srv.Store.CreateDataSource(ctx, oaSrc); err != nil {
+		t.Fatalf("create openai source: %v", err)
+	}
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":"https://api.openai.com/v1","model":"gpt-4o-mini","source_id":"%s"}`, oaSrc.ID)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "admin_api_key") {
+		t.Fatalf("expected clear 400 mentioning admin_api_key, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. CloudSnapshot persists cash_balance, credit_balance, credits_applied
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		SourceID: "c1", Provider: "aliyun", AccountName: "Aliyun CN",
+		Balance: 520, CashBalance: 220, CreditBalance: 300, CreditsApplied: 48.5, MTDSpend: 109.5, Currency: "CNY",
+	})
+	snaps, err := srv.Store.ListLatestCloudSnapshots(ctx)
+	if err != nil || len(snaps) != 1 {
+		t.Fatalf("list cloud snapshots failed: %v %+v", err, snaps)
+	}
+	if math.Abs(snaps[0].CashBalance-220) > 1e-6 || math.Abs(snaps[0].CreditBalance-300) > 1e-6 || math.Abs(snaps[0].CreditsApplied-48.5) > 1e-6 {
+		t.Fatalf("unexpected cloud credit fields: %+v", snaps[0])
+	}
+
+	// 3. UpsertSyncedSubscription preserves user-editable fields on update
+	sub := &db.Subscription{
+		ExternalRef: "source:s1:inst:ecs-1", Name: "ECS Raw", Category: "cloud_fixed", Vendor: "aliyun",
+		Currency: "CNY", Amount: 50, BillingCycle: "monthly", NextRenewalDate: "2027-01-10", AutoRenew: false,
+	}
+	if err := srv.Store.UpsertSyncedSubscription(ctx, sub); err != nil {
+		t.Fatalf("insert synced sub: %v", err)
+	}
+	// Simulate user editing name, linked_entity, notes, tags, traffic_quota_gb, status
+	sub.Name = "My Prod Gateway"
+	sub.LinkedEntity = "gw-01"
+	sub.TrafficQuotaGB = 1000
+	sub.Tags = []string{"prod"}
+	sub.Notes = "user note"
+	sub.Status = "paused"
+	if err := srv.Store.UpdateSubscription(ctx, sub); err != nil {
+		t.Fatalf("user update synced sub: %v", err)
+	}
+	// Re-sync with new renewal date & zero amount (should keep amount=50 & all user fields)
+	resync := &db.Subscription{
+		ExternalRef: "source:s1:inst:ecs-1", Name: "ECS Overwrite Attempt", Category: "cloud_fixed", Vendor: "aliyun",
+		Currency: "USD", Amount: 0, BillingCycle: "annual", NextRenewalDate: "2027-02-10", AutoRenew: true,
+	}
+	if err := srv.Store.UpsertSyncedSubscription(ctx, resync); err != nil {
+		t.Fatalf("resync sub: %v", err)
+	}
+	got, err := srv.Store.GetSubscription(ctx, sub.ID)
+	if err != nil || got == nil {
+		t.Fatalf("get sub: %v", err)
+	}
+	if got.Name != "My Prod Gateway" || got.LinkedEntity != "gw-01" || got.TrafficQuotaGB != 1000 || got.Notes != "user note" || got.Status != "paused" {
+		t.Fatalf("user fields were overwritten by sync: %+v", got)
+	}
+	if got.NextRenewalDate != "2027-02-10" || !got.AutoRenew || math.Abs(got.Amount-50) > 1e-6 || got.Currency != "CNY" || got.BillingCycle != "monthly" {
+		t.Fatalf("unexpected synced fields: %+v", got)
+	}
+
+	// 4. Re-sync with positive amount updates amount/currency/billing_cycle
+	resync2 := &db.Subscription{
+		ExternalRef: "source:s1:inst:ecs-1", Amount: 88, Currency: "CNY", BillingCycle: "quarterly", NextRenewalDate: "2027-05-10", AutoRenew: true,
+	}
+	if err := srv.Store.UpsertSyncedSubscription(ctx, resync2); err != nil {
+		t.Fatalf("resync2 sub: %v", err)
+	}
+	got2, _ := srv.Store.GetSubscription(ctx, sub.ID)
+	if math.Abs(got2.Amount-88) > 1e-6 || got2.BillingCycle != "quarterly" || got2.Name != "My Prod Gateway" {
+		t.Fatalf("unexpected resync2 fields: %+v", got2)
+	}
+}
+
+func TestElectricityFallbackAndLastKnownGood(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	promMode := "live"
+	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch promMode {
+		case "live":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"250.0"]}]}}`))
+		case "empty":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+		}
+	}))
+	defer promSrv.Close()
+
+	// Configure pure Prometheus connection + power source (prometheus_fallback)
+	promCfgBody := fmt.Sprintf(`{"enabled":true,"url":"%s","auth_type":"none"}`, promSrv.URL)
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/prometheus", bytes.NewBufferString(promCfgBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save prometheus settings failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/power-source", bytes.NewBufferString(`{"mode":"prometheus_fallback","promql_expr":"sum(increase(ha_energy[30d]))","static_watts":150}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save power source settings failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// (1) prometheus_fallback live -> cached hold on empty vector + power-source/test has_sample:false
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/prometheus/sync", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("prom sync live failed: %d %s", w.Code, w.Body.String())
+	}
+	var syncLive struct {
+		OK     bool    `json:"ok"`
+		KWh30d float64 `json:"kwh_30d"`
+		Cost   float64 `json:"cost_30d"`
+		Source string  `json:"source"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &syncLive)
+	if !syncLive.OK || syncLive.Source != "live" || math.Abs(syncLive.KWh30d-250.0) > 1e-6 || syncLive.Cost <= 0 {
+		t.Fatalf("expected live 250 kWh, got %+v", syncLive)
+	}
+	cachedKWh, cachedAt := srv.loadLastGoodElectricity(ctx)
+	if math.Abs(cachedKWh-250.0) > 1e-6 || cachedAt == "" {
+		t.Fatalf("expected persisted last_good_electricity=250, got kwh=%f at=%q", cachedKWh, cachedAt)
+	}
+
+	promMode = "empty"
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/prometheus/sync", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var syncEmpty struct {
+		OK          bool    `json:"ok"`
+		KWh30d      float64 `json:"kwh_30d"`
+		Cost        float64 `json:"cost_30d"`
+		Source      string  `json:"source"`
+		StaleReason string  `json:"stale_reason"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &syncEmpty)
+	if !syncEmpty.OK || syncEmpty.Source != "cached" || syncEmpty.StaleReason != "no_data" || math.Abs(syncEmpty.KWh30d-250.0) > 1e-6 || syncEmpty.Cost <= 0 {
+		t.Fatalf("expected cached hold on empty vector, got %+v", syncEmpty)
+	}
+
+	// /settings/prometheus/test is pure vector(1) connectivity check
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/settings/prometheus/test", bytes.NewBufferString(promCfgBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var promTestResp struct {
+		OK bool `json:"ok"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &promTestResp)
+	if !promTestResp.OK {
+		t.Fatalf("expected prometheus connection test ok=true, got %+v", promTestResp)
+	}
+
+	// /settings/power-source/test reports has_sample:false on empty vector
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/settings/power-source/test", bytes.NewBufferString(`{"promql_expr":"sum(increase(ha_energy[30d]))"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var testResp struct {
+		OK        bool `json:"ok"`
+		HasSample bool `json:"has_sample"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &testResp)
+	if !testResp.OK || testResp.HasSample {
+		t.Fatalf("expected ok=true has_sample=false, got %+v", testResp)
+	}
+
+	// (2)-(5) Fresh server covering static, manual, prometheus (no static), and prometheus_fallback
+	srv2, handler2 := newTestServer(t)
+	w = httptest.NewRecorder()
+	handler2.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	cookie2 := w.Result().Cookies()[0]
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/electricity", bytes.NewBufferString(`{"mode":"flat","currency":"CNY","flat_rate":0.52}`))
+	req.AddCookie(cookie2)
+	handler2.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save electricity tariff failed: %d %s", w.Code, w.Body.String())
+	}
+
+	setPower := func(body string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/settings/power-source", bytes.NewBufferString(body))
+		r.AddCookie(cookie2)
+		handler2.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("save power source %s failed: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+
+	// prometheus_fallback -> static_fallback (108.0 kWh / 56.16) when no live/cache/bill
+	setPower(`{"mode":"prometheus_fallback","static_watts":150}`)
+	est := srv2.ResolveElectricityEstimate(ctx)
+	if est.Source != "static_fallback" || math.Abs(est.KWh-108.0) > 1e-6 || math.Abs(est.Cost-56.16) > 1e-6 {
+		t.Fatalf("expected static_fallback 108 kWh / 56.16, got %+v", est)
+	}
+
+	// prometheus mode must NOT use static_watts
+	setPower(`{"mode":"prometheus","static_watts":150}`)
+	if estP := srv2.ResolveElectricityEstimate(ctx); estP.Source != "none" || estP.KWh != 0 {
+		t.Fatalf("expected prometheus mode without sample/bill to return none, got %+v", estP)
+	}
+
+	// manual mode without bill -> none
+	setPower(`{"mode":"manual","static_watts":150}`)
+	if estM := srv2.ResolveElectricityEstimate(ctx); estM.Source != "none" {
+		t.Fatalf("expected manual mode without bill to return none, got %+v", estM)
+	}
+
+	// Add current-month electricity bill
+	today := time.Now().UTC().Format("2006-01-02")
+	billBody := fmt.Sprintf(`{"title":"Power Bill","vendor":"State Grid","category":"electricity","paid_date":"%s","paid_amount":123.45,"currency":"CNY","usage_kwh":210}`, today)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(billBody))
+	req.AddCookie(cookie2)
+	handler2.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create electricity bill failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// manual mode -> bill
+	if estMB := srv2.ResolveElectricityEstimate(ctx); estMB.Source != "bill" || math.Abs(estMB.KWh-210.0) > 1e-6 || math.Abs(estMB.Cost-123.45) > 1e-6 {
+		t.Fatalf("expected manual mode bill 210 kWh / 123.45, got %+v", estMB)
+	}
+
+	// prometheus_fallback -> bill overrides static_fallback
+	setPower(`{"mode":"prometheus_fallback","static_watts":150}`)
+	if estFB := srv2.ResolveElectricityEstimate(ctx); estFB.Source != "bill" || math.Abs(estFB.KWh-210.0) > 1e-6 {
+		t.Fatalf("expected prometheus_fallback bill override, got %+v", estFB)
+	}
+
+	// static mode ignores bill and always returns static (108.0 kWh)
+	setPower(`{"mode":"static","static_watts":150}`)
+	if estS := srv2.ResolveElectricityEstimate(ctx); estS.Source != "static" || math.Abs(estS.KWh-108.0) > 1e-6 || math.Abs(estS.Cost-56.16) > 1e-6 {
+		t.Fatalf("expected static mode 108 kWh / 56.16 even with bill present, got %+v", estS)
+	}
+
+	// (6) Traffic source modes filter vps_traffic properly
+	_ = srv2.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		SourceID: "ali-1", Provider: "aliyun", AccountName: "Aliyun CDT",
+		Balance: 100, Currency: "CNY", TrafficTotalGB: 200, TrafficRemainingGB: 50, SyncedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	_ = srv2.Store.CreateSubscription(ctx, &db.Subscription{
+		Name: "Manual VPS", Category: "vps", Vendor: "bandwagon",
+		Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
+		LinkedEntity: "bwg-01", TrafficQuotaGB: 1000, TrafficResetDay: 1,
+	})
+	// Synced VPS belonging to ali-1 should be deduped in provider_first mode
+	_ = srv2.Store.CreateSubscription(ctx, &db.Subscription{
+		Name: "Aliyun Synced ECS", Category: "vps", Vendor: "aliyun",
+		Currency: "CNY", Amount: 50, BillingCycle: "monthly", Status: "active",
+		LinkedEntity: "ali-ecs-01", TrafficQuotaGB: 200, TrafficResetDay: 1, ExternalRef: "source:ali-1:inst:ecs-1",
+	})
+
+	getTraffic := func(mode string) []struct {
+		SubscriptionID string `json:"subscription_id"`
+		Source         string `json:"source"`
+	} {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/settings/traffic-source", bytes.NewBufferString(fmt.Sprintf(`{"mode":"%s"}`, mode)))
+		r.AddCookie(cookie2)
+		handler2.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("set traffic mode %s failed: %d %s", mode, w.Code, w.Body.String())
+		}
+		w = httptest.NewRecorder()
+		r = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+		r.AddCookie(cookie2)
+		handler2.ServeHTTP(w, r)
+		var resp struct {
+			VPSTraffic []struct {
+				SubscriptionID string `json:"subscription_id"`
+				Source         string `json:"source"`
+			} `json:"vps_traffic"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		return resp.VPSTraffic
+	}
+
+	pf := getTraffic("provider_first")
+	if len(pf) != 2 {
+		t.Fatalf("provider_first expected 2 items (1 provider + 1 manual VPS, synced ali-1 deduped), got %+v", pf)
+	}
+	po := getTraffic("prometheus_only")
+	if len(po) != 2 || po[0].Source != "prometheus" || po[1].Source != "prometheus" {
+		t.Fatalf("prometheus_only expected 2 prometheus items, got %+v", po)
+	}
+	prOnly := getTraffic("provider_only")
+	if len(prOnly) != 1 || prOnly[0].Source != "provider" || prOnly[0].SubscriptionID != "cloud:ali-1" {
+		t.Fatalf("provider_only expected 1 provider item (cloud:ali-1), got %+v", prOnly)
+	}
+}
+
+func TestVPSPanelIntegrationAndCleanup(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// 1. Both virtfusion & virtualizor appear in /api/v1/sources/providers under vps_panel
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sources/providers", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if !strings.Contains(w.Body.String(), `"provider":"virtfusion"`) || !strings.Contains(w.Body.String(), `"provider":"virtualizor"`) || !strings.Contains(w.Body.String(), `"category":"vps_panel"`) {
+		t.Fatalf("missing vps_panel providers: %s", w.Body.String())
+	}
+
+	// 2. Mock VirtFusion panel & create source
+	panelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/server":
+			_, _ = w.Write([]byte(`{"data":[{"id":77,"name":"panel-box","hostname":"us-panel-01"}]}`))
+		case "/api/server/77":
+			if r.URL.Query().Get("state") != "true" {
+				t.Errorf("expected ?state=true on /api/server/77, got %q", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"data":{"id":77,"name":"panel-box","hostname":"us-panel-01","network":{"primary":{"limit":"2000 GB"}},"state":{"network":{"primary":{"traffic":{"total":1800000000000}}}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer panelSrv.Close()
+
+	createBody := fmt.Sprintf(`{"name":"VF Test","provider":"virtfusion","config":{"panel_url":"%s","sync_instances":true},"secrets":{"api_token":"vf-tok-1"}}`, panelSrv.URL)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(createBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create vf source failed: %d %s", w.Code, w.Body.String())
+	}
+	var created db.DataSource
+	_ = json.Unmarshal(w.Body.Bytes(), &created)
+
+	// Add a manual VPS sharing the same hostname to verify host-based dedup under provider_first
+	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
+		Name: "Dup Host VPS", Category: "vps", Vendor: "manual",
+		Currency: "USD", Amount: 5, BillingCycle: "monthly", Status: "active",
+		LinkedEntity: "us-panel-01", TrafficQuotaGB: 2000, TrafficResetDay: 1,
+	})
+
+	// 3. Sync VirtFusion source
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/"+created.ID+"/sync", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("sync vf failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Verify panel traffic snapshot, vps_traffic & high_traffic_vps KPI (1800/2000 = 90% >= 85%)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var dash struct {
+		KPIs struct {
+			HighTrafficVPS int `json:"high_traffic_vps"`
+		} `json:"kpis"`
+		VPSTraffic        []map[string]any `json:"vps_traffic"`
+		ElectricitySource string           `json:"electricity_source"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &dash)
+	if dash.KPIs.HighTrafficVPS != 1 {
+		t.Fatalf("expected high_traffic_vps=1, got %d", dash.KPIs.HighTrafficVPS)
+	}
+	if len(dash.VPSTraffic) != 1 || dash.ElectricitySource == "" {
+		t.Fatalf("expected vps_traffic and electricity_source on dashboard overview, got %+v", dash)
+	}
+
+	// Verify /api/v1/infrastructure/overview exposes cloud_accounts
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if !strings.Contains(w.Body.String(), `"cloud_accounts"`) {
+		t.Fatalf("expected cloud_accounts on infrastructure overview: %s", w.Body.String())
+	}
+
+	// 4. Verify filtering across provider_first / provider_only / prometheus_only
+	fetchTraffic := func(mode string) []map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/settings/traffic-source", bytes.NewBufferString(fmt.Sprintf(`{"mode":"%s"}`, mode)))
+		r.AddCookie(cookie)
+		handler.ServeHTTP(w, r)
+		w = httptest.NewRecorder()
+		r = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+		r.AddCookie(cookie)
+		handler.ServeHTTP(w, r)
+		var out struct {
+			VPSTraffic []map[string]any `json:"vps_traffic"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out.VPSTraffic
+	}
+
+	pf := fetchTraffic("provider_first")
+	if len(pf) != 1 || pf[0]["provider"] != "virtfusion" || pf[0]["traffic_mode"] == "virtfusion" || pf[0]["source"] != "provider" {
+		t.Fatalf("provider_first expected 1 deduped virtfusion item with separate provider/traffic_mode, got %+v", pf)
+	}
+	po := fetchTraffic("provider_only")
+	if len(po) != 1 || po[0]["provider"] != "virtfusion" {
+		t.Fatalf("provider_only expected 1 virtfusion item, got %+v", po)
+	}
+	prom := fetchTraffic("prometheus_only")
+	if len(prom) != 2 {
+		t.Fatalf("prometheus_only expected 2 subscription items, got %+v", prom)
+	}
+
+	// 5. Deleting source cleans up panel_traffic_snapshots
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/sources/"+created.ID, nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete vf source failed: %d %s", w.Code, w.Body.String())
+	}
+	remaining, _ := srv.Store.ListPanelTrafficSnapshots(ctx)
+	if len(remaining) != 0 {
+		t.Fatalf("expected panel_traffic_snapshots cleaned up on delete, got %+v", remaining)
+	}
+}
+
+func TestPreReleaseHardeningBackupValidationAndPruning(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// 1. Source URL validation rejects file://
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(`{"name":"Bad AI","provider":"custom_ai","config":{"endpoint_url":"file:///etc/passwd"},"secrets":{"api_key":"k"}}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for file:// custom_ai endpoint_url, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. Webhook channel rejects file:// URL at save time
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/notifications/channels", bytes.NewBufferString(`{"name":"BadWH","type":"webhook","config":{"url":"file:///etc/passwd"}}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for file:// webhook url, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. Alert rules reject unknown rule_type and non-object threshold_json
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/alerts/rules", bytes.NewBufferString(`{"rules":[{"rule_type":"bogus_rule","enabled":true,"threshold_json":"{}"}]}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown rule_type, got %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/alerts/rules", bytes.NewBufferString(`{"rules":[{"rule_type":"ai_low_balance","enabled":true,"threshold_json":"not-json"}]}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid threshold_json, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 4. SyncDataSource clears stale panel_traffic_snapshots when panel returns 0 servers
+	empty := false
+	vfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if empty {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		if r.URL.Path == "/api/server" {
+			_, _ = w.Write([]byte(`{"data":[{"id":1,"name":"temp-box"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"id":1,"name":"temp-box","network":{"primary":{"limit":"100 GB"}},"state":{"network":{"primary":{"traffic":{"total":10000000000}}}}}}`))
+	}))
+	defer vfSrv.Close()
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(fmt.Sprintf(`{"name":"VF Clear","provider":"virtfusion","config":{"panel_url":"%s"},"secrets":{"api_token":"tok-clear"}}`, vfSrv.URL)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var vfSrc db.DataSource
+	_ = json.Unmarshal(w.Body.Bytes(), &vfSrc)
+	if _, err := srv.SyncDataSource(ctx, vfSrc.ID); err != nil {
+		t.Fatalf("first vf sync: %v", err)
+	}
+	if snaps, _ := srv.Store.ListPanelTrafficSnapshots(ctx); len(snaps) != 1 {
+		t.Fatalf("expected 1 panel snapshot, got %d", len(snaps))
+	}
+	empty = true
+	if _, err := srv.SyncDataSource(ctx, vfSrc.ID); err != nil {
+		t.Fatalf("second empty vf sync: %v", err)
+	}
+	if snaps, _ := srv.Store.ListPanelTrafficSnapshots(ctx); len(snaps) != 0 {
+		t.Fatalf("expected stale panel snapshot cleared when panel returned 0 servers, got %+v", snaps)
+	}
+
+	// 5. Backup export includes decoupled non-secret settings and leaks zero secrets
+	_ = srv.Store.SetSetting(ctx, "prometheus_secrets", "enc:v1:PROM_SECRET_999", true)
+	_ = srv.Store.SetSetting(ctx, "llm_api_key", "enc:v1:LLM_SECRET_888", true)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/backup/export", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	body := w.Body.String()
+	for _, key := range []string{`"power_source_config"`, `"traffic_source_config"`, `"prometheus_config"`, `"electricity_tariff"`, `"llm_config"`, `"redtea_unit_price_cny"`} {
+		if !strings.Contains(body, key) {
+			t.Fatalf("backup export missing %s", key)
+		}
+	}
+	for _, sec := range []string{"PROM_SECRET_999", "LLM_SECRET_888", "tok-clear"} {
+		if strings.Contains(body, sec) {
+			t.Fatalf("backup export leaked secret %s", sec)
+		}
+	}
+
+	// 6. Retention pruning removes old non-latest snapshots & old alert logs while keeping latest snapshot
+	oldTime := time.Now().UTC().AddDate(0, 0, -120).Format(time.RFC3339)
+	newTime := time.Now().UTC().Format(time.RFC3339)
+	cutoff := time.Now().UTC().AddDate(0, 0, -90).Format(time.RFC3339)
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{SourceID: "p1", Provider: "aws", AccountName: "A", Currency: "USD", SyncedAt: oldTime})
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{SourceID: "p2", Provider: "aws", AccountName: "B", Currency: "USD", SyncedAt: oldTime})
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{SourceID: "p2", Provider: "aws", AccountName: "B", Currency: "USD", SyncedAt: newTime})
+	_ = srv.Store.InsertAlertLog(ctx, &db.AlertLog{RuleType: "expiry_reminder", EntityKey: "old", DedupDate: "2026-01-01", Severity: "info", Title: "old", Message: "m", Status: "sent", CreatedAt: oldTime})
+	_ = srv.Store.InsertAlertLog(ctx, &db.AlertLog{RuleType: "expiry_reminder", EntityKey: "new", DedupDate: "2026-12-26", Severity: "info", Title: "new", Message: "m", Status: "sent", CreatedAt: newTime})
+	if err := srv.Store.PruneOldSnapshots(ctx, cutoff); err != nil {
+		t.Fatalf("prune snapshots: %v", err)
+	}
+	if err := srv.Store.PruneOldAlertLogs(ctx, cutoff); err != nil {
+		t.Fatalf("prune alert logs: %v", err)
+	}
+	if snaps, _ := srv.Store.ListLatestCloudSnapshots(ctx); len(snaps) != 2 {
+		t.Fatalf("expected both latest snapshots retained (incl. p1), got %+v", snaps)
+	}
+	var p2Count int
+	_ = srv.Store.QueryRow(ctx, `SELECT COUNT(*) FROM cloud_snapshots WHERE source_id = 'p2'`).Scan(&p2Count)
+	if p2Count != 1 {
+		t.Fatalf("expected old p2 snapshot pruned leaving 1 row, got %d", p2Count)
+	}
+	if logs, _ := srv.Store.ListAlertLogs(ctx, 10); len(logs) != 1 || logs[0].EntityKey != "new" {
+		t.Fatalf("expected only new alert log retained, got %+v", logs)
+	}
+}

@@ -1,0 +1,28 @@
+# Binaries & build outputs
+/redteabill
+/redteabill.exe
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+
+# Local runtime data & secrets
+/data/
+.master.key
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+
+# Frontend
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
