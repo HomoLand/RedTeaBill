@@ -9,7 +9,7 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { api, fmtMoney, toRedTeaBottles } from '../lib/api'
-import { Lang, translate } from '../i18n/dict'
+import { Lang, createTranslator } from '../i18n'
 import { PageKey, SettingsSection, InfraSection } from '../components/Layout'
 import { FluentBadge, type ToastFn } from '../components/FluentUI'
 import { KpiCard } from '../components/PagePrimitives'
@@ -31,7 +31,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onNavigate,
   onToast,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const [data, setData] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [renewingId, setRenewingId] = useState<string | null>(null)
@@ -46,7 +46,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setData(res)
     } catch (e: any) {
       if (reqId !== reqIdRef.current) return
-      onToast?.(e.message || (lang === 'zh' ? '总览数据加载失败' : 'Failed to load overview'), 'error')
+      onToast?.(e.message || t('dashboard.loadError'), 'error')
     } finally {
       if (reqId === reqIdRef.current) setLoading(false)
     }
@@ -65,14 +65,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       })
       const newDate = res?.subscription?.next_renewal_date || ''
       onToast?.(
-        lang === 'zh'
-          ? `已续费「${item.name}」${newDate ? `至 ${newDate}` : ''}`
-          : `Renewed "${item.name}"${newDate ? ` until ${newDate}` : ''}`,
+        newDate
+          ? t('dashboard.renewSuccessWithDate', { name: item.name, date: newDate })
+          : t('dashboard.renewSuccess', { name: item.name }),
         'success',
       )
       await load()
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '续费失败' : 'Renewal failed'), 'error')
+      onToast?.(e.message || t('dashboard.renewFailed'), 'error')
     } finally {
       setRenewingId(null)
     }
@@ -116,48 +116,39 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const budgetMood = (() => {
     if (budget <= 0) return null
     if (budgetPct > 100) {
-      return {
-        color: 'danger' as const,
-        label: lang === 'zh' ? '哼哼啊啊啊！超支了' : 'Over budget!',
-      }
+      return { color: 'danger' as const, label: t('dashboard.budgetOver') }
     }
     if (budgetPct >= 70) {
-      return {
-        color: 'warning' as const,
-        label: lang === 'zh' ? '接近预算' : 'Near budget',
-      }
+      return { color: 'warning' as const, label: t('dashboard.budgetWarn') }
     }
-    return {
-      color: 'success' as const,
-      label: lang === 'zh' ? '压力马斯内' : 'On track',
-    }
+    return { color: 'success' as const, label: t('dashboard.budgetChill') }
   })()
 
   const totalRedTeaHint =
     cur === 'RTB'
-      ? lang === 'zh'
-        ? `约合 ${(Number(k.total_monthly || 0) / 24).toFixed(1)} 箱（24 瓶/箱）`
-        : `≈ ${(Number(k.total_monthly || 0) / 24).toFixed(1)} cases`
-      : lang === 'zh'
-      ? `约合 ${toRedTeaBottles(k.total_monthly, redTeaPrice)} 瓶红茶`
-      : `≈ ${toRedTeaBottles(k.total_monthly, redTeaPrice)} black teas`
+      ? t('dashboard.redTeaCases', { cases: (Number(k.total_monthly || 0) / 24).toFixed(1) })
+      : t('dashboard.redTeaBottles', { count: toRedTeaBottles(k.total_monthly, redTeaPrice) })
 
   const budgetRemainText =
     cur === 'RTB'
       ? budgetRemaining >= 0
-        ? lang === 'zh'
-          ? `结余 ${fmtMoney(budgetRemaining, cur)}（${(budgetRemaining / 24).toFixed(1)} 箱）`
-          : `Left ${fmtMoney(budgetRemaining, cur)}`
-        : lang === 'zh'
-        ? `超支 ${fmtMoney(Math.abs(budgetRemaining), cur)}（${(Math.abs(budgetRemaining) / 24).toFixed(1)} 箱）`
-        : `Over ${fmtMoney(Math.abs(budgetRemaining), cur)}`
+        ? t('dashboard.budgetLeftRtb', {
+            amount: fmtMoney(budgetRemaining, cur, lang),
+            cases: (budgetRemaining / 24).toFixed(1),
+          })
+        : t('dashboard.budgetOverRtb', {
+            amount: fmtMoney(Math.abs(budgetRemaining), cur, lang),
+            cases: (Math.abs(budgetRemaining) / 24).toFixed(1),
+          })
       : budgetRemaining >= 0
-      ? lang === 'zh'
-        ? `结余 ${fmtMoney(budgetRemaining, cur)} · 还够 ${toRedTeaBottles(budgetRemaining, redTeaPrice)} 瓶红茶`
-        : `Left ${fmtMoney(budgetRemaining, cur)} · ~${toRedTeaBottles(budgetRemaining, redTeaPrice)} black teas`
-      : lang === 'zh'
-      ? `超支 ${fmtMoney(Math.abs(budgetRemaining), cur)} · 约 ${toRedTeaBottles(budgetRemaining, redTeaPrice)} 瓶红茶`
-      : `Over ${fmtMoney(Math.abs(budgetRemaining), cur)}`
+      ? t('dashboard.budgetLeft', {
+          amount: fmtMoney(budgetRemaining, cur, lang),
+          count: toRedTeaBottles(budgetRemaining, redTeaPrice),
+        })
+      : t('dashboard.budgetOverAmount', {
+          amount: fmtMoney(Math.abs(budgetRemaining), cur, lang),
+          count: toRedTeaBottles(budgetRemaining, redTeaPrice),
+        })
 
   return (
     <div className="space-y-4">
@@ -170,11 +161,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         onNavigate={onNavigate}
       />
 
-      {/* 4 Hero KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch">
         <KpiCard
-          label={lang === 'zh' ? '本月总支出 & 预算' : 'Monthly Spend & Budget'}
-          value={fmtMoney(k.total_monthly, cur)}
+          label={t('dashboard.kpiMonthlyTitle')}
+          value={fmtMoney(k.total_monthly, cur, lang)}
           icon={Wallet}
           badge={
             budgetMood ? (
@@ -184,11 +174,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             ) : undefined
           }
           onClick={() => onNavigate('settings', 'billing')}
-          title={
-            lang === 'zh'
-              ? `已付周期按结算汇率锁定，待付/未来项按实时汇率预估；${totalRedTeaHint}`
-              : `Paid cycles use locked FX, upcoming use live FX; ${totalRedTeaHint}`
-          }
+          title={t('dashboard.kpiMonthlyTooltip', { hint: totalRedTeaHint })}
           sub={
             <div className="space-y-1.5">
               {budget > 0 && (
@@ -218,7 +204,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <TrendingDown className="w-3 h-3" />
                     )}
                     {k.mom_pct > 0 ? '+' : ''}
-                    {k.mom_pct}% MoM
+                    {k.mom_pct}% {t('dashboard.momUnit')}
                   </span>
                 )}
                 <span className={budget > 0 && budgetRemaining < 0 ? 'text-red-500 font-medium' : ''}>
@@ -230,69 +216,68 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         />
 
         <KpiCard
-          label={lang === 'zh' ? '本月实付现金流' : 'Month Paid Cashflow'}
-          value={fmtMoney(monthActualPaid, cur)}
+          label={t('dashboard.kpiPaidTitle')}
+          value={fmtMoney(monthActualPaid, cur, lang)}
           icon={Receipt}
           iconBgClass="bg-emerald-500/12"
           iconClassName="text-emerald-600 dark:text-emerald-400"
           badge={
             <FluentBadge color="success" appearance="tint" className="!text-[10px]">
-              {lang === 'zh' ? '已付锁定' : 'Locked FX'}
+              {t('dashboard.kpiPaidBadge')}
             </FluentBadge>
           }
           onClick={() => onNavigate('calendar')}
-          title={
-            lang === 'zh'
-              ? `本月预计现金流约合 ${toRedTeaBottles(monthCashProjected, redTeaPrice)} 瓶红茶`
-              : `Projected cashflow ≈ ${toRedTeaBottles(monthCashProjected, redTeaPrice)} black teas`
-          }
+          title={t('dashboard.kpiPaidTooltip', {
+            count: toRedTeaBottles(monthCashProjected, redTeaPrice),
+          })}
           sub={
             <span className="block truncate">
-              {lang === 'zh'
-                ? `待付预估 ${fmtMoney(monthPendingEst, cur)} · 本月预计 ${fmtMoney(monthCashProjected, cur)}`
-                : `Pending ${fmtMoney(monthPendingEst, cur)} · Proj. ${fmtMoney(monthCashProjected, cur)}`}
+              {t('dashboard.kpiPaidSub', {
+                pending: fmtMoney(monthPendingEst, cur, lang),
+                projected: fmtMoney(monthCashProjected, cur, lang),
+              })}
             </span>
           }
         />
 
         <KpiCard
-          label={lang === 'zh' ? '固定订阅 & 电费' : 'Fixed & Electricity'}
-          value={fmtMoney(k.fixed_monthly, cur)}
+          label={t('dashboard.kpiFixedTitle')}
+          value={fmtMoney(k.fixed_monthly, cur, lang)}
           icon={Layers}
           iconBgClass="bg-blue-500/12"
           iconClassName="text-blue-600 dark:text-blue-400"
           badge={
             <FluentBadge color="info" appearance="tint" className="!text-[10px]">
-              {k.active_subs || 0} {lang === 'zh' ? '项' : 'subs'}
+              {t('dashboard.kpiFixedBadge', { count: k.active_subs || 0 })}
             </FluentBadge>
           }
           onClick={() => onNavigate('subscriptions')}
-          title={
-            lang === 'zh'
-              ? '当前周期已实付项目采用锁定结算汇率，其余周期按当前实时汇率折算。'
-              : 'Paid active cycles use locked FX; unpaid cycles use live FX.'
-          }
+          title={t('dashboard.kpiFixedTooltip')}
           sub={
             <span className="block truncate">
-              {lang === 'zh'
-                ? `年化 ${fmtMoney(k.fixed_annual, cur)} · 电费 ${fmtMoney(k.electricity_30d_cost, cur)} (${(k.electricity_30d_kwh || 0).toFixed(0)} kWh)`
-                : `Yr. ${fmtMoney(k.fixed_annual, cur)} · Power ${fmtMoney(k.electricity_30d_cost, cur)} (${(k.electricity_30d_kwh || 0).toFixed(0)} kWh)`}
+              {t('dashboard.kpiFixedSub', {
+                annual: fmtMoney(k.fixed_annual, cur, lang),
+                power: fmtMoney(k.electricity_30d_cost, cur, lang),
+                kwh: (k.electricity_30d_kwh || 0).toFixed(0),
+              })}
             </span>
           }
         />
 
         <KpiCard
-          label={lang === 'zh' ? '多云 & 模型余额' : 'Cloud & Model Balance'}
-          value={fmtMoney(totalWalletBal, cur)}
+          label={t('dashboard.kpiBalanceTitle')}
+          value={fmtMoney(totalWalletBal, cur, lang)}
           icon={Cloud}
           iconBgClass="bg-violet-500/12"
           iconClassName="text-violet-600 dark:text-violet-400"
           onClick={() => onNavigate('infra', 'cloud')}
           sub={
             <span className="block truncate">
-              {lang === 'zh'
-                ? `云 ${fmtMoney(cloudBal, cur)} · 模型 ${fmtMoney(aiBal, cur)} · 云 MTD ${fmtMoney(k.cloud_mtd, cur)}`
-                : `Cloud ${fmtMoney(cloudBal, cur)} · Model ${fmtMoney(aiBal, cur)} · MTD ${fmtMoney(k.cloud_mtd, cur)}`}
+              {t('dashboard.kpiBalanceSub', {
+                cloud: fmtMoney(cloudBal, cur, lang),
+                ai: fmtMoney(aiBal, cur, lang),
+                mtd: fmtMoney(k.cloud_mtd, cur, lang),
+              })}
             </span>
           }
         />

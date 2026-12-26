@@ -30,7 +30,8 @@ func New() *Collector {
 func (c *Collector) Meta() collector.ProviderMeta {
 	return collector.ProviderMeta{
 		Provider:    "huawei",
-		DisplayName: "华为云 (Huawei Cloud)",
+		DisplayName:   "Huawei Cloud",
+		DisplayNameZh: "华为云 (Huawei Cloud)",
 		Category:    "cloud",
 		Description: "Balance, vouchers & spend · CN/Intl sites & instances",
 		DescZh:      "余额、代金券与月账单 · 支持国内/国际站与实例同步",

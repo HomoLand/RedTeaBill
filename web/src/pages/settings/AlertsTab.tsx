@@ -12,7 +12,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { api, safeJsonParse } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator, type I18nKey } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import {
   FluentToggle,
@@ -24,42 +24,30 @@ import {
 } from '../../components/FluentUI'
 import { SectionCard, SegmentedControl, FormField } from '../../components/PagePrimitives'
 
-const RULE_META: Record<string, { zh: string; en: string; descZh: string; descEn: string }> = {
+const RULE_META_KEYS: Record<string, { titleKey: I18nKey; descKey: I18nKey }> = {
   expiry_reminder: {
-    zh: '订阅 / 域名到期提醒',
-    en: 'Subscription / Domain Expiry Reminder',
-    descZh: '按提前天数阶梯提醒（逗号分隔，例如 30, 7, 1）',
-    descEn: 'Comma-separated lead days (e.g. 30, 7, 1)',
+    titleKey: 'settings.alerts.ruleExpiryTitle',
+    descKey: 'settings.alerts.ruleExpiryDesc',
   },
   cloud_low_balance: {
-    zh: '云账号余额低于阈值',
-    en: 'Cloud Low Balance',
-    descZh: '折算为基准币种后，余额低于该值时提醒',
-    descEn: 'Alert when balance converted to base currency falls below this value',
+    titleKey: 'settings.alerts.ruleCloudLowTitle',
+    descKey: 'settings.alerts.ruleCloudLowDesc',
   },
   ai_low_balance: {
-    zh: '模型厂商余额低于阈值',
-    en: 'Model Provider Low Balance',
-    descZh: '折算为基准币种后，模型额度低于该值时提醒',
-    descEn: 'Alert when balance converted to base currency falls below this value',
+    titleKey: 'settings.alerts.ruleAILowTitle',
+    descKey: 'settings.alerts.ruleAILowDesc',
   },
   monthly_budget_exceeded: {
-    zh: '月度总支出超过预算线',
-    en: 'Monthly Budget Exceeded',
-    descZh: '占月度预算的百分比阈值 (%)',
-    descEn: 'Percent of monthly budget threshold (%)',
+    titleKey: 'settings.alerts.ruleBudgetTitle',
+    descKey: 'settings.alerts.ruleBudgetDesc',
   },
   sync_failure: {
-    zh: '账单数据源同步失败',
-    en: 'Billing source sync failure',
-    descZh: '账单/额度数据源连续同步失败达到该次数后提醒',
-    descEn: 'Trigger after N consecutive failed billing source syncs',
+    titleKey: 'settings.alerts.ruleSyncFailTitle',
+    descKey: 'settings.alerts.ruleSyncFailDesc',
   },
   vps_traffic_high: {
-    zh: 'VPS 月流量超过阈值',
-    en: 'VPS Monthly Traffic High',
-    descZh: '达到月流量配额的百分比 (%) 时提醒',
-    descEn: 'Percent of monthly VPS traffic quota (%)',
+    titleKey: 'settings.alerts.ruleVpsHighTitle',
+    descKey: 'settings.alerts.ruleVpsHighDesc',
   },
 }
 
@@ -73,8 +61,7 @@ function parseDaysText(raw: string): number[] {
 }
 
 export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, onToast }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const [channels, setChannels] = useState<any[]>([])
   const [rules, setRules] = useState<any[]>([])
   const [daysDraft, setDaysDraft] = useState<Record<string, string>>({})
@@ -123,7 +110,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
       }
       setDaysDraft(drafts)
     } catch (e: any) {
-      notify(e.message || (zh ? '加载告警配置失败' : 'Failed to load alerts'), 'error')
+      notify(e.message || t('settings.alerts.loadFailed'), 'error')
     }
   }
 
@@ -180,10 +167,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         }
         parsedHeaders = obj
       } catch {
-        notify(
-          zh ? '自定义 Headers 必须是合法 JSON 对象' : 'Custom Headers must be a valid JSON object',
-          'error'
-        )
+        notify(t('settings.alerts.invalidHeaders'), 'error')
         return
       }
     }
@@ -224,18 +208,18 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
           method: 'PUT',
           body: JSON.stringify(payload),
         })
-        notify(zh ? `已更新通知渠道「${payload.name}」` : `Updated channel "${payload.name}"`, 'success')
+        notify(t('settings.alerts.chUpdated', { name: payload.name }), 'success')
       } else {
         await api('/api/v1/notifications/channels', {
           method: 'POST',
           body: JSON.stringify(payload),
         })
-        notify(zh ? `已添加通知渠道「${payload.name}」` : `Added channel "${payload.name}"`, 'success')
+        notify(t('settings.alerts.chCreated', { name: payload.name }), 'success')
       }
       setModalOpen(false)
       await load()
     } catch (err: any) {
-      notify(err.message || (zh ? '保存渠道失败' : 'Failed to save channel'), 'error')
+      notify(err.message || t('settings.alerts.chSaveFailed'), 'error')
     } finally {
       setSavingCh(false)
     }
@@ -248,14 +232,14 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         body: JSON.stringify({ enabled }),
       })
       notify(
-        zh
-          ? `「${ch.name}」已${enabled ? '启用' : '暂停推送'}`
-          : `${ch.name} ${enabled ? 'enabled' : 'disabled'}`,
+        enabled
+          ? t('settings.alerts.chEnabledToast', { name: ch.name })
+          : t('settings.alerts.chDisabledToast', { name: ch.name }),
         enabled ? 'success' : 'info'
       )
       await load()
     } catch (e: any) {
-      notify(e.message || (zh ? '更新状态失败' : 'Failed to update channel'), 'error')
+      notify(e.message || t('settings.alerts.chToggleFailed'), 'error')
     }
   }
 
@@ -264,13 +248,16 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
     try {
       const res = await api(`/api/v1/notifications/channels/${ch.id}/test`, { method: 'POST' })
       if (res.ok) {
-        notify(zh ? `已向「${ch.name}」发送测试消息` : `Test message sent to ${ch.name}`, 'success')
+        notify(t('settings.alerts.testOkToast', { name: ch.name }), 'success')
       } else {
-        notify(zh ? `「${ch.name}」发送失败：${res.error}` : `Test failed: ${res.error}`, 'error')
+        notify(
+          t('settings.alerts.testFailToast', { name: ch.name, err: res.error }),
+          'error'
+        )
       }
       await load()
     } catch (e: any) {
-      notify(e.message || (zh ? '发送测试消息失败' : 'Failed to send test'), 'error')
+      notify(e.message || t('settings.alerts.testReqFailed'), 'error')
     } finally {
       setTestingId(null)
     }
@@ -281,11 +268,11 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
     setDeleting(true)
     try {
       await api(`/api/v1/notifications/channels/${deleteTarget.id}`, { method: 'DELETE' })
-      notify(zh ? `已删除通知渠道「${deleteTarget.name}」` : `Deleted ${deleteTarget.name}`, 'success')
+      notify(t('settings.alerts.chDeleted', { name: deleteTarget.name }), 'success')
       setDeleteTarget(null)
       await load()
     } catch (e: any) {
-      notify(e.message || (zh ? '删除失败' : 'Delete failed'), 'error')
+      notify(e.message || t('settings.alerts.deleteFailed'), 'error')
     } finally {
       setDeleting(false)
     }
@@ -320,9 +307,9 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         body: JSON.stringify({ rules: normalized }),
       })
       setRules(normalized)
-      notify(zh ? '预警规则已保存（按日去重防轰炸）' : 'Alert rules saved', 'success')
+      notify(t('settings.alerts.rulesSaved'), 'success')
     } catch (e: any) {
-      notify(e.message || (zh ? '保存规则失败' : 'Failed to save rules'), 'error')
+      notify(e.message || t('settings.alerts.rulesSaveFailed'), 'error')
     } finally {
       setSavingRules(false)
     }
@@ -333,14 +320,15 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
     try {
       const res = await api('/api/v1/alerts/evaluate', { method: 'POST' })
       notify(
-        zh
-          ? `巡检评估完成，本次推送 ${res.sent} 条通知${res.sent === 0 ? '（当前无触发告警）' : ''}`
-          : `Evaluated alerts; sent ${res.sent} notification(s)`,
+        t('settings.alerts.evalDone', {
+          sent: res.sent,
+          suffix: res.sent === 0 ? t('settings.alerts.evalNoneSuffix') : '',
+        }),
         res.sent > 0 ? 'warning' : 'success'
       )
       await load()
     } catch (e: any) {
-      notify(e.message || (zh ? '评估失败' : 'Evaluation failed'), 'error')
+      notify(e.message || t('settings.alerts.evalFailed'), 'error')
     } finally {
       setEvaluating(false)
     }
@@ -353,7 +341,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         return (
           <>
             <span className="text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
-              {zh ? '提前天数' : 'Days'}
+              {t('settings.alerts.leadDays')}
             </span>
             <input
               className="input !w-28 !h-8 !min-h-0 !py-0 px-2.5 text-xs tabular-nums text-right"
@@ -370,7 +358,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
               }}
             />
             <span className="w-11 text-left text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
-              {zh ? '天' : 'days'}
+              {t('settings.alerts.unitDays')}
             </span>
           </>
         )
@@ -379,7 +367,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         return (
           <>
             <span className="text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
-              {zh ? '最低余额' : 'Min Bal'}
+              {t('settings.alerts.minBal')}
             </span>
             <input
               className="input !w-28 !h-8 !min-h-0 !py-0 px-2.5 text-xs tabular-nums text-right"
@@ -390,7 +378,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
               onChange={(e) => updateRuleThreshold(idx, { min_balance: Number(e.target.value) })}
             />
             <span className="w-11 text-left text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
-              {zh ? '基准币' : 'base'}
+              {t('settings.alerts.unitBase')}
             </span>
           </>
         )
@@ -399,7 +387,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         return (
           <>
             <span className="text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
-              {zh ? '阈值' : 'Limit'}
+              {t('settings.alerts.limit')}
             </span>
             <input
               className="input !w-28 !h-8 !min-h-0 !py-0 px-2.5 text-xs tabular-nums text-right"
@@ -418,7 +406,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         return (
           <>
             <span className="text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
-              {zh ? '连续失败' : 'Failures'}
+              {t('settings.alerts.consecutiveFailures')}
             </span>
             <input
               className="input !w-28 !h-8 !min-h-0 !py-0 px-2.5 text-xs tabular-nums text-right"
@@ -433,7 +421,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
               }
             />
             <span className="w-11 text-left text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
-              {zh ? '次' : '×'}
+              {t('settings.alerts.unitTimes')}
             </span>
           </>
         )
@@ -457,34 +445,26 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
       {/* Channels */}
       <SectionCard
         icon={BellRing}
-        title={zh ? '通知渠道 (Telegram / Webhook)' : 'Notification Channels'}
-        subtitle={
-          zh
-            ? '密钥加密存储，保存后可随时发送测试消息确认可用。'
-            : 'Encrypted credentials with instant test delivery.'
-        }
+        title={t('settings.alerts.chTitle')}
+        subtitle={t('settings.alerts.chSubtitle')}
         action={
           <button
             type="button"
             onClick={openCreateModal}
             className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
           >
-            <Plus className="w-3.5 h-3.5" /> {zh ? '新增渠道' : 'Add Channel'}
+            <Plus className="w-3.5 h-3.5" /> {t('settings.alerts.addChannel')}
           </button>
         }
       >
         {channels.length === 0 ? (
           <EmptyState
             icon={BellRing}
-            title={zh ? '尚未配置任何通知渠道' : 'No notification channels yet'}
-            description={
-              zh
-                ? '添加 Telegram Bot 或飞书 / Bark / 通用 Webhook，到期与用量异常及时提醒。'
-                : 'Add a Telegram Bot or Webhook channel to receive alerts.'
-            }
+            title={t('settings.alerts.chEmptyTitle')}
+            description={t('settings.alerts.chEmptyDesc')}
             action={
               <button type="button" onClick={openCreateModal} className="btn-primary text-xs">
-                <Plus className="w-3.5 h-3.5" /> {zh ? '新增渠道' : 'Add Channel'}
+                <Plus className="w-3.5 h-3.5" /> {t('settings.alerts.addChannel')}
               </button>
             }
           />
@@ -513,19 +493,20 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
                         {ch.last_test_status === 'ok' && (
                           <FluentBadge appearance="tint" color="success">
                             <span className="inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" /> {zh ? '测试通过' : 'OK'}
+                              <CheckCircle2 className="w-3 h-3" /> {t('settings.alerts.testOk')}
                             </span>
                           </FluentBadge>
                         )}
                         {ch.last_test_status === 'error' && (
                           <FluentBadge appearance="tint" color="danger">
                             <span className="inline-flex items-center gap-1">
-                              <XCircle className="w-3 h-3" /> {ch.last_test_error || 'Error'}
+                              <XCircle className="w-3 h-3" />{' '}
+                              {ch.last_test_error || t('settings.alerts.testErrorFallback')}
                             </span>
                           </FluentBadge>
                         )}
                         {!ch.last_test_status && (
-                          <span>{zh ? '尚未测试' : 'Not tested yet'}</span>
+                          <span>{t('settings.alerts.notTested')}</span>
                         )}
                       </div>
                     </div>
@@ -557,7 +538,9 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
                       className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-xs"
                     >
                       <Send className={`w-3 h-3 ${testingId === ch.id ? 'animate-pulse' : ''}`} />
-                      <span>{testingId === ch.id ? t('testing') : zh ? '发送测试' : 'Send Test'}</span>
+                      <span>
+                        {testingId === ch.id ? t('testing') : t('settings.alerts.sendTest')}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -586,12 +569,8 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
       {/* Rules */}
       <SectionCard
         icon={SlidersHorizontal}
-        title={zh ? '预警规则（按日去重防轰炸）' : 'Alert Rules (Daily Dedup)'}
-        subtitle={
-          zh
-            ? '同一规则与同一资产每天最多推送一次，避免重复提醒。'
-            : 'Deduplicated per rule & entity per day.'
-        }
+        title={t('settings.alerts.rulesTitle')}
+        subtitle={t('settings.alerts.rulesSubtitle')}
         action={
           <>
             <button
@@ -601,7 +580,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
               className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
             >
               <Play className={`w-3 h-3 ${evaluating ? 'animate-pulse' : ''}`} />
-              <span>{evaluating ? t('loading') : zh ? '立即评估' : 'Evaluate Now'}</span>
+              <span>{evaluating ? t('loading') : t('settings.alerts.evalNow')}</span>
             </button>
             <button
               type="button"
@@ -616,9 +595,9 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
       >
         <div className="space-y-2.5">
           {rules.map((r, idx) => {
-            const meta = RULE_META[r.rule_type]
-            const title = meta ? (zh ? meta.zh : meta.en) : r.rule_type
-            const desc = meta ? (zh ? meta.descZh : meta.descEn) : undefined
+            const meta = RULE_META_KEYS[r.rule_type]
+            const title = meta ? t(meta.titleKey) : r.rule_type
+            const desc = meta ? t(meta.descKey) : undefined
             return (
               <div
                 key={r.rule_type}
@@ -647,12 +626,8 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
       {/* Delivery Logs */}
       <SectionCard
         icon={History}
-        title={zh ? '最近告警推送记录' : 'Recent Alert History'}
-        subtitle={
-          zh
-            ? '按时间倒序展示最近 20 条告警推送状态。'
-            : 'Latest 20 alert delivery logs in reverse chronological order.'
-        }
+        title={t('settings.alerts.logsTitle')}
+        subtitle={t('settings.alerts.logsSubtitle')}
         action={
           logs.length > 0 ? (
             <FluentBadge appearance="outline" color="neutral" className="shrink-0">
@@ -664,8 +639,8 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         {logs.length === 0 ? (
           <EmptyState
             icon={History}
-            title={zh ? '暂无告警记录' : 'No alert history yet'}
-            description={zh ? '暂无告警记录，一切平稳。' : 'All quiet on the alert front.'}
+            title={t('settings.alerts.logsEmptyTitle')}
+            description={t('settings.alerts.logsEmptyDesc')}
           />
         ) : (
           <div className="rounded-lg border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
@@ -685,7 +660,10 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
                   color={l.status === 'sent' ? 'success' : 'danger'}
                   className="shrink-0 tabular-nums"
                 >
-                  {zh ? (l.status === 'sent' ? '已发送' : '失败') : l.status} · {l.dedup_date}
+                  {l.status === 'sent'
+                    ? t('settings.alerts.logSent')
+                    : t('settings.alerts.logFailed')}{' '}
+                  · {l.dedup_date}
                 </FluentBadge>
               </div>
             ))}
@@ -700,18 +678,12 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         title={
           editingChannel
             ? `${t('edit')} · ${editingChannel.name}`
-            : zh
-              ? '新增通知渠道'
-              : 'Add Notification Channel'
+            : t('settings.alerts.addChannel')
         }
         subtitle={
           editingChannel
-            ? zh
-              ? '密钥留空将保留原加密值，仅更新填写的字段'
-              : 'Leave secret fields blank to keep existing encrypted values'
-            : zh
-              ? '支持 Telegram Bot 与飞书 / Bark / 自定义 Webhook'
-              : 'Supports Telegram Bot and generic webhooks'
+            ? t('settings.alerts.modalEditSub')
+            : t('settings.alerts.modalCreateSub')
         }
         maxWidth="max-w-lg"
         footer={
@@ -741,7 +713,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
               onChange={setChType}
               items={[
                 { value: 'telegram', label: 'Telegram Bot' },
-                { value: 'webhook', label: zh ? '通用 Webhook' : 'Generic Webhook' },
+                { value: 'webhook', label: t('settings.alerts.typeWebhook') },
               ]}
             />
           )}
@@ -750,15 +722,11 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
             <FluentInfoBar
               intent="info"
               title={`${editingChannel.type.toUpperCase()}`}
-              message={
-                zh
-                  ? '编辑模式下平台类型不可更改；如需切换类型请新建渠道。'
-                  : 'Channel type is locked when editing.'
-              }
+              message={t('settings.alerts.typeLockedMsg')}
             />
           )}
 
-          <FormField label={zh ? '渠道名称' : 'Name'}>
+          <FormField label={t('settings.alerts.chName')}>
             <input
               className="input"
               value={chName}
@@ -771,28 +739,24 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
             id="modal-ch-enabled"
             checked={chEnabled}
             onChange={setChEnabled}
-            label={zh ? '启用该通知渠道' : 'Enable this channel'}
+            label={t('settings.alerts.enableCh')}
           />
 
           {chType === 'telegram' ? (
             <>
-              <FormField label={zh ? 'Bot 令牌' : 'Bot Token'}>
+              <FormField label={t('settings.alerts.botToken')}>
                 <input
                   className="input font-mono"
                   type="password"
                   required={!editingChannel}
                   placeholder={
-                    editingChannel
-                      ? zh
-                        ? '留空保持原 Token'
-                        : 'Leave blank to keep existing'
-                      : '123456:ABC-DEF...'
+                    editingChannel ? t('settings.alerts.keepToken') : '123456:ABC-DEF...'
                   }
                   value={tgToken}
                   onChange={(e) => setTgToken(e.target.value)}
                 />
               </FormField>
-              <FormField label={zh ? '会话 ID (Chat ID)' : 'Chat ID'}>
+              <FormField label={t('settings.alerts.chatId')}>
                 <input
                   className="input font-mono"
                   required
@@ -803,7 +767,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
             </>
           ) : (
             <>
-              <FormField label={zh ? 'Webhook 地址' : 'Webhook URL'}>
+              <FormField label={t('settings.alerts.whUrl')}>
                 <input
                   className="input"
                   required
@@ -812,18 +776,18 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
                   placeholder="https://..."
                 />
               </FormField>
-              <FormField label={zh ? '鉴权请求头（可选）' : 'Authorization Header (Optional)'}>
+              <FormField label={t('settings.alerts.whAuth')}>
                 <input
                   className="input"
                   type="password"
                   value={whAuthHdr}
                   onChange={(e) => setWhAuthHdr(e.target.value)}
                   placeholder={
-                    editingChannel ? (zh ? '留空保持原密钥' : 'Leave blank to keep existing') : 'Bearer ...'
+                    editingChannel ? t('settings.alerts.keepSecret') : 'Bearer ...'
                   }
                 />
               </FormField>
-              <FormField label={zh ? '自定义 Headers JSON（可选）' : 'Custom Headers JSON (Optional)'}>
+              <FormField label={t('settings.alerts.whHeaders')}>
                 <textarea
                   className="input font-mono text-[11px]"
                   rows={2}
@@ -832,13 +796,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
                   placeholder='{"X-Custom":"value"}'
                 />
               </FormField>
-              <FormField
-                label={
-                  zh
-                    ? '自定义消息模板（可选，Go text/template）'
-                    : 'Body Template (Optional Go text/template)'
-                }
-              >
+              <FormField label={t('settings.alerts.whTemplate')}>
                 <textarea
                   className="input font-mono text-[11px]"
                   rows={2}
@@ -854,13 +812,9 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
 
       <ConfirmDialog
         open={!!deleteTarget}
-        title={zh ? '删除通知渠道' : 'Delete Channel'}
-        message={
-          zh
-            ? `确认删除通知渠道「${deleteTarget?.name || ''}」吗？`
-            : `Delete notification channel "${deleteTarget?.name || ''}"?`
-        }
-        confirmLabel={zh ? '确认删除' : 'Delete'}
+        title={t('settings.alerts.deleteTitle')}
+        message={t('settings.alerts.deleteMsg', { name: deleteTarget?.name || '' })}
+        confirmLabel={t('settings.alerts.deleteConfirm')}
         cancelLabel={t('cancel')}
         danger
         busy={deleting}

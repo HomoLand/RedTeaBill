@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Zap, Cpu, Globe, Server, Cloud } from 'lucide-react'
 import { api, safeJsonParse } from '../lib/api'
-import { Lang, translate } from '../i18n/dict'
+import { Lang, createTranslator } from '../i18n'
 import { FluentPivot, FluentInfoBar, type ToastFn } from '../components/FluentUI'
 import type { InfraSection, PageKey, SettingsSection } from '../components/Layout'
 import { CloudAccountsTab } from './infra/CloudAccountsTab'
@@ -29,8 +29,7 @@ export const InfrastructurePage: React.FC<{
   onQuickAddBill,
   onToast,
 }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const [internalTab, setInternalTab] = useState<InfraSection>('cloud')
   const tab = activeTab ?? internalTab
   const setTab = (next: InfraSection) => {
@@ -86,8 +85,7 @@ export const InfrastructurePage: React.FC<{
         }
       }
     } catch (e: any) {
-      const msg =
-        e?.message || (zh ? '加载用量与资源数据失败' : 'Failed to load usage & quota data')
+      const msg = e?.message || t('infra.loadFailed')
       setLoadError(msg)
       notify(msg, 'error')
     } finally {
@@ -104,9 +102,9 @@ export const InfrastructurePage: React.FC<{
     try {
       await api('/api/v1/domains/rdap-sync', { method: 'POST' })
       await load()
-      notify(zh ? 'RDAP 域名到期巡检完成' : 'RDAP sync completed', 'success')
+      notify(t('infra.rdapDone'), 'success')
     } catch (e: any) {
-      notify(e.message || (zh ? 'RDAP 巡检失败' : 'RDAP sync failed'), 'error')
+      notify(e.message || t('infra.rdapFailed'), 'error')
     } finally {
       setBusy(false)
     }
@@ -118,12 +116,9 @@ export const InfrastructurePage: React.FC<{
       await api('/api/v1/prometheus/sync', { method: 'POST' })
       await load()
       onChanged()
-      notify(zh ? 'Prometheus 指标已同步' : 'Prometheus metrics synced', 'success')
+      notify(t('infra.promSynced'), 'success')
     } catch (e: any) {
-      notify(
-        e.message || (zh ? 'Prometheus 同步失败' : 'Prometheus sync failed'),
-        'error'
-      )
+      notify(e.message || t('infra.promSyncFailed'), 'error')
     } finally {
       setBusy(false)
     }
@@ -162,7 +157,7 @@ export const InfrastructurePage: React.FC<{
       {loadError && (
         <FluentInfoBar
           intent="error"
-          title={zh ? '加载用量与资源数据失败' : 'Failed to load usage & quota data'}
+          title={t('infra.loadFailed')}
           message={loadError}
           action={
             <button
@@ -170,7 +165,7 @@ export const InfrastructurePage: React.FC<{
               onClick={load}
               className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-xs shrink-0"
             >
-              {zh ? '重试' : 'Retry'}
+              {t('common.retry')}
             </button>
           }
         />

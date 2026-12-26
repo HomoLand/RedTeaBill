@@ -1,4 +1,5 @@
 import type { FluentSelectOption } from '../components/FluentUI'
+import { translate, type Lang } from '../i18n'
 
 export const SUPPORTED_CURRENCIES = [
   'CNY',
@@ -17,7 +18,7 @@ export const SUPPORTED_CURRENCIES = [
 export type SupportedCurrency = (typeof SUPPORTED_CURRENCIES)[number]
 
 export function getCurrencyOptions(
-  lang: 'zh' | 'en',
+  lang: Lang,
   includeRTB = true,
 ): FluentSelectOption<string>[] {
   const list = includeRTB
@@ -26,11 +27,6 @@ export function getCurrencyOptions(
 
   return list.map((code) => ({
     value: code,
-    label:
-      code === 'RTB'
-        ? lang === 'zh'
-          ? 'RTB · 红茶'
-          : 'RTB · RedTea'
-        : code,
+    label: code === 'RTB' ? translate(lang, 'currency.rtbOption') : code,
   }))
 }

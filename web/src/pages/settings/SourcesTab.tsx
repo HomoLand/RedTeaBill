@@ -18,7 +18,7 @@ import {
   PlugZap,
 } from 'lucide-react'
 import { api, fmtDateTime, fmtMoney } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import {
   FluentToggle,
@@ -42,38 +42,44 @@ type InlineTestState = {
   tested_at: string
 }
 
-function buildPreviewHighlights(preview: any, zh: boolean): string[] {
+function providerDisplayName(p: any, isZh: boolean): string {
+  if (!p) return ''
+  return isZh ? p.display_name_zh || p.display_name || '' : p.display_name || ''
+}
+
+function buildPreviewHighlights(preview: any, lang: Lang): string[] {
   if (!preview || typeof preview !== 'object') return []
+  const { t } = createTranslator(lang)
   const items: string[] = []
   const cloud = preview.cloud
   if (cloud && typeof cloud === 'object') {
     const cur = cloud.currency || 'USD'
     if (Number(cloud.credit_balance) > 0) {
       items.push(
-        zh
-          ? `赠金/代金券余额 ${fmtMoney(cloud.credit_balance, cur)}`
-          : `Credits ${fmtMoney(cloud.credit_balance, cur)}`
+        t('settings.sources.hlCredits', {
+          amount: fmtMoney(cloud.credit_balance, cur, lang),
+        })
       )
     }
     if (Number(cloud.credits_applied) > 0) {
       items.push(
-        zh
-          ? `赠金抵扣 ${fmtMoney(cloud.credits_applied, cur)}`
-          : `Credits applied ${fmtMoney(cloud.credits_applied, cur)}`
+        t('settings.sources.hlCreditsApplied', {
+          amount: fmtMoney(cloud.credits_applied, cur, lang),
+        })
       )
     }
   }
   const domainsCount = Array.isArray(preview.domains) ? preview.domains.length : 0
   if (domainsCount > 0) {
-    items.push(zh ? `同步域名 ${domainsCount} 个` : `${domainsCount} domains`)
+    items.push(t('settings.sources.hlDomains', { count: domainsCount }))
   }
   const subsCount = Array.isArray(preview.subscriptions) ? preview.subscriptions.length : 0
   if (subsCount > 0) {
-    items.push(zh ? `同步实例/订阅 ${subsCount} 项` : `${subsCount} instances`)
+    items.push(t('settings.sources.hlSubs', { count: subsCount }))
   }
   const trafficCount = Array.isArray(preview.traffic) ? preview.traffic.length : 0
   if (trafficCount > 0) {
-    items.push(zh ? `同步 VPS 流量 ${trafficCount} 台` : `${trafficCount} VPS traffic`)
+    items.push(t('settings.sources.hlTraffic', { count: trafficCount }))
   }
   return items
 }
@@ -85,8 +91,7 @@ export const SourcesTab: React.FC<{
   onToast?: ToastFn
   onSourcesLoaded?: (items: any[]) => void
 }> = ({ lang, refreshTick, onChanged, onToast, onSourcesLoaded }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t, isZh, intlLocale } = createTranslator(lang)
   const [providers, setProviders] = useState<any[]>([])
   const [sources, setSources] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
@@ -129,7 +134,7 @@ export const SourcesTab: React.FC<{
       setSources(items)
       onSourcesLoaded?.(items)
     } catch (e: any) {
-      notify(e.message || (zh ? '加载数据源失败' : 'Failed to load sources'), 'error')
+      notify(e.message || t('settings.sources.loadFailed'), 'error')
     } finally {
       setLoading(false)
     }
@@ -153,7 +158,7 @@ export const SourcesTab: React.FC<{
 
   const pickProvider = (p: any) => {
     setSelectedProvider(p)
-    setName(p.display_name)
+    setName(providerDisplayName(p, isZh))
     setTestResult(null)
     const defCfg: Record<string, any> = {}
     const defSec: Record<string, string> = {}
@@ -169,7 +174,7 @@ export const SourcesTab: React.FC<{
     const p = providers.find((x) => x.provider === src.provider)
     if (!p) {
       notify(
-        zh ? `未找到平台定义：${src.provider}` : `Provider definition not found: ${src.provider}`,
+        t('settings.sources.providerNotFound', { provider: src.provider }),
         'warning'
       )
       return
@@ -215,15 +220,15 @@ export const SourcesTab: React.FC<{
       setTestResult(res)
       if (res.ok) {
         notify(
-          zh ? `连接正常 (${res.latency_ms ?? '-'}ms)` : `Connection OK (${res.latency_ms ?? '-'}ms)`,
+          t('settings.sources.testOkToast', { ms: res.latency_ms ?? '-' }),
           'success'
         )
       } else {
-        notify(res.error || (zh ? '连通性测试未通过' : 'Connection test failed'), 'error')
+        notify(res.error || t('settings.sources.testFailed'), 'error')
       }
     } catch (e: any) {
       setTestResult({ ok: false, error: e.message })
-      notify(e.message || (zh ? '测试请求失败' : 'Test request failed'), 'error')
+      notify(e.message || t('settings.sources.testReqFailed'), 'error')
     } finally {
       setTesting(false)
     }
@@ -242,21 +247,24 @@ export const SourcesTab: React.FC<{
         summary: res.summary,
         preview: res.preview,
         error: res.error,
-        tested_at: new Date().toLocaleTimeString(),
+        tested_at: new Date().toLocaleTimeString(intlLocale),
       }
       setCardTestResults((prev) => ({ ...prev, [src.id]: state }))
       if (res.ok) {
         notify(
-          zh
-            ? `「${src.name}」连通性正常 · ${res.latency_ms ?? '-'}ms${res.summary ? ` · ${res.summary}` : ''}`
-            : `${src.name} connected (${res.latency_ms ?? '-'}ms)`,
+          t('settings.sources.cardOkToast', {
+            name: src.name,
+            ms: res.latency_ms ?? '-',
+            extra: res.summary ? ` · ${res.summary}` : '',
+          }),
           'success'
         )
       } else {
         notify(
-          zh
-            ? `「${src.name}」测试失败：${res.error || '未知错误'}`
-            : `${src.name} failed: ${res.error || 'Unknown error'}`,
+          t('settings.sources.cardFailedToast', {
+            name: src.name,
+            err: res.error || t('settings.sources.unknownErr'),
+          }),
           'error'
         )
       }
@@ -264,10 +272,10 @@ export const SourcesTab: React.FC<{
       const state: InlineTestState = {
         ok: false,
         error: e.message,
-        tested_at: new Date().toLocaleTimeString(),
+        tested_at: new Date().toLocaleTimeString(intlLocale),
       }
       setCardTestResults((prev) => ({ ...prev, [src.id]: state }))
-      notify(e.message || (zh ? '测试失败' : 'Test failed'), 'error')
+      notify(e.message || t('settings.sources.testFailed'), 'error')
     } finally {
       setTestingCardId(null)
     }
@@ -291,16 +299,16 @@ export const SourcesTab: React.FC<{
           method: 'PUT',
           body: JSON.stringify(payload),
         })
-        notify(zh ? `已更新「${name}」，配置已加密落盘` : `Updated ${name}`, 'success')
+        notify(t('settings.sources.updatedToast', { name }), 'success')
       } else {
         await api('/api/v1/sources', { method: 'POST', body: JSON.stringify(payload) })
-        notify(zh ? `已接入「${name}」` : `Connected ${name}`, 'success')
+        notify(t('settings.sources.createdToast', { name }), 'success')
       }
       setWizardOpen(false)
       await load()
       onChanged()
     } catch (err: any) {
-      notify(err.message || (zh ? '保存失败' : 'Save failed'), 'error')
+      notify(err.message || t('settings.sources.saveFailed'), 'error')
     } finally {
       setSaving(false)
     }
@@ -310,10 +318,10 @@ export const SourcesTab: React.FC<{
     setSyncingId(src.id)
     try {
       await api(`/api/v1/sources/${src.id}/sync`, { method: 'POST' })
-      notify(zh ? `「${src.name}」同步完成` : `Synced ${src.name}`, 'success')
+      notify(t('settings.sources.syncedToast', { name: src.name }), 'success')
     } catch (e: any) {
       notify(
-        e.message || (zh ? `「${src.name}」同步失败` : `Sync failed for ${src.name}`),
+        e.message || t('settings.sources.syncFailedToast', { name: src.name }),
         'error'
       )
     } finally {
@@ -330,14 +338,14 @@ export const SourcesTab: React.FC<{
         body: JSON.stringify({ enabled: nextEnabled }),
       })
       notify(
-        zh
-          ? `「${src.name}」已${nextEnabled ? '启用' : '暂停同步'}`
-          : `${src.name} ${nextEnabled ? 'enabled' : 'disabled'}`,
+        nextEnabled
+          ? t('settings.sources.toggledOnToast', { name: src.name })
+          : t('settings.sources.toggledOffToast', { name: src.name }),
         nextEnabled ? 'success' : 'info'
       )
       await load()
     } catch (e: any) {
-      notify(e.message || (zh ? '切换状态失败' : 'Failed to toggle source'), 'error')
+      notify(e.message || t('settings.sources.toggleFailed'), 'error')
     }
   }
 
@@ -346,12 +354,15 @@ export const SourcesTab: React.FC<{
     setDeleting(true)
     try {
       await api(`/api/v1/sources/${deleteTarget.id}`, { method: 'DELETE' })
-      notify(zh ? `已移除「${deleteTarget.name}」及其快照` : `Deleted ${deleteTarget.name}`, 'success')
+      notify(
+        t('settings.sources.deletedToast', { name: deleteTarget.name }),
+        'success'
+      )
       setDeleteTarget(null)
       await load()
       onChanged()
     } catch (e: any) {
-      notify(e.message || (zh ? '删除失败' : 'Delete failed'), 'error')
+      notify(e.message || t('settings.sources.deleteFailed'), 'error')
     } finally {
       setDeleting(false)
     }
@@ -374,10 +385,10 @@ export const SourcesTab: React.FC<{
           : aiProviders
 
   const wizardPivotItems = [
-    { key: 'cloud' as const, label: zh ? '公有云' : 'Cloud', count: cloudProviders.length, icon: Cloud },
-    { key: 'vps_panel' as const, label: zh ? 'VPS 面板' : 'VPS Panels', count: panelProviders.length, icon: Server },
-    { key: 'edge' as const, label: zh ? '域名注册商' : 'Registrars & RDAP', count: edgeProviders.length, icon: Globe },
-    { key: 'ai' as const, label: zh ? '模型厂商' : 'Model Providers', count: aiProviders.length, icon: Cpu },
+    { key: 'cloud' as const, label: t('settings.sources.groupCloud'), count: cloudProviders.length, icon: Cloud },
+    { key: 'vps_panel' as const, label: t('settings.sources.groupPanel'), count: panelProviders.length, icon: Server },
+    { key: 'edge' as const, label: t('settings.sources.groupEdge'), count: edgeProviders.length, icon: Globe },
+    { key: 'ai' as const, label: t('settings.sources.groupAI'), count: aiProviders.length, icon: Cpu },
   ]
 
   const providerBadgeColor = (provider: string) => {
@@ -408,23 +419,22 @@ export const SourcesTab: React.FC<{
   const visibleSources =
     srcCatFilter === 'all' ? sources : sources.filter((s) => getSourceGroup(s) === srcCatFilter)
   const filterPills = [
-    { key: 'all' as const, label: zh ? '全部' : 'All', count: srcCounts.all },
-    { key: 'cloud' as const, label: zh ? '公有云' : 'Cloud', count: srcCounts.cloud },
-    { key: 'vps_panel' as const, label: zh ? 'VPS 面板' : 'VPS Panels', count: srcCounts.vps_panel },
-    { key: 'edge' as const, label: zh ? '域名注册商' : 'Registrars & RDAP', count: srcCounts.edge },
-    { key: 'ai' as const, label: zh ? '模型厂商' : 'Model Providers', count: srcCounts.ai },
+    { key: 'all' as const, label: t('common.all'), count: srcCounts.all },
+    { key: 'cloud' as const, label: t('settings.sources.groupCloud'), count: srcCounts.cloud },
+    { key: 'vps_panel' as const, label: t('settings.sources.groupPanel'), count: srcCounts.vps_panel },
+    { key: 'edge' as const, label: t('settings.sources.groupEdge'), count: srcCounts.edge },
+    { key: 'ai' as const, label: t('settings.sources.groupAI'), count: srcCounts.ai },
   ]
 
   return (
     <>
       <SectionCard
         icon={Cloud}
-        title={zh ? '云账号与数据源' : 'Data Sources'}
-        subtitle={
-          zh
-            ? `已接入 ${sources.length} 个数据源 · 已启用 ${enabledCount} 个`
-            : `${sources.length} connected · ${enabledCount} enabled`
-        }
+        title={t('settings.sources.title')}
+        subtitle={t('settings.sources.subtitle', {
+          total: sources.length,
+          enabled: enabledCount,
+        })}
         action={
           <button
             type="button"
@@ -432,7 +442,7 @@ export const SourcesTab: React.FC<{
             className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>{zh ? '接入云厂 / 数据源' : 'Connect Source'}</span>
+            <span>{t('settings.sources.connectBtn')}</span>
           </button>
         }
         bodyClassName="space-y-4 text-xs"
@@ -440,12 +450,8 @@ export const SourcesTab: React.FC<{
         {showVaultNotice && (
           <FluentInfoBar
             intent="info"
-            title={zh ? 'AES-256-GCM 凭据保险箱' : 'AES-256-GCM Encrypted Credential Vault'}
-            message={
-              zh
-                ? '所有 API Key / Secret 均在服务端以 AES-256-GCM 加密落盘，接口永不回传明文，仅展示脱敏尾号。'
-                : 'All API keys and secrets are AES-256-GCM encrypted at rest; APIs never return plaintext and only display masked tails.'
-            }
+            title={t('settings.sources.vaultTitle')}
+            message={t('settings.sources.vaultMsg')}
             onDismiss={() => setShowVaultNotice(false)}
           />
         )}
@@ -467,12 +473,8 @@ export const SourcesTab: React.FC<{
         ) : sources.length === 0 ? (
           <EmptyState
             icon={PlugZap}
-            title={zh ? '尚未接入任何云账号或数据源' : 'No data sources connected yet'}
-            description={
-              zh
-                ? '支持 AWS、GCP、阿里云、腾讯云、华为云、Azure、Cloudflare、Spaceship、Dynadot、RDAP、OpenRouter、DeepSeek 等，一键开启自动定时同步。'
-                : 'Connect AWS, GCP, Aliyun, Tencent, Huawei, Azure, Cloudflare, Spaceship, Dynadot, RDAP, OpenRouter, DeepSeek, and more.'
-            }
+            title={t('settings.sources.emptyTitle')}
+            description={t('settings.sources.emptyDesc')}
             action={
               <button type="button" onClick={openWizardNew} className="btn-primary text-xs">
                 <Plus className="w-4 h-4" /> {t('connectSource')}
@@ -482,15 +484,11 @@ export const SourcesTab: React.FC<{
         ) : visibleSources.length === 0 ? (
           <EmptyState
             icon={PlugZap}
-            title={zh ? '当前分类下暂无数据源' : 'No data sources in this category'}
-            description={
-              zh
-                ? '切换分类查看其他已接入账号，或立即接入新平台。'
-                : 'Switch category or connect a new provider.'
-            }
+            title={t('settings.sources.filterEmptyTitle')}
+            description={t('settings.sources.filterEmptyDesc')}
             action={
               <button type="button" onClick={() => setSrcCatFilter('all')} className="btn-secondary text-xs">
-                {zh ? '查看全部' : 'Show All'}
+                {t('settings.sources.showAll')}
               </button>
             }
           />
@@ -522,7 +520,7 @@ export const SourcesTab: React.FC<{
                         {isOk && (
                           <FluentBadge appearance="tint" color="success">
                             <span className="inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" /> {zh ? '同步正常' : 'OK'}
+                              <CheckCircle2 className="w-3 h-3" /> {t('settings.sources.statusOk')}
                             </span>
                           </FluentBadge>
                         )}
@@ -530,24 +528,21 @@ export const SourcesTab: React.FC<{
                           <FluentBadge appearance="tint" color="danger">
                             <span className="inline-flex items-center gap-1">
                               <XCircle className="w-3 h-3" />{' '}
-                              {zh
-                                ? `异常 (${src.consecutive_failures})`
-                                : `Error (${src.consecutive_failures})`}
+                              {t('settings.sources.statusErr', {
+                                count: src.consecutive_failures,
+                              })}
                             </span>
                           </FluentBadge>
                         )}
                         {!isOk && !isErr && (
                           <FluentBadge appearance="tint" color="neutral">
                             <span className="inline-flex items-center gap-1">
-                              <Clock className="w-3 h-3" /> {zh ? '待同步' : 'Pending'}
+                              <Clock className="w-3 h-3" /> {t('settings.sources.statusPending')}
                             </span>
                           </FluentBadge>
                         )}
                         <span className="text-[11px]">
-                          ·{' '}
-                          {zh
-                            ? `每 ${src.sync_interval_minutes} 分钟`
-                            : `every ${src.sync_interval_minutes}m`}
+                          · {t('settings.sources.everyMin', { min: src.sync_interval_minutes })}
                         </span>
                         {src.last_sync_at && (
                           <span className="text-[11px]">· {fmtDateTime(src.last_sync_at)}</span>
@@ -584,23 +579,25 @@ export const SourcesTab: React.FC<{
                       intent={inlineTest.ok ? 'success' : 'error'}
                       title={
                         inlineTest.ok
-                          ? zh
-                            ? `连通性正常${inlineTest.latency_ms !== undefined ? ` · ${inlineTest.latency_ms} ms` : ''}`
-                            : `Connected${inlineTest.latency_ms !== undefined ? ` · ${inlineTest.latency_ms} ms` : ''}`
-                          : zh
-                            ? `测试未通过 · ${inlineTest.tested_at}`
-                            : `Test failed · ${inlineTest.tested_at}`
+                          ? t('settings.sources.inlineOkTitle', {
+                              ms:
+                                inlineTest.latency_ms !== undefined
+                                  ? ` · ${inlineTest.latency_ms} ms`
+                                  : '',
+                            })
+                          : t('settings.sources.inlineFailTitle', {
+                              time: inlineTest.tested_at,
+                            })
                       }
                       message={
                         inlineTest.ok ? (
                           <div className="space-y-1.5 break-all">
                             <div>
-                              {inlineTest.summary ||
-                                (zh ? '鉴权与接口响应均正常' : 'Credentials verified')}
+                              {inlineTest.summary || t('settings.sources.inlineVerified')}
                             </div>
-                            {buildPreviewHighlights(inlineTest.preview, zh).length > 0 && (
+                            {buildPreviewHighlights(inlineTest.preview, lang).length > 0 && (
                               <div className="flex flex-wrap gap-1">
-                                {buildPreviewHighlights(inlineTest.preview, zh).map((h, idx) => (
+                                {buildPreviewHighlights(inlineTest.preview, lang).map((h, idx) => (
                                   <FluentBadge key={idx} appearance="tint" color="info">
                                     {h}
                                   </FluentBadge>
@@ -629,7 +626,7 @@ export const SourcesTab: React.FC<{
                         onClick={() => setExpandedErr(expandedErr === src.id ? null : src.id)}
                         className="text-[11px] text-amber-600 dark:text-amber-400 inline-flex items-center gap-1 cursor-pointer hover:underline"
                       >
-                        <span>{zh ? '查看最近同步错误详情' : 'View last sync error'}</span>
+                        <span>{t('settings.sources.viewLastErr')}</span>
                         {expandedErr === src.id ? (
                           <ChevronUp className="w-3 h-3" />
                         ) : (
@@ -697,17 +694,15 @@ export const SourcesTab: React.FC<{
         onClose={() => setWizardOpen(false)}
         title={
           editingSource
-            ? `${t('edit')} · ${selectedProvider?.display_name || ''}`
+            ? `${t('edit')} · ${providerDisplayName(selectedProvider, isZh)}`
             : t('connectSource')
         }
         subtitle={
           !selectedProvider
-            ? zh
-              ? '选择要接入的公有云 / VPS 面板 / 域名注册商 / 模型厂商，密钥将自动加密保存'
-              : 'Pick a cloud, VPS panel, registrar/RDAP, or model provider to connect'
-            : zh
-              ? `平台：${selectedProvider.display_name} · 修改密钥留空将保留原加密值`
-              : `Provider: ${selectedProvider.display_name}`
+            ? t('settings.sources.modalPickSub')
+            : t('settings.sources.modalEditSub', {
+                name: providerDisplayName(selectedProvider, isZh),
+              })
         }
         maxWidth={selectedProvider ? 'max-w-2xl' : 'max-w-3xl'}
         footer={
@@ -720,7 +715,7 @@ export const SourcesTab: React.FC<{
                     onClick={() => setSelectedProvider(null)}
                     className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
                   >
-                    {zh ? '上一步' : 'Back'}
+                    {t('settings.sources.back')}
                   </button>
                 )}
                 <button
@@ -771,8 +766,8 @@ export const SourcesTab: React.FC<{
             className="mb-4"
             currentIndex={selectedProvider ? 1 : 0}
             steps={[
-              { key: 'pick', label: zh ? '选择平台' : 'Choose Provider' },
-              { key: 'creds', label: zh ? '填写凭据并测试' : 'Configure & Test' },
+              { key: 'pick', label: t('settings.sources.stepPick') },
+              { key: 'creds', label: t('settings.sources.stepCreds') },
             ]}
           />
         )}
@@ -793,7 +788,7 @@ export const SourcesTab: React.FC<{
                 >
                   <div className="flex items-center justify-between gap-2 w-full">
                     <div className="font-semibold text-sm group-hover:text-[var(--accent)] transition-colors">
-                      {p.display_name}
+                      {providerDisplayName(p, isZh)}
                     </div>
                     <FluentBadge
                       appearance="outline"
@@ -812,7 +807,7 @@ export const SourcesTab: React.FC<{
                     </FluentBadge>
                   </div>
                   <div className="text-xs text-[var(--text-muted)] mt-1.5 leading-relaxed">
-                    {zh ? p.description_zh : p.description}
+                    {isZh ? p.description_zh || p.description : p.description}
                   </div>
                 </button>
               ))}
@@ -820,7 +815,7 @@ export const SourcesTab: React.FC<{
           </div>
         ) : (
           <SourceWizardForm
-            zh={zh}
+            lang={lang}
             provider={selectedProvider}
             editingSource={editingSource}
             name={name}
@@ -835,20 +830,16 @@ export const SourcesTab: React.FC<{
             onSecChange={setSecValues}
             testResult={testResult}
             onSubmit={saveSource}
-            previewHighlights={testResult?.ok ? buildPreviewHighlights(testResult.preview, zh) : []}
+            previewHighlights={testResult?.ok ? buildPreviewHighlights(testResult.preview, lang) : []}
           />
         )}
       </Modal>
 
       <ConfirmDialog
         open={!!deleteTarget}
-        title={zh ? '删除数据源' : 'Delete Data Source'}
-        message={
-          zh
-            ? `确认删除「${deleteTarget?.name || ''}」及其关联的历史同步快照吗？此操作无法撤销。`
-            : `Delete "${deleteTarget?.name || ''}" and its synced snapshots? This cannot be undone.`
-        }
-        confirmLabel={zh ? '确认删除' : 'Delete'}
+        title={t('settings.sources.deleteTitle')}
+        message={t('settings.sources.deleteMsg', { name: deleteTarget?.name || '' })}
+        confirmLabel={t('settings.sources.deleteConfirm')}
         cancelLabel={t('cancel')}
         danger
         busy={deleting}

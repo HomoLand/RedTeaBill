@@ -722,6 +722,7 @@ export interface EmptyStateProps {
   title: string
   description?: string
   action?: React.ReactNode
+  className?: string
 }
 
 export const EmptyState: React.FC<EmptyStateProps> = ({
@@ -729,9 +730,10 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   title,
   description,
   action,
+  className = '',
 }) => {
   return (
-    <div className="flex flex-col items-center justify-center text-center px-6 py-12 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)]">
+    <div className={`w-full flex flex-col items-center justify-center text-center px-6 py-12 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)] ${className}`}>
       {Icon && (
         <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-subtle-border)]">
           <Icon className="w-5 h-5" />

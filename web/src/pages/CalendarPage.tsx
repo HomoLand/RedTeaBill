@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, RefreshCw, Coffee, CalendarDays } from 'lucide-react'
 import { api, fmtMoney, localDateISO } from '../lib/api'
-import { Lang, translate } from '../i18n/dict'
+import { Lang, createTranslator } from '../i18n'
 import { Modal } from '../components/Modal'
 import { FluentInfoBar, FluentBadge, type ToastFn } from '../components/FluentUI'
 
@@ -12,27 +12,13 @@ interface CalendarPageProps {
   onToast?: ToastFn
 }
 
-const QUIET_MONTH_TITLES_ZH = [
-  '本月暂无扣款，钱包平安无事',
-  '这个月风平浪静，省下的钱够囤一箱红茶',
-  '本月零续费日，安心喝口冰红茶',
-  '压力马斯内，这个月没有任何账单到期',
-]
-
-const QUIET_MONTH_TITLES_EN = [
-  'Quiet month ahead — your wallet is safe',
-  'Smooth sailing — enough saved for a case of iced black tea',
-  'Zero renewals due this month — sip in peace',
-  'All clear — no bills expiring this month',
-]
-
 export const CalendarPage: React.FC<CalendarPageProps> = ({
   lang,
   refreshTick,
   onChanged,
   onToast,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t, tList } = createTranslator(lang)
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1)
@@ -52,7 +38,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
       return res
     } catch (e: any) {
       if (reqId !== reqIdRef.current) return null
-      onToast?.(e.message || (lang === 'zh' ? '日历加载失败' : 'Failed to load calendar'), 'error')
+      onToast?.(e.message || t('calendar.loadError'), 'error')
       return null
     } finally {
       if (reqId === reqIdRef.current) setLoading(false)
@@ -114,7 +100,6 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
   }, [events, paidEvents])
 
   const firstDay = new Date(year, month - 1, 1)
-  // Mon=0 .. Sun=6
   const startOffset = (firstDay.getDay() + 6) % 7
   const daysInMonth = new Date(year, month, 0).getDate()
 
@@ -124,10 +109,9 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
   while (cells.length % 7 !== 0) cells.push(null)
 
   const todayStr = localDateISO()
-  const weekdays =
-    lang === 'zh'
-      ? ['一', '二', '三', '四', '五', '六', '日']
-      : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+  const weekdays = tList('calendar.weekdays')
+  const quietTitles = tList('calendar.quietMonthTitles')
+  const ym = `${year}-${String(month).padStart(2, '0')}`
 
   const renewFromCalendar = async (ev: any) => {
     setRenewingId(ev.id)
@@ -136,13 +120,8 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
         method: 'POST',
         body: '{}',
       })
-      const newDate = res?.subscription?.next_renewal_date || ''
-      onToast?.(
-        lang === 'zh'
-          ? `「${ev.title}」续费成功，下次续费日：${newDate || '已更新'}`
-          : `Renewed "${ev.title}" → ${newDate || 'updated'}`,
-        'success',
-      )
+      const newDate = res?.subscription?.next_renewal_date || t('calendar.renewUpdated')
+      onToast?.(t('calendar.renewSuccess', { title: ev.title, date: newDate }), 'success')
       const updated = await load()
       onChanged()
       if (selectedDay) {
@@ -152,7 +131,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
         else setSelectedDay({ date: selectedDay.date, events: [...remainingPaid.map((p: any) => ({ ...p, _paid: true })), ...remaining] })
       }
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '续费失败' : 'Renewal failed'), 'error')
+      onToast?.(e.message || t('calendar.renewFailed'), 'error')
     } finally {
       setRenewingId(null)
     }
@@ -162,12 +141,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
     if (evs.length > 0) {
       setSelectedDay({ date: ds, events: evs })
     } else {
-      onToast?.(
-        lang === 'zh'
-          ? `${ds} 暂无到期或扣款项`
-          : `${ds} is quiet — enjoy your black tea`,
-        'info',
-      )
+      onToast?.(t('calendar.quietDay', { date: ds }), 'info')
     }
   }
 
@@ -191,65 +165,60 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Calendar Toolbar + Unified Legend Footer */}
       <div className="card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => shift(-1)}
               className="btn-secondary h-9 w-9 !p-0"
-              aria-label="Previous month"
+              aria-label={t('calendar.prevMonth')}
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
             <div className="h-9 inline-flex items-center gap-2 text-base font-semibold tabular-nums min-w-[126px] justify-center">
               <CalendarDays className="w-4 h-4 text-[var(--accent)]" />
-              <span>
-                {year}-{String(month).padStart(2, '0')}
-              </span>
+              <span>{ym}</span>
             </div>
             <button
               onClick={() => shift(1)}
               className="btn-secondary h-9 w-9 !p-0"
-              aria-label="Next month"
+              aria-label={t('calendar.nextMonth')}
             >
               <ChevronRight className="w-4 h-4" />
             </button>
             <button onClick={goToday} className="btn-secondary h-9 text-xs !px-3">
-              {lang === 'zh' ? '本月' : 'Today'}
+              {t('calendar.today')}
             </button>
             <FluentBadge color="neutral" appearance="tint">
               {events.length > 0 && paidEvents.length > 0
-                ? lang === 'zh'
-                  ? `已付 ${paidEvents.length} · 待付 ${events.length}`
-                  : `${paidEvents.length} paid · ${events.length} due`
-                : `${events.length + paidEvents.length} ${lang === 'zh' ? '项' : 'events'}`}
+                ? t('calendar.paidDueCount', { paid: paidEvents.length, due: events.length })
+                : t('calendar.eventCount', { count: events.length + paidEvents.length })}
             </FluentBadge>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-right tabular-nums">
             <div>
               <div className="text-[10px] text-[var(--text-muted)]">
-                {lang === 'zh' ? '已实付（锁定）' : 'Paid (Locked)'}
+                {t('calendar.paidLocked')}
               </div>
               <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                {fmtMoney(paidTotal, baseCur)}
+                {fmtMoney(paidTotal, baseCur, lang)}
               </div>
             </div>
             <div>
               <div className="text-[10px] text-[var(--text-muted)]">
-                {lang === 'zh' ? '待付预估（实时）' : 'Pending (Live)'}
+                {t('calendar.pendingLive')}
               </div>
               <div className="text-sm font-bold text-amber-600 dark:text-amber-400">
-                {fmtMoney(pendingTotal, baseCur)}
+                {fmtMoney(pendingTotal, baseCur, lang)}
               </div>
             </div>
             <div className="pl-3 border-l border-[var(--border)]">
               <div className="text-[10px] text-[var(--text-muted)]">
-                {lang === 'zh' ? '本月预计' : 'Month Total'}
+                {t('calendar.monthTotal')}
               </div>
               <div className="text-base font-bold text-[var(--accent)]">
-                {fmtMoney(monthTotal, baseCur)}
+                {fmtMoney(monthTotal, baseCur, lang)}
               </div>
             </div>
           </div>
@@ -259,49 +228,37 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/80" />
-              <span>{lang === 'zh' ? '已实付（锁定汇率）' : 'Paid (Locked FX)'}</span>
+              <span>{t('calendar.legendPaid')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-red-500/70" />
-              <span>{lang === 'zh' ? '7日内紧急 / 已逾期' : 'Urgent (≤7d)'}</span>
+              <span>{t('calendar.legendUrgent')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-blue-500/70" />
-              <span>{lang === 'zh' ? '手动续费订阅' : 'Manual renewal'}</span>
+              <span>{t('calendar.legendManual')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-cyan-500/70" />
-              <span>{lang === 'zh' ? '自动续费订阅' : 'Auto-renew'}</span>
+              <span>{t('calendar.legendAuto')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-violet-500/70" />
-              <span>{lang === 'zh' ? '域名到期' : 'Domain expiry'}</span>
+              <span>{t('calendar.legendDomain')}</span>
             </span>
           </div>
-          <span className="text-[11px] opacity-80">
-            {lang === 'zh' ? '点击日期查看明细或快捷续费' : 'Click any day to inspect or renew'}
-          </span>
+          <span className="text-[11px] opacity-80">{t('calendar.legendHint')}</span>
         </div>
       </div>
 
-      {/* Quiet Month Witty Banner */}
       {!loading && events.length === 0 && paidEvents.length === 0 && (
         <FluentInfoBar
           intent="success"
-          title={
-            lang === 'zh'
-              ? QUIET_MONTH_TITLES_ZH[(year * 12 + month) % QUIET_MONTH_TITLES_ZH.length]
-              : QUIET_MONTH_TITLES_EN[(year * 12 + month) % QUIET_MONTH_TITLES_EN.length]
-          }
-          message={
-            lang === 'zh'
-              ? `${year}-${String(month).padStart(2, '0')} 没有任何到期的订阅或域名，钱包获得了宝贵的喘息时间。`
-              : `No renewals or domain expiries scheduled for ${year}-${String(month).padStart(2, '0')}.`
-          }
+          title={quietTitles[(year * 12 + month) % quietTitles.length]}
+          message={t('calendar.quietDesc', { ym })}
         />
       )}
 
-      {/* Calendar Grid */}
       <div className="card overflow-hidden">
         <div className="overflow-x-auto">
           <div className="min-w-[640px]">
@@ -313,98 +270,96 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
               ))}
             </div>
             <div className="grid grid-cols-7 divide-x divide-y divide-[var(--border)]">
-          {cells.map((day, idx) => {
-            if (day === null) {
-              return <div key={idx} className="min-h-[104px] bg-[var(--surface-2)]/25" />
-            }
-            const ds = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-            const evs = eventsByDate[ds] || []
-            const pEvs = paidByDate[ds] || []
-            const combinedEvs = [...pEvs.map((p: any) => ({ ...p, _paid: true })), ...evs]
-            const daySum = spendByDate[ds] || 0
-            const isToday = ds === todayStr
-            return (
-              <button
-                key={ds}
-                type="button"
-                onClick={() => handleDayClick(ds, combinedEvs)}
-                className={`min-h-[104px] p-2 text-left align-top flex flex-col gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 ${
-                  combinedEvs.length > 0
-                    ? 'hover:bg-[var(--surface-2)]/70'
-                    : 'hover:bg-[var(--surface-2)]/35'
-                } ${isToday ? 'bg-[var(--accent-soft)]/55' : ''}`}
-              >
-                <div className="flex items-start justify-between gap-1 w-full">
-                  <span
-                    className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1 rounded-md text-xs font-semibold tabular-nums ${
-                      isToday
-                        ? 'bg-[var(--accent)] text-white'
-                        : 'text-[var(--text-muted)]'
-                    }`}
+              {cells.map((day, idx) => {
+                if (day === null) {
+                  return <div key={idx} className="min-h-[104px] bg-[var(--surface-2)]/25" />
+                }
+                const ds = `${ym}-${String(day).padStart(2, '0')}`
+                const evs = eventsByDate[ds] || []
+                const pEvs = paidByDate[ds] || []
+                const combinedEvs = [...pEvs.map((p: any) => ({ ...p, _paid: true })), ...evs]
+                const daySum = spendByDate[ds] || 0
+                const isToday = ds === todayStr
+                return (
+                  <button
+                    key={ds}
+                    type="button"
+                    onClick={() => handleDayClick(ds, combinedEvs)}
+                    className={`min-h-[104px] p-2 text-left align-top flex flex-col gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 ${
+                      combinedEvs.length > 0
+                        ? 'hover:bg-[var(--surface-2)]/70'
+                        : 'hover:bg-[var(--surface-2)]/35'
+                    } ${isToday ? 'bg-[var(--accent-soft)]/55' : ''}`}
                   >
-                    {day}
-                  </span>
-                  {daySum > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] text-[10px] font-bold tabular-nums text-[var(--accent)] leading-none truncate max-w-[104px] whitespace-nowrap">
-                      {fmtMoney(daySum, baseCur)}
-                    </span>
-                  )}
-                </div>
-
-                {combinedEvs.length > 0 ? (
-                  <div className="space-y-1 w-full">
-                    {combinedEvs.slice(0, 3).map((ev) =>
-                      ev._paid ? (
-                        <div
-                          key={`paid-${ev.id}`}
-                          className="px-1.5 py-0.5 rounded text-[10px] font-medium truncate bg-emerald-500/18 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
-                        >
-                          {`✓ ${ev.title}`}
-                        </div>
-                      ) : (
-                        <div
-                          key={`${ev.kind}-${ev.id}`}
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium truncate ${eventChipClass(ev)}`}
-                        >
-                          {ev.title}
-                        </div>
-                      ),
-                    )}
-                    {combinedEvs.length > 3 && (
-                      <div className="text-[10px] text-[var(--text-muted)] px-1 font-medium">
-                        +{combinedEvs.length - 3} {lang === 'zh' ? '项' : 'more'}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  isToday && (
-                    <div className="mt-auto text-[10px] text-[var(--text-muted)] opacity-70 inline-flex items-center gap-1">
-                      <Coffee className="w-3 h-3" />
-                      <span>{lang === 'zh' ? '今日安好' : 'Quiet'}</span>
+                    <div className="flex items-start justify-between gap-1 w-full">
+                      <span
+                        className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1 rounded-md text-xs font-semibold tabular-nums ${
+                          isToday
+                            ? 'bg-[var(--accent)] text-white'
+                            : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {day}
+                      </span>
+                      {daySum > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] text-[10px] font-bold tabular-nums text-[var(--accent)] leading-none truncate max-w-[104px] whitespace-nowrap">
+                          {fmtMoney(daySum, baseCur, lang)}
+                        </span>
+                      )}
                     </div>
-                  )
-                )}
-              </button>
-            )
-          })}
+
+                    {combinedEvs.length > 0 ? (
+                      <div className="space-y-1 w-full">
+                        {combinedEvs.slice(0, 3).map((ev) =>
+                          ev._paid ? (
+                            <div
+                              key={`paid-${ev.id}`}
+                              className="px-1.5 py-0.5 rounded text-[10px] font-medium truncate bg-emerald-500/18 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+                            >
+                              {`✓ ${ev.title}`}
+                            </div>
+                          ) : (
+                            <div
+                              key={`${ev.kind}-${ev.id}`}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium truncate ${eventChipClass(ev)}`}
+                            >
+                              {ev.title}
+                            </div>
+                          ),
+                        )}
+                        {combinedEvs.length > 3 && (
+                          <div className="text-[10px] text-[var(--text-muted)] px-1 font-medium">
+                            {t('calendar.moreCount', { count: combinedEvs.length - 3 })}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      isToday && (
+                        <div className="mt-auto text-[10px] text-[var(--text-muted)] opacity-70 inline-flex items-center gap-1">
+                          <Coffee className="w-3 h-3" />
+                          <span>{t('calendar.todayQuiet')}</span>
+                        </div>
+                      )
+                    )}
+                  </button>
+                )
+              })}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Day Detail Modal */}
       <Modal
         open={!!selectedDay}
         onClose={() => setSelectedDay(null)}
-        title={`${selectedDay?.date || ''} · ${lang === 'zh' ? '到期与续费明细' : 'Renewals & Expiries'}`}
+        title={t('calendar.modalTitle', { date: selectedDay?.date || '' })}
         subtitle={
           selectedDay
-            ? `${selectedDay.events.length} ${lang === 'zh' ? '项' : 'items'}${
+            ? `${t('calendar.modalSubtitleCount', { count: selectedDay.events.length })}${
                 selectedDayTotal > 0
-                  ? ` · ${lang === 'zh' ? '当日合计' : 'Day subtotal'} ${fmtMoney(
-                      selectedDayTotal,
-                      baseCur,
-                    )}`
+                  ? ` · ${t('calendar.modalSubtitleTotal', {
+                      amount: fmtMoney(selectedDayTotal, baseCur, lang),
+                    })}`
                   : ''
               }`
             : undefined
@@ -423,7 +378,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold text-sm truncate">{ev.title}</span>
                       <FluentBadge color="success" appearance="tint" className="!text-[10px]">
-                        {lang === 'zh' ? '已实付' : 'Paid'}
+                        {t('calendar.badgePaid')}
                       </FluentBadge>
                       {ev.promo_note && (
                         <FluentBadge color="warning" appearance="tint" className="!text-[10px]">
@@ -435,19 +390,17 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                       {ev.vendor && <span>{ev.vendor}</span>}
                       {ev.vendor && <span>·</span>}
                       <span>
-                        {ev.fx_source === 'manual'
-                          ? lang === 'zh' ? '手动锁定入账汇率' : 'Manual locked FX'
-                          : lang === 'zh' ? '付款时锁定汇率' : 'Locked FX at payment'}
+                        {ev.fx_source === 'manual' ? t('calendar.fxManual') : t('calendar.fxAuto')}
                       </span>
                     </div>
                   </div>
                   <div className="text-right tabular-nums shrink-0 ml-auto">
                     <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                      {fmtMoney(ev.paid_amount, ev.currency)}
+                      {fmtMoney(ev.paid_amount, ev.currency, lang)}
                     </div>
                     {ev.currency && ev.currency !== baseCur && Number(ev.base_amount) > 0 && (
                       <div className="text-[10px] text-[var(--text-muted)]">
-                        ≈ {fmtMoney(ev.base_amount, baseCur)}
+                        ≈ {fmtMoney(ev.base_amount, baseCur, lang)}
                         {Number(ev.fx_rate) > 0 ? ` @${Number(ev.fx_rate).toFixed(2)}` : ''}
                       </div>
                     )}
@@ -469,13 +422,11 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                       appearance="tint"
                       className="!text-[10px]"
                     >
-                      {ev.kind === 'domain'
-                        ? lang === 'zh' ? '域名到期' : 'Domain'
-                        : t(`cat_${ev.category}`)}
+                      {ev.kind === 'domain' ? t('calendar.badgeDomain') : t(`cat_${ev.category}`)}
                     </FluentBadge>
                     {ev.auto_renew && (
                       <FluentBadge color="success" appearance="outline" className="!text-[10px]">
-                        {lang === 'zh' ? '自动续' : 'Auto'}
+                        {t('calendar.badgeAuto')}
                       </FluentBadge>
                     )}
                   </div>
@@ -505,10 +456,10 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                 <div className="flex items-center gap-2.5 shrink-0 ml-auto">
                   {ev.amount > 0 && (
                     <div className="text-right tabular-nums">
-                      <div className="text-xs font-bold">{fmtMoney(ev.amount, ev.currency)}</div>
+                      <div className="text-xs font-bold">{fmtMoney(ev.amount, ev.currency, lang)}</div>
                       {ev.currency && ev.currency !== baseCur && ev.base_amount > 0 && (
                         <div className="text-[10px] text-[var(--text-muted)]">
-                          ≈ {fmtMoney(ev.base_amount, baseCur)}
+                          ≈ {fmtMoney(ev.base_amount, baseCur, lang)}
                         </div>
                       )}
                     </div>
@@ -522,7 +473,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                       <RefreshCw
                         className={`w-3 h-3 ${renewingId === ev.id ? 'animate-spin' : ''}`}
                       />
-                      <span>{lang === 'zh' ? '续费' : t('renew')}</span>
+                      <span>{t('calendar.renewBtn')}</span>
                     </button>
                   )}
                 </div>

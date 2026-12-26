@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { getCurrencyOptions } from '../../lib/currencies'
 import { Modal } from '../../components/Modal'
 import { FluentSelect, FluentToggle } from '../../components/FluentUI'
@@ -33,7 +33,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   onSubmit,
   onClose,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const currencyOptions = useMemo(() => getCurrencyOptions(lang), [lang])
 
   return (
@@ -41,11 +41,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
       open={open}
       onClose={() => !saving && onClose()}
       title={editingId ? t('edit') : t('addSub')}
-      subtitle={
-        lang === 'zh'
-          ? '填写周期金额与下次续费日，系统将自动折算基准币种月均摊。'
-          : 'Enter billing amount and cycle to compute monthly amortization automatically.'
-      }
+      subtitle={t('subs.modal.subtitle')}
       footer={
         <div className="flex items-center justify-end gap-2">
           <button
@@ -85,14 +81,14 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)]/60 text-xs hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors cursor-pointer"
                 >
                   <Icon className="w-3 h-3" />
-                  <span>{lang === 'zh' ? tpl.labelZh : tpl.labelEn}</span>
+                  <span>{t(tpl.labelKey)}</span>
                 </button>
               )
             })}
           </div>
         )}
 
-        <FormField label={lang === 'zh' ? '名称' : 'Name'} required>
+        <FormField label={t('subs.modal.name')} required>
           <input
             className="input"
             required
@@ -101,7 +97,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '厂商' : 'Vendor'}>
+        <FormField label={t('subs.modal.vendor')}>
           <input
             className="input"
             value={form.vendor}
@@ -110,7 +106,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '分类' : 'Category'}>
+        <FormField label={t('subs.modal.category')}>
           <FluentSelect
             value={form.category}
             onChange={(v) => onChange({ ...form, category: v })}
@@ -121,20 +117,20 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '计费方式' : 'Billing Type'}>
+        <FormField label={t('subs.modal.billingType')}>
           <FluentSelect
             value={form.billing_type}
             onChange={(v) => onChange({ ...form, billing_type: v })}
             options={[
-              { value: 'fixed', label: lang === 'zh' ? '固定周期' : 'Fixed' },
-              { value: 'prepaid', label: lang === 'zh' ? '预付' : 'Prepaid' },
-              { value: 'usage', label: lang === 'zh' ? '按量' : 'Usage' },
-              { value: 'metered', label: lang === 'zh' ? '计量' : 'Metered' },
+              { value: 'fixed', label: t('subs.modal.typeFixed') },
+              { value: 'prepaid', label: t('subs.modal.typePrepaid') },
+              { value: 'usage', label: t('subs.modal.typeUsage') },
+              { value: 'metered', label: t('subs.modal.typeMetered') },
             ]}
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '金额' : 'Amount'}>
+        <FormField label={t('subs.modal.amount')}>
           <input
             className="input tabular-nums"
             type="number"
@@ -145,7 +141,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '币种' : 'Currency'}>
+        <FormField label={t('subs.modal.currency')}>
           <FluentSelect
             value={form.currency}
             onChange={(v) => onChange({ ...form, currency: v })}
@@ -153,7 +149,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '续费周期' : 'Billing Cycle'}>
+        <FormField label={t('subs.modal.cycle')}>
           <FluentSelect
             value={form.billing_cycle}
             onChange={(v) => onChange({ ...form, billing_cycle: v })}
@@ -162,7 +158,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
         </FormField>
 
         {form.billing_cycle === 'custom' && (
-          <FormField label={lang === 'zh' ? '自定义月数' : 'Custom Months'}>
+          <FormField label={t('subs.modal.customMonths')}>
             <input
               className="input tabular-nums"
               type="number"
@@ -173,7 +169,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           </FormField>
         )}
 
-        <FormField label={lang === 'zh' ? '下次续费日' : 'Next Renewal Date'}>
+        <FormField label={t('subs.modal.nextRenewal')}>
           <input
             className="input tabular-nums"
             type="date"
@@ -182,19 +178,19 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '状态' : 'Status'}>
+        <FormField label={t('subs.modal.status')}>
           <FluentSelect
             value={form.status}
             onChange={(v) => onChange({ ...form, status: v })}
             options={[
-              { value: 'active', label: lang === 'zh' ? '在用' : 'Active' },
-              { value: 'paused', label: lang === 'zh' ? '暂停' : 'Paused' },
-              { value: 'retired', label: lang === 'zh' ? '已停用' : 'Retired' },
+              { value: 'active', label: t('subs.plans.statusActive') },
+              { value: 'paused', label: t('subs.plans.statusPaused') },
+              { value: 'retired', label: t('subs.plans.statusRetired') },
             ]}
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '关联实体（节点名/域名/SIM）' : 'Linked Entity (node/domain/SIM)'}>
+        <FormField label={t('subs.modal.linkedEntity')}>
           <input
             className="input"
             value={form.linked_entity}
@@ -203,7 +199,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '标签（逗号分隔）' : 'Tags (comma separated)'}>
+        <FormField label={t('subs.modal.tags')}>
           <input
             className="input"
             value={form.tagsText}
@@ -214,7 +210,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
 
         {form.category === 'vps' && (
           <>
-            <FormField label={lang === 'zh' ? '月流量上限 (GB)' : 'Monthly Traffic Quota (GB)'}>
+            <FormField label={t('subs.modal.trafficQuota')}>
               <input
                 className="input tabular-nums"
                 type="number"
@@ -225,7 +221,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               />
             </FormField>
             <div className="grid grid-cols-2 gap-2">
-              <FormField label={lang === 'zh' ? '重置日' : 'Reset Day'}>
+              <FormField label={t('subs.modal.resetDay')}>
                 <input
                   className="input tabular-nums"
                   type="number"
@@ -235,15 +231,15 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   onChange={(e) => onChange({ ...form, traffic_reset_day: e.target.value })}
                 />
               </FormField>
-              <FormField label={lang === 'zh' ? '统计方向' : 'Direction'}>
+              <FormField label={t('subs.modal.direction')}>
                 <FluentSelect
                   value={form.traffic_mode}
                   onChange={(v) => onChange({ ...form, traffic_mode: v })}
                   options={[
-                    { value: 'both', label: lang === 'zh' ? '双向' : 'Both' },
-                    { value: 'tx', label: lang === 'zh' ? '出站' : 'Outbound' },
-                    { value: 'rx', label: lang === 'zh' ? '入站' : 'Inbound' },
-                    { value: 'max', label: lang === 'zh' ? '单边最大值' : 'Max side' },
+                    { value: 'both', label: t('subs.modal.dirBoth') },
+                    { value: 'tx', label: t('subs.modal.dirTx') },
+                    { value: 'rx', label: t('subs.modal.dirRx') },
+                    { value: 'max', label: t('subs.modal.dirMax') },
                   ]}
                 />
               </FormField>
@@ -256,16 +252,12 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             id="auto_renew"
             checked={Boolean(form.auto_renew)}
             onChange={(checked) => onChange({ ...form, auto_renew: checked })}
-            label={lang === 'zh' ? '自动续费' : 'Auto Renew'}
-            description={
-              lang === 'zh'
-                ? '开启后将在日历与表格标记为「自动续」'
-                : 'Marks this item as auto-renewing across dashboard and calendar'
-            }
+            label={t('subs.modal.autoRenew')}
+            description={t('subs.modal.autoRenewDesc')}
           />
         </div>
 
-        <FormField className="sm:col-span-2" label={lang === 'zh' ? '备注' : 'Notes'}>
+        <FormField className="sm:col-span-2" label={t('subs.modal.notes')}>
           <textarea
             className="input"
             rows={2}

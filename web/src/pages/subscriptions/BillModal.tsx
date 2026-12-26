@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { getCurrencyOptions } from '../../lib/currencies'
 import { Modal } from '../../components/Modal'
 import { FluentSelect } from '../../components/FluentUI'
@@ -45,7 +45,7 @@ export const BillModal: React.FC<BillModalProps> = ({
   onSubmit,
   onClose,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const currencyOptions = useMemo(() => getCurrencyOptions(lang), [lang])
 
   const syncBaseFromPaid = (paidVal: number, cur = form.currency, rateStr = fxRate) => {
@@ -162,16 +162,8 @@ export const BillModal: React.FC<BillModalProps> = ({
     <Modal
       open={open}
       onClose={() => !saving && onClose()}
-      title={
-        editingId
-          ? lang === 'zh' ? '编辑实付账单' : 'Edit Bill'
-          : lang === 'zh' ? '记一笔实付账单' : 'Add Actual Bill'
-      }
-      subtitle={
-        lang === 'zh'
-          ? '可关联已有订阅或作为独立一次性支出记账'
-          : 'Link to a subscription or record as a standalone expense'
-      }
+      title={editingId ? t('bills.modal.editTitle') : t('bills.modal.addTitle')}
+      subtitle={t('bills.modal.subtitle')}
       maxWidth="max-w-xl"
       footer={
         <div className="flex items-center justify-end gap-2">
@@ -199,21 +191,18 @@ export const BillModal: React.FC<BillModalProps> = ({
         onSubmit={onSubmit}
         className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-sm"
       >
-        <FormField
-          className="sm:col-span-2"
-          label={lang === 'zh' ? '关联订阅（可选）' : 'Linked Subscription (optional)'}
-        >
+        <FormField className="sm:col-span-2" label={t('bills.modal.linkedSub')}>
           <FluentSelect
             value={form.subscription_id || 'standalone'}
             onChange={handleSubLink}
             options={[
-              { value: 'standalone', label: lang === 'zh' ? '独立账单（不关联订阅）' : 'Standalone (no subscription)' },
+              { value: 'standalone', label: t('bills.modal.standaloneOption') },
               ...items.map((it) => ({ value: it.id, label: it.name })),
             ]}
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '账单项目名称' : 'Title'} required>
+        <FormField label={t('bills.modal.title')} required>
           <input
             className="input"
             required
@@ -221,26 +210,22 @@ export const BillModal: React.FC<BillModalProps> = ({
             onChange={(e) => onFormChange({ ...form, title: e.target.value })}
             placeholder={
               form.category === 'electricity'
-                ? lang === 'zh' ? '2026-12 机房电费' : '2026-12 Homelab Electricity'
-                : lang === 'zh' ? '例：SSL 证书续购' : 'e.g. SSL cert renewal'
+                ? t('bills.modal.titlePhElec')
+                : t('bills.modal.titlePhDefault')
             }
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '厂商' : 'Vendor'}>
+        <FormField label={t('bills.modal.vendor')}>
           <input
             className="input"
             value={form.vendor}
             onChange={(e) => onFormChange({ ...form, vendor: e.target.value })}
-            placeholder={
-              form.category === 'electricity'
-                ? lang === 'zh' ? '国家电网' : 'Power utility'
-                : undefined
-            }
+            placeholder={form.category === 'electricity' ? t('bills.modal.vendorPhElec') : undefined}
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '分类' : 'Category'}>
+        <FormField label={t('bills.modal.category')}>
           <FluentSelect
             value={form.category}
             onChange={(v) => onFormChange({ ...form, category: v })}
@@ -251,7 +236,7 @@ export const BillModal: React.FC<BillModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '币种' : 'Currency'}>
+        <FormField label={t('bills.modal.currency')}>
           <FluentSelect
             value={form.currency}
             onChange={handleCurrencyChange}
@@ -260,10 +245,7 @@ export const BillModal: React.FC<BillModalProps> = ({
         </FormField>
 
         {form.category === 'electricity' && (
-          <FormField
-            className="sm:col-span-2"
-            label={lang === 'zh' ? '耗电量 (kWh)' : 'Usage (kWh)'}
-          >
+          <FormField className="sm:col-span-2" label={t('bills.modal.usageKwh')}>
             <input
               className="input tabular-nums"
               type="number"
@@ -277,7 +259,7 @@ export const BillModal: React.FC<BillModalProps> = ({
         )}
 
         <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <FormField label={lang === 'zh' ? '原价' : 'List Amount'}>
+          <FormField label={t('bills.modal.listAmount')}>
             <input
               className="input tabular-nums"
               type="number"
@@ -287,7 +269,7 @@ export const BillModal: React.FC<BillModalProps> = ({
               onChange={(e) => handleListChange(e.target.value)}
             />
           </FormField>
-          <FormField label={lang === 'zh' ? '优惠 / 抵扣' : 'Discount'}>
+          <FormField label={t('bills.modal.discount')}>
             <input
               className="input tabular-nums"
               type="number"
@@ -297,7 +279,7 @@ export const BillModal: React.FC<BillModalProps> = ({
               onChange={(e) => handleDiscountChange(e.target.value)}
             />
           </FormField>
-          <FormField label={lang === 'zh' ? '实付金额' : 'Paid Amount'}>
+          <FormField label={t('bills.modal.paidAmount')}>
             <input
               className="input tabular-nums font-semibold"
               type="number"
@@ -312,14 +294,12 @@ export const BillModal: React.FC<BillModalProps> = ({
         {form.currency !== baseCur && (
           <div className="sm:col-span-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 p-3 space-y-2.5">
             <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-              {lang === 'zh' ? '结算汇率锁定' : 'Locked Settlement FX'}
+              {t('bills.modal.fxTitle')}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                  {lang === 'zh'
-                    ? `结算汇率 (1 ${form.currency} = ? ${baseCur})`
-                    : `FX Rate (1 ${form.currency} = ? ${baseCur})`}
+                  {t('bills.modal.fxRateLabel', { from: form.currency, to: baseCur })}
                 </label>
                 <input
                   className="input h-8 tabular-nums text-xs"
@@ -332,7 +312,7 @@ export const BillModal: React.FC<BillModalProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                  {lang === 'zh' ? `实扣本币金额 (${baseCur})` : `Settled Amount (${baseCur})`}
+                  {t('bills.modal.fxBaseLabel', { cur: baseCur })}
                 </label>
                 <input
                   className="input h-8 tabular-nums text-xs font-semibold"
@@ -344,15 +324,11 @@ export const BillModal: React.FC<BillModalProps> = ({
                 />
               </div>
             </div>
-            <div className="text-[10.5px] text-[var(--text-muted)]">
-              {lang === 'zh'
-                ? '默认按当前汇率锁定；如刷卡/支付宝实扣不同可直接改金额，入账后永不随汇率漂移。'
-                : 'Locked at live rate by default; override if card settled differently. Never drifts later.'}
-            </div>
+            <div className="text-[10.5px] text-[var(--text-muted)]">{t('bills.modal.fxHint')}</div>
           </div>
         )}
 
-        <FormField label={lang === 'zh' ? '实付日期' : 'Paid Date'}>
+        <FormField label={t('bills.modal.paidDate')}>
           <input
             className="input tabular-nums"
             type="date"
@@ -361,16 +337,16 @@ export const BillModal: React.FC<BillModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '优惠说明（可选）' : 'Promo Note (optional)'}>
+        <FormField label={t('bills.modal.promoNote')}>
           <input
             className="input"
             value={form.promo_note}
             onChange={(e) => onFormChange({ ...form, promo_note: e.target.value })}
-            placeholder={lang === 'zh' ? '例：黑五优惠 / 立减券' : 'e.g. Black Friday promo'}
+            placeholder={t('bills.modal.promoPh')}
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '服务开始日（可选）' : 'Period Start (optional)'}>
+        <FormField label={t('bills.modal.periodStart')}>
           <input
             className="input tabular-nums"
             type="date"
@@ -379,7 +355,7 @@ export const BillModal: React.FC<BillModalProps> = ({
           />
         </FormField>
 
-        <FormField label={lang === 'zh' ? '服务结束日（可选）' : 'Period End (optional)'}>
+        <FormField label={t('bills.modal.periodEnd')}>
           <input
             className="input tabular-nums"
             type="date"
@@ -388,7 +364,7 @@ export const BillModal: React.FC<BillModalProps> = ({
           />
         </FormField>
 
-        <FormField className="sm:col-span-2" label={lang === 'zh' ? '备注' : 'Notes'}>
+        <FormField className="sm:col-span-2" label={t('bills.modal.notes')}>
           <textarea
             className="input"
             rows={2}

@@ -4,27 +4,7 @@ import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
 import { formatCloudVendor } from '../../lib/api'
-import { Lang } from '../../i18n/dict'
-
-function localizeTrafficDirection(mode: string, zh: boolean): string {
-  const m = String(mode || '').toLowerCase()
-  if (m === 'both') return zh ? '双向' : 'Both'
-  if (m === 'tx') return zh ? '出站' : 'Outbound'
-  if (m === 'rx') return zh ? '入站' : 'Inbound'
-  if (m === 'max') return zh ? '单边最大值' : 'Max'
-  return ''
-}
-
-function localizeStrategyLabel(mode: string, zh: boolean): string {
-  switch (mode) {
-    case 'prometheus_only':
-      return zh ? '仅 Prometheus' : 'Prometheus Only'
-    case 'provider_only':
-      return zh ? '仅云厂 / 面板 API' : 'Provider / Panel Only'
-    default:
-      return zh ? '云厂 / 面板 API 优先' : 'Provider / Panel First'
-  }
-}
+import { Lang, createTranslator } from '../../i18n'
 
 interface VPSTrafficTabProps {
   lang: Lang
@@ -43,22 +23,34 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
   onSyncProm,
   onNavigate,
 }) => {
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const strategyMode = String(trafficSource?.mode || 'provider_first')
+
+  const localizeTrafficDirection = (mode: string): string => {
+    const m = String(mode || '').toLowerCase()
+    if (m === 'both') return t('infra.vps.dirBoth')
+    if (m === 'tx') return t('infra.vps.dirTx')
+    if (m === 'rx') return t('infra.vps.dirRx')
+    if (m === 'max') return t('infra.vps.dirMax')
+    return ''
+  }
+
+  const strategyLabel =
+    strategyMode === 'prometheus_only'
+      ? t('infra.vps.strategyPromOnly')
+      : strategyMode === 'provider_only'
+        ? t('infra.vps.strategyProviderOnly')
+        : t('infra.vps.strategyProviderFirst')
 
   return (
     <SectionCard
       icon={Server}
-      title={zh ? 'VPS 月流量配额' : 'VPS Monthly Traffic Quotas'}
+      title={t('infra.vps.title')}
       subtitle={
         <span className="inline-flex flex-wrap items-center gap-2">
-          <span>
-            {zh
-              ? '追踪各节点周期流量消耗与配额余量，≥85% 自动标记告急。'
-              : 'Track node traffic consumption per billing cycle; ≥85% flags warning.'}
-          </span>
+          <span>{t('infra.vps.subtitle')}</span>
           <FluentBadge appearance="tint" color="brand">
-            {localizeStrategyLabel(strategyMode, zh)}
+            {strategyLabel}
           </FluentBadge>
         </span>
       }
@@ -70,7 +62,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
             className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
           >
             <Settings2 className="w-3.5 h-3.5" />
-            <span>{zh ? '采集设置' : 'Collection'}</span>
+            <span>{t('infra.vps.collection')}</span>
           </button>
           <button
             type="button"
@@ -79,7 +71,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
             className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-            <span>{zh ? '同步 Prometheus' : 'Sync Prometheus'}</span>
+            <span>{t('infra.vps.syncProm')}</span>
           </button>
         </>
       }
@@ -87,12 +79,8 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
       {vpsList.length === 0 ? (
         <EmptyState
           icon={Server}
-          title={zh ? '尚未配置 VPS 流量配额' : 'No VPS traffic quotas configured'}
-          description={
-            zh
-              ? '请在「订阅与账单」中为 VPS 条目设置关联节点名与月流量上限 (GB)。'
-              : 'Set a linked node name and monthly traffic quota (GB) on VPS items in Subscriptions.'
-          }
+          title={t('infra.vps.emptyTitle')}
+          description={t('infra.vps.emptyDesc')}
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -110,9 +98,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                 : prov === 'virtualizor'
                   ? 'Virtualizor'
                   : isCloudPkg
-                    ? zh
-                      ? '云厂 API'
-                      : 'Provider API'
+                    ? t('infra.vps.providerApi')
                     : 'Prometheus'
             const sourceBadgeColor = isPanel
               ? ('success' as const)
@@ -120,7 +106,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                 ? ('info' as const)
                 : ('violet' as const)
 
-            const dir = localizeTrafficDirection(v.traffic_mode, zh)
+            const dir = localizeTrafficDirection(v.traffic_mode)
             const used = Number(v.used_gb || 0)
             const nodeName = String(v.node_name || '').trim()
             const showNodeName =
@@ -147,21 +133,21 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                         <FluentBadge appearance="filled" color="danger">
                           <span className="inline-flex items-center gap-1">
                             <AlertTriangle className="w-3 h-3" />
-                            {zh ? '流量告急' : 'Near Limit'}
+                            {t('infra.vps.nearLimit')}
                           </span>
                         </FluentBadge>
                       )}
                       {mid && (
                         <FluentBadge appearance="tint" color="warning">
-                          {zh ? '已用过半' : 'Moderate'}
+                          {t('infra.vps.moderate')}
                         </FluentBadge>
                       )}
                     </div>
                     <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
                       {isCloudPkg ? (
                         <>
-                          {formatCloudVendor(v.vendor, zh)} ·{' '}
-                          {zh ? '共享流量包' : 'Shared Traffic Pack'}
+                          {formatCloudVendor(v.vendor, lang)} ·{' '}
+                          {t('infra.vps.sharedPack')}
                         </>
                       ) : (
                         <>
@@ -178,7 +164,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                   </div>
                   {unlimited ? (
                     <span className="text-xs font-medium text-[var(--text-muted)] shrink-0 pt-0.5 whitespace-nowrap">
-                      {zh ? '不限流量' : 'Unlimited'}
+                      {t('infra.vps.unlimited')}
                     </span>
                   ) : (
                     <span
@@ -213,13 +199,15 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                 <div className="flex flex-wrap justify-between gap-2 text-xs text-[var(--text-muted)] tabular-nums">
                   <span>
                     {unlimited
-                      ? `${zh ? '已用 ' : 'Used '}${used.toFixed(1)} GB${dir ? ` · ${dir}` : ''}`
+                      ? `${t('infra.vps.usedUnlimited', { used: used.toFixed(1) })}${dir ? ` · ${dir}` : ''}`
                       : `${used.toFixed(1)} / ${v.quota_gb} GB${dir ? ` · ${dir}` : ''}`}
                   </span>
                   <span>
                     {v.period_start && v.period_end
                       ? `${v.period_start} → ${v.period_end}`
-                      : `${zh ? '最近同步：' : 'Synced: '}${v.synced_at ? String(v.synced_at).slice(0, 10) : '-'}`}
+                      : t('infra.vps.syncedAt', {
+                          date: v.synced_at ? String(v.synced_at).slice(0, 10) : '-',
+                        })}
                   </span>
                 </div>
               </div>

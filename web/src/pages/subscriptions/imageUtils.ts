@@ -1,3 +1,5 @@
+import { translate, type Lang } from '../../i18n'
+
 export interface AttachedImage {
   id: string
   name: string
@@ -22,14 +24,14 @@ function isAllowedImageType(mime: string): boolean {
   return (ACCEPTED_IMAGE_TYPES as readonly string[]).includes(mime.toLowerCase())
 }
 
-function readAsDataURL(blob: Blob): Promise<string> {
+function readAsDataURL(blob: Blob, lang: Lang): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
       if (typeof reader.result === 'string') resolve(reader.result)
-      else reject(new Error('Failed to read image data'))
+      else reject(new Error(translate(lang, 'image.readDataFailed')))
     }
-    reader.onerror = () => reject(new Error('Failed to read image file'))
+    reader.onerror = () => reject(new Error(translate(lang, 'image.readFileFailed')))
     reader.readAsDataURL(blob)
   })
 }
@@ -39,10 +41,10 @@ function base64SizeBytes(b64: string): number {
   return Math.max(0, Math.floor((b64.length * 3) / 4) - padding)
 }
 
-function splitDataURL(dataUrl: string): { mime: string; base64: string } {
+function splitDataURL(dataUrl: string, lang: Lang): { mime: string; base64: string } {
   const idx = dataUrl.indexOf(',')
   if (idx === -1) {
-    throw new Error('Invalid image data URL')
+    throw new Error(translate(lang, 'image.invalidDataUrl'))
   }
   const header = dataUrl.slice(0, idx)
   const base64 = dataUrl.slice(idx + 1).trim()
@@ -50,7 +52,7 @@ function splitDataURL(dataUrl: string): { mime: string; base64: string } {
   return { mime: match ? match[1].toLowerCase() : '', base64 }
 }
 
-function loadHTMLImage(blob: Blob): Promise<HTMLImageElement> {
+function loadHTMLImage(blob: Blob, lang: Lang): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob)
     const img = new Image()
@@ -60,7 +62,7 @@ function loadHTMLImage(blob: Blob): Promise<HTMLImageElement> {
     }
     img.onerror = () => {
       URL.revokeObjectURL(url)
-      reject(new Error('Failed to decode image'))
+      reject(new Error(translate(lang, 'image.decodeFailed')))
     }
     img.src = url
   })
@@ -73,11 +75,14 @@ function canvasToJpegDataURL(canvas: HTMLCanvasElement, quality = 0.86): string 
 export async function prepareImageAttachment(
   file: File | Blob,
   nameHint?: string,
+  lang: Lang = 'zh',
 ): Promise<AttachedImage> {
   const declaredMime = String(file.type || '').toLowerCase()
   if (!isAllowedImageType(declaredMime)) {
     throw new Error(
-      `Unsupported image type (${declaredMime || 'unknown'}). Allowed: PNG, JPEG, WebP, GIF.`,
+      translate(lang, 'image.unsupportedType', {
+        mime: declaredMime || translate(lang, 'image.unknownType'),
+      }),
     )
   }
 
@@ -98,7 +103,7 @@ export async function prepareImageAttachment(
   }
 
   if (!source) {
-    const img = await loadHTMLImage(file)
+    const img = await loadHTMLImage(file, lang)
     width = img.naturalWidth || img.width
     height = img.naturalHeight || img.height
     source = img
@@ -120,7 +125,7 @@ export async function prepareImageAttachment(
       canvas.height = targetH
       const ctx = canvas.getContext('2d')
       if (!ctx) {
-        throw new Error('Canvas 2D context unavailable')
+        throw new Error(translate(lang, 'image.canvasUnavailable'))
       }
       // Fill white background so transparent PNGs/WebPs render cleanly when exported as JPEG
       ctx.fillStyle = '#FFFFFF'
@@ -129,12 +134,12 @@ export async function prepareImageAttachment(
       previewUrl = canvasToJpegDataURL(canvas, 0.86)
       mimeType = 'image/jpeg'
     } else {
-      previewUrl = await readAsDataURL(file)
+      previewUrl = await readAsDataURL(file, lang)
     }
 
-    const { mime, base64 } = splitDataURL(previewUrl)
+    const { mime, base64 } = splitDataURL(previewUrl, lang)
     if (!base64) {
-      throw new Error('Empty image payload')
+      throw new Error(translate(lang, 'image.emptyPayload'))
     }
 
     const finalMime = isAllowedImageType(mime) ? mime : mimeType

@@ -3,7 +3,7 @@ import { Sparkles, Link2 } from 'lucide-react'
 import { FluentToggle, FluentSelect, FluentInfoBar } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api, safeJsonParse } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import type { AISourceOption, LLMSettings, NotifyFn } from './types'
 
 const PROVIDER_PRESETS: Record<
@@ -64,8 +64,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
   aiSources,
   notify,
 }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const [llmTest, setLlmTest] = useState<any>(null)
 
   const boundSourceId = (llmCfg.source_id || '').trim()
@@ -122,12 +121,9 @@ export const LLMTab: React.FC<LLMTabProps> = ({
         body: JSON.stringify(llmCfg),
       })
       setLlmCfg(res)
-      notify(zh ? 'AI 智能录入配置已保存' : 'AI Smart Entry settings saved', 'success')
+      notify(t('settings.llm.saved'), 'success')
     } catch (e: any) {
-      notify(
-        e.message || (zh ? '保存 AI 智能录入配置失败' : 'Failed to save AI Smart Entry settings'),
-        'error'
-      )
+      notify(e.message || t('settings.llm.saveFailed'), 'error')
     }
   }
 
@@ -141,28 +137,21 @@ export const LLMTab: React.FC<LLMTabProps> = ({
       setLlmTest(res)
       notify(
         res.ok
-          ? zh
-            ? `解析测试通过：${res.sample?.name}`
-            : `Parse OK: ${res.sample?.name}`
-          : res.error || (zh ? '测试失败' : 'Test failed'),
+          ? t('settings.llm.testOkToast', { name: res.sample?.name ?? '' })
+          : res.error || t('settings.llm.testFailed'),
         res.ok ? 'success' : 'error'
       )
     } catch (e: any) {
       setLlmTest({ ok: false, error: e.message })
-      notify(e.message || (zh ? '测试失败' : 'Test failed'), 'error')
+      notify(e.message || t('settings.llm.testFailed'), 'error')
     }
   }
 
   const sourceSelectOptions = [
-    {
-      value: 'manual',
-      label: zh ? '手动填写独立配置' : 'Manual standalone credentials',
-    },
+    { value: 'manual', label: t('settings.llm.manualOpt') },
     ...aiSources.map((s) => ({
       value: s.id,
-      label: zh
-        ? `复用已接入模型厂商 · ${s.name} (${s.provider})`
-        : `Reuse model provider · ${s.name} (${s.provider})`,
+      label: t('settings.llm.reuseOpt', { name: s.name, provider: s.provider }),
     })),
   ]
 
@@ -175,18 +164,14 @@ export const LLMTab: React.FC<LLMTabProps> = ({
   return (
     <SectionCard
       icon={Sparkles}
-      title={zh ? 'AI 智能录入' : 'AI Smart Entry'}
-      subtitle={
-        zh
-          ? '支持粘贴账单邮件、聊天记录或上传账单截图，一键抽取金额、周期与续费日。'
-          : 'Parse billing emails, notes, or screenshots into structured entries.'
-      }
+      title={t('settings.llm.title')}
+      subtitle={t('settings.llm.subtitle')}
       action={
         <FluentToggle
           id="llm-enabled"
           checked={!!llmCfg.enabled}
           onChange={(checked) => setLlmCfg({ ...llmCfg, enabled: checked })}
-          label={llmCfg.enabled ? (zh ? '已启用' : 'Enabled') : zh ? '未启用' : 'Disabled'}
+          label={llmCfg.enabled ? t('enabled') : t('settings.llm.disabled')}
         />
       }
       bodyClassName="space-y-5 text-xs"
@@ -194,12 +179,8 @@ export const LLMTab: React.FC<LLMTabProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <FormField
           className="sm:col-span-2"
-          label={zh ? '密钥与接口来源' : 'Credential & Endpoint Source'}
-          hint={
-            zh
-              ? '可直接复用「数据源接入」中已配置的模型厂商 API Key，避免重复保存密钥（OpenAI 需同时填写可选的标准 api_key）。'
-              : 'Optionally reuse an encrypted API key from a connected model provider (OpenAI requires its optional standard api_key).'
-          }
+          label={t('settings.llm.sourceLabel')}
+          hint={t('settings.llm.sourceHint')}
         >
           <FluentSelect
             value={boundSourceId || 'manual'}
@@ -208,7 +189,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           />
         </FormField>
 
-        <FormField label={zh ? '模型服务商' : 'Provider'}>
+        <FormField label={t('settings.llm.providerLabel')}>
           <FluentSelect
             disabled={isReusingSource}
             value={isReusingSource ? 'openai' : llmCfg.provider || 'openai'}
@@ -225,24 +206,19 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               })
             }
             options={[
-              {
-                value: 'openai',
-                label: zh
-                  ? 'OpenAI / 兼容接口（DeepSeek / OpenRouter / Ollama）'
-                  : 'OpenAI / Compatible (DeepSeek / OpenRouter / Ollama)',
-              },
+              { value: 'openai', label: t('settings.llm.providerOpenAI') },
               { value: 'gemini', label: 'Google Gemini REST' },
             ]}
           />
         </FormField>
-        <FormField label={zh ? '模型名称' : 'Model'}>
+        <FormField label={t('settings.llm.modelLabel')}>
           <input
             className="input !h-9 !min-h-0"
             value={llmCfg.model}
             onChange={(e) => setLlmCfg({ ...llmCfg, model: e.target.value })}
           />
         </FormField>
-        <FormField label={zh ? '接口地址 (Base URL)' : 'Base URL'}>
+        <FormField label={t('settings.llm.baseUrlLabel')}>
           <input
             className="input !h-9 !min-h-0"
             value={llmCfg.base_url}
@@ -250,24 +226,22 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           />
         </FormField>
         {isReusingSource ? (
-          <FormField
-            label={zh ? 'API 密钥（已复用数据源）' : 'API Key (Reused from source)'}
-          >
+          <FormField label={t('settings.llm.apiKeyReusedLabel')}>
             <div className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
                 <Link2 className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                 <span className="truncate">
                   {boundSource
                     ? openaiMissingStdKey
-                      ? zh
-                        ? `「${boundSource.name}」缺少标准 api_key`
-                        : `"${boundSource.name}" missing api_key`
-                      : zh
-                        ? `已复用「${boundSource.name}」加密密钥 (${maskedKeyHint})`
-                        : `Reusing "${boundSource.name}" (${maskedKeyHint})`
-                    : zh
-                      ? `已绑定源 ${boundSourceId} (${maskedKeyHint})`
-                      : `Linked source ${boundSourceId} (${maskedKeyHint})`}
+                      ? t('settings.llm.openaiMissingShort', { name: boundSource.name })
+                      : t('settings.llm.reusingSource', {
+                          name: boundSource.name,
+                          masked: maskedKeyHint,
+                        })
+                    : t('settings.llm.linkedSource', {
+                        id: boundSourceId,
+                        masked: maskedKeyHint,
+                      })}
                 </span>
               </span>
               <button
@@ -275,22 +249,16 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 onClick={() => handleSourceChange('manual')}
                 className="text-[var(--accent)] hover:underline shrink-0 cursor-pointer whitespace-nowrap"
               >
-                {zh ? '改用独立密钥' : 'Use standalone'}
+                {t('settings.llm.useStandalone')}
               </button>
             </div>
           </FormField>
         ) : (
-          <FormField
-            label={
-              zh
-                ? 'API 密钥（AES-256-GCM 加密）'
-                : 'API Key (AES-256-GCM Encrypted)'
-            }
-          >
+          <FormField label={t('settings.llm.apiKeyLabel')}>
             <input
               className="input !h-9 !min-h-0 font-mono"
               type="password"
-              placeholder={zh ? '留空保持原密钥' : 'Leave blank to keep existing'}
+              placeholder={t('settings.llm.apiKeyKeep')}
               value={llmCfg.api_key}
               onChange={(e) => setLlmCfg({ ...llmCfg, api_key: e.target.value })}
             />
@@ -301,14 +269,8 @@ export const LLMTab: React.FC<LLMTabProps> = ({
       {openaiMissingStdKey && (
         <FluentInfoBar
           intent="warning"
-          title={
-            zh ? '该 OpenAI 数据源尚未配置标准 API Key' : 'OpenAI standard API key missing'
-          }
-          message={
-            zh
-              ? '账单统计使用的 Admin Key (sk-admin-...) 无法调用对话接口。请前往「系统设置 → 数据源接入」为该 OpenAI 数据源补充可选的标准 API Key (api_key) 后再复用，或点击上方「改用独立密钥」。'
-              : 'The billing admin_api_key cannot call chat completions. Add the optional standard api_key to this OpenAI source in Settings → Data Sources, or switch to standalone credentials.'
-          }
+          title={t('settings.llm.openaiWarnTitle')}
+          message={t('settings.llm.openaiWarnMsg')}
         />
       )}
 
@@ -317,12 +279,8 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           id="llm-supports-vision"
           checked={llmCfg.supports_vision !== false}
           onChange={(checked) => setLlmCfg({ ...llmCfg, supports_vision: checked })}
-          label={zh ? '支持多模态视觉（VLM 截图识别）' : 'Multimodal Vision (VLM Screenshots)'}
-          description={
-            zh
-              ? '开启后可在 AI 智能录入中直接 Ctrl+V 粘贴或上传账单/续费截图（GPT-4o / Gemini / Qwen-VL / Claude 等模型支持；纯文本模型请关闭）。'
-              : 'Enable to paste (Ctrl+V) or upload billing/receipt screenshots in AI Smart Entry (supported by GPT-4o / Gemini / Qwen-VL / Claude; disable for text-only models).'
-          }
+          label={t('settings.llm.visionLabel')}
+          description={t('settings.llm.visionDesc')}
         />
       </div>
 
@@ -331,12 +289,8 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           intent={llmTest.ok ? 'success' : 'error'}
           title={
             llmTest.ok
-              ? zh
-                ? '解析测试通过'
-                : 'Parse Test OK'
-              : zh
-                ? '测试失败'
-                : 'Test Failed'
+              ? t('settings.llm.testOkTitle')
+              : t('settings.llm.testFailTitle')
           }
           message={
             llmTest.ok
@@ -349,12 +303,8 @@ export const LLMTab: React.FC<LLMTabProps> = ({
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
         <span className="text-[11px] text-[var(--text-muted)]">
           {isReusingSource
-            ? zh
-              ? '已绑定模型厂商数据源，保存时仅记录引用，不重复存储明文密钥。'
-              : 'Reusing a connected model provider stores only a reference ID.'
-            : zh
-              ? '密钥留空将保留已加密值，支持兼容 OpenAI 接口的本地或云端模型。'
-              : 'Leave API key blank to keep the saved key; compatible with OpenAI-style models.'}
+            ? t('settings.llm.footerReused')
+            : t('settings.llm.footerManual')}
         </span>
         <div className="flex items-center gap-2 shrink-0">
           <button

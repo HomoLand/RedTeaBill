@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Shield, Sparkles, Coins, Cloud, Bell } from 'lucide-react'
 import { api } from '../lib/api'
-import { Lang, translate } from '../i18n/dict'
+import { Lang, createTranslator } from '../i18n'
 import { FluentPivot, FluentInfoBar, type ToastFn } from '../components/FluentUI'
 import type { SettingsSection } from '../components/Layout'
 import { GeneralTab } from './settings/GeneralTab'
@@ -35,8 +35,7 @@ export const SettingsPage: React.FC<{
   onChanged: () => void
   onToast?: ToastFn
 }> = ({ lang, activeSection, onSectionChange, refreshTick, onChanged, onToast }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [hydrated, setHydrated] = useState(false)
@@ -118,7 +117,7 @@ export const SettingsPage: React.FC<{
       setTokens(tok.items || [])
       setHydrated(true)
     } catch (e: any) {
-      const msg = e.message || (zh ? '加载设置失败' : 'Failed to load settings')
+      const msg = e.message || t('settings.loadFailed')
       setLoadError(msg)
       notify(msg, 'error')
     } finally {
@@ -136,28 +135,16 @@ export const SettingsPage: React.FC<{
   )
 
   const tabs = [
-    { key: 'billing' as const, label: zh ? '计费与汇率' : 'Billing & FX', icon: Coins },
+    { key: 'billing' as const, label: t('settings.tab.billing'), icon: Coins },
     {
       key: 'sources' as const,
-      label: zh ? '数据源接入' : 'Data Sources',
+      label: t('settings.tab.sources'),
       icon: Cloud,
       count: sources.length,
     },
-    {
-      key: 'alerts' as const,
-      label: zh ? '通知与预警' : 'Alerts & Notify',
-      icon: Bell,
-    },
-    {
-      key: 'llm' as const,
-      label: zh ? 'AI 智能录入' : 'AI Smart Entry',
-      icon: Sparkles,
-    },
-    {
-      key: 'auth' as const,
-      label: zh ? '安全与接口' : 'Security & API',
-      icon: Shield,
-    },
+    { key: 'alerts' as const, label: t('settings.tab.alerts'), icon: Bell },
+    { key: 'llm' as const, label: t('settings.tab.llm'), icon: Sparkles },
+    { key: 'auth' as const, label: t('settings.tab.auth'), icon: Shield },
   ]
 
   return (
@@ -171,7 +158,7 @@ export const SettingsPage: React.FC<{
       {loadError && (
         <FluentInfoBar
           intent="error"
-          title={zh ? '加载设置失败' : 'Failed to load settings'}
+          title={t('settings.loadFailed')}
           message={loadError}
           action={
             <button
@@ -179,7 +166,7 @@ export const SettingsPage: React.FC<{
               onClick={loadAll}
               className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-xs shrink-0"
             >
-              {zh ? '重试' : 'Retry'}
+              {t('common.retry')}
             </button>
           }
         />

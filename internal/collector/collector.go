@@ -37,12 +37,13 @@ type Option struct {
 
 // ProviderMeta exposes metadata so the frontend renders the "+ Connect" wizard dynamically.
 type ProviderMeta struct {
-	Provider    string        `json:"provider"`
-	DisplayName string        `json:"display_name"`
-	Category    string        `json:"category"` // cloud | vps_panel | registrar | rdap | ai
-	Description string        `json:"description"`
-	DescZh      string        `json:"description_zh"`
-	Fields      []FieldSchema `json:"fields"`
+	Provider      string        `json:"provider"`
+	DisplayName   string        `json:"display_name"`
+	DisplayNameZh string        `json:"display_name_zh,omitempty"`
+	Category      string        `json:"category"` // cloud | vps_panel | registrar | rdap | ai
+	Description   string        `json:"description"`
+	DescZh        string        `json:"description_zh"`
+	Fields        []FieldSchema `json:"fields"`
 }
 
 // CloudResult carries normalized billing & balance data for any cloud provider.

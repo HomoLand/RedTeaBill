@@ -15,9 +15,10 @@ import {
   FluentToggle,
 } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
+import { Lang, createTranslator } from '../../i18n'
 
 export interface SourceWizardFormProps {
-  zh: boolean
+  lang: Lang
   provider: any
   editingSource: any
   name: string
@@ -77,7 +78,7 @@ function hasCustomAdvancedValue(
 }
 
 export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
-  zh,
+  lang,
   provider,
   editingSource,
   name,
@@ -94,6 +95,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
   onSubmit,
   previewHighlights,
 }) => {
+  const { t, isZh } = createTranslator(lang)
   const fields: any[] = provider?.fields || []
   const authFields = fields.filter((f) => classifyField(f) === 'auth')
   const optionFields = fields.filter((f) => classifyField(f) === 'options')
@@ -121,8 +123,8 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
     inputOptions.length > 0 && inputOptions.every((f) => Boolean(f.depends_on))
 
   const renderField = (f: any, spanFull: boolean) => {
-    const label = zh ? f.label_zh : f.label
-    const help = zh ? f.help_zh : f.help
+    const label = isZh ? f.label_zh || f.label : f.label
+    const help = isZh ? f.help_zh || f.help : f.help
     const isRequired = Boolean(f.required) && !editingSource
     const wrapClass = spanFull ? 'sm:col-span-2' : ''
 
@@ -153,7 +155,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
                         : 'text-[var(--text-muted)] hover:text-[var(--text)] border border-transparent'
                     }`}
                   >
-                    {zh ? o.label_zh : o.label}
+                    {isZh ? o.label_zh || o.label : o.label}
                   </button>
                 )
               })}
@@ -168,7 +170,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
             onChange={(val) => onCfgChange({ ...cfgValues, [f.key]: val })}
             options={options.map((o: any) => ({
               value: String(o.value),
-              label: zh ? o.label_zh : o.label,
+              label: isZh ? o.label_zh || o.label : o.label,
             }))}
           />
         </FormField>
@@ -186,12 +188,8 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
             placeholder={
               f.secret && editingSource
                 ? masked
-                  ? zh
-                    ? `已加密保存 (${masked}) · 留空保持不变`
-                    : `Saved (${masked}) · leave blank to keep`
-                  : zh
-                    ? '已加密保存 · 留空保持不变'
-                    : 'Saved · leave blank to keep'
+                  ? t('settings.wizard.secretSavedMasked', { masked })
+                  : t('settings.wizard.secretSaved')
                 : f.placeholder || ''
             }
             required={isRequired}
@@ -219,12 +217,8 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
               placeholder={
                 editingSource
                   ? masked
-                    ? zh
-                      ? `已加密保存 (${masked}) · 留空保持不变`
-                      : `Saved (${masked}) · leave blank to keep`
-                    : zh
-                      ? '已加密保存 · 留空保持不变'
-                      : 'Saved · leave blank to keep'
+                    ? t('settings.wizard.secretSavedMasked', { masked })
+                    : t('settings.wizard.secretSaved')
                   : f.placeholder || ''
               }
               required={isRequired}
@@ -238,7 +232,11 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
             <button
               type="button"
               onClick={() => setRevealed((prev) => ({ ...prev, [f.key]: !prev[f.key] }))}
-              aria-label={isRevealed ? (zh ? '隐藏密钥' : 'Hide secret') : zh ? '显示密钥' : 'Show secret'}
+              aria-label={
+                isRevealed
+                  ? t('settings.wizard.hideSecret')
+                  : t('settings.wizard.showSecret')
+              }
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer p-0.5"
             >
               {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -322,15 +320,15 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
     <form id="source-wizard-form" onSubmit={onSubmit} className="space-y-4">
       <FluentInfoBar
         intent="info"
-        title={provider.display_name}
-        message={zh ? provider.description_zh : provider.description}
+        title={isZh ? provider.display_name_zh || provider.display_name : provider.display_name}
+        message={isZh ? provider.description_zh || provider.description : provider.description}
       />
 
       {/* Compact 12-col Basic Info Row */}
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
         <FormField
           className="sm:col-span-6"
-          label={zh ? '账号备注名称' : 'Account Name'}
+          label={t('settings.wizard.accountName')}
           required
         >
           <input
@@ -343,7 +341,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
 
         <FormField
           className="sm:col-span-3"
-          label={zh ? '同步周期' : 'Sync Every'}
+          label={t('settings.wizard.syncEvery')}
         >
           <div className="relative">
             <input
@@ -354,18 +352,18 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
               onChange={(e) => onIntervalChange(Number(e.target.value))}
             />
             <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-muted)]">
-              {zh ? '分钟' : 'min'}
+              {t('settings.wizard.minSuffix')}
             </span>
           </div>
         </FormField>
 
         <FormField
           className="sm:col-span-3"
-          label={zh ? '定时巡检' : 'Schedule'}
+          label={t('settings.wizard.schedule')}
         >
           <div className="h-9 flex items-center justify-between gap-2 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40">
             <span className="text-xs text-[var(--text-secondary)] truncate">
-              {enabled ? (zh ? '已启用' : 'On') : zh ? '已暂停' : 'Off'}
+              {enabled ? t('settings.wizard.schedOn') : t('settings.wizard.schedOff')}
             </span>
             <FluentToggle
               id="wizard-src-enabled"
@@ -381,7 +379,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
         <div className="pt-3 border-t border-[var(--border)] space-y-3">
           <div className="flex items-center gap-1.5 text-[11.5px] font-semibold tracking-wide text-[var(--text-secondary)]">
             <KeyRound className="w-3.5 h-3.5 text-[var(--accent)]" />
-            <span>{zh ? '认证凭据' : 'Credentials'}</span>
+            <span>{t('settings.wizard.secCreds')}</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {visibleAuthFields.map((f) =>
@@ -401,7 +399,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
         <div className="pt-3 border-t border-[var(--border)] space-y-3">
           <div className="flex items-center gap-1.5 text-[11.5px] font-semibold tracking-wide text-[var(--text-secondary)]">
             <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent)]" />
-            <span>{zh ? '采集与同步选项' : 'Sync Options'}</span>
+            <span>{t('settings.wizard.secOptions')}</span>
           </div>
 
           {boolOptions.length > 0 && (
@@ -453,13 +451,13 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
             <span className="inline-flex items-center gap-1.5 min-w-0">
               <Settings2 className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--accent)] transition-colors shrink-0" />
               <span className="text-[11.5px] font-semibold tracking-wide text-[var(--text-secondary)]">
-                {zh ? '高级设置' : 'Advanced Settings'}
+                {t('settings.wizard.secAdvanced')}
               </span>
               <span className="px-1.5 py-[1px] rounded-full text-[10px] font-semibold tabular-nums bg-[var(--surface-2)] text-[var(--text-muted)] border border-[var(--border)]">
                 {advancedFields.length}
               </span>
               <span className="text-[11px] text-[var(--text-muted)] truncate hidden sm:inline">
-                · {zh ? '默认配置已适配常规场景' : 'Defaults work for most accounts'}
+                · {t('settings.wizard.advHint')}
               </span>
             </span>
             {advancedOpen ? (
@@ -490,20 +488,18 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
           intent={testResult.ok ? 'success' : 'error'}
           title={
             testResult.ok
-              ? zh
-                ? `连接验证通过${testResult.latency_ms !== undefined ? ` · ${testResult.latency_ms} ms` : ''}`
-                : `Connection OK${testResult.latency_ms !== undefined ? ` · ${testResult.latency_ms} ms` : ''}`
-              : zh
-                ? '连接验证失败'
-                : 'Connection Failed'
+              ? t('settings.wizard.testOkTitle', {
+                  ms:
+                    testResult.latency_ms !== undefined
+                      ? ` · ${testResult.latency_ms} ms`
+                      : '',
+                })
+              : t('settings.wizard.testFailTitle')
           }
           message={
             testResult.ok ? (
               <div className="space-y-1.5 break-all">
-                <div>
-                  {testResult.summary ||
-                    (zh ? '凭据与 API 响应正常，可以保存启用' : 'Credentials verified')}
-                </div>
+                <div>{testResult.summary || t('settings.wizard.testOkFallback')}</div>
                 {previewHighlights.length > 0 && (
                   <div className="flex flex-wrap gap-1">
                     {previewHighlights.map((h, idx) => (

@@ -4,7 +4,7 @@ import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
 import { fmtMoney, safeJsonParse } from '../../lib/api'
-import { Lang } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 
 interface FXRateLite {
   currency: string
@@ -51,17 +51,13 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
   lowBalanceThreshold = 30,
   onNavigate,
 }) => {
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
 
   return (
     <SectionCard
       icon={Cpu}
-      title={zh ? '模型厂商额度' : 'Model Provider Credits'}
-      subtitle={
-        zh
-          ? '实时跟踪 OpenRouter、DeepSeek、SiliconFlow 等模型厂商剩余额度与累计消耗。'
-          : 'Track remaining balances and cumulative usage across model providers.'
-      }
+      title={t('infra.ai.title')}
+      subtitle={t('infra.ai.subtitle')}
       action={
         aiCredits.length > 0 ? (
           <FluentBadge appearance="outline" color="neutral" className="shrink-0">
@@ -73,19 +69,15 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
       {aiCredits.length === 0 ? (
         <EmptyState
           icon={Cpu}
-          title={zh ? '暂无模型厂商额度快照' : 'No model provider snapshots'}
-          description={
-            zh
-              ? '前往「系统设置 → 数据源接入」接入 OpenRouter、DeepSeek 等模型厂商即可实时查看剩余额度。'
-              : 'Go to Settings → Data Sources to connect OpenRouter, DeepSeek, or other model providers.'
-          }
+          title={t('infra.ai.emptyTitle')}
+          description={t('infra.ai.emptyDesc')}
           action={
             <button
               type="button"
               onClick={() => onNavigate('settings', 'sources')}
               className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
             >
-              {zh ? '前往接入模型厂商' : 'Connect Model Provider'}
+              {t('infra.ai.connectAction')}
             </button>
           }
         />
@@ -128,24 +120,24 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-[var(--text-muted)]">
-                        {zh ? '本月消耗' : 'MTD Usage'}
+                        {t('infra.ai.mtdUsage')}
                       </span>
                       <FluentBadge appearance="tint" color="info">
-                        {zh ? '按量统计' : 'Usage-only'}
+                        {t('infra.ai.usageOnly')}
                       </FluentBadge>
                     </div>
                     <div className="text-2xl font-bold tabular-nums">
-                      {fmtMoney(a.total_usage || 0, a.currency)}
+                      {fmtMoney(a.total_usage || 0, a.currency, lang)}
                     </div>
                   </div>
                 ) : (
                   <div className="flex items-baseline justify-between gap-2">
                     <div className="text-2xl font-bold tabular-nums">
-                      {fmtMoney(a.remaining_balance, a.currency)}
+                      {fmtMoney(a.remaining_balance, a.currency, lang)}
                     </div>
                     {low && (
                       <FluentBadge appearance="tint" color="warning">
-                        {zh ? '余额偏低' : 'Low'}
+                        {t('infra.ai.low')}
                       </FluentBadge>
                     )}
                   </div>
@@ -153,10 +145,8 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
                 <div className="text-xs text-[var(--text-muted)] flex justify-between tabular-nums mt-auto pt-2.5 border-t border-[var(--border)]">
                   <span>
                     {usageOnly
-                      ? zh
-                        ? '无预付预算'
-                        : 'No prepaid budget'
-                      : `${zh ? '累计消耗：' : 'Used: '}${fmtMoney(a.total_usage || 0, a.currency)}`}
+                      ? t('infra.ai.noPrepaidBudget')
+                      : `${t('infra.ai.usedPrefix')}${fmtMoney(a.total_usage || 0, a.currency, lang)}`}
                   </span>
                   <span>{a.synced_at?.slice(0, 10)}</span>
                 </div>

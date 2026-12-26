@@ -3,7 +3,7 @@ import { Plus, Trash2, Calculator, SlidersHorizontal } from 'lucide-react'
 import { FluentBadge, FluentSelect } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api, fmtMoney } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import type { ElectricityTariff, NotifyFn } from './types'
 
 type TierCalcRow = { label: string; kwh: number; rate: number; amount: number }
@@ -11,9 +11,10 @@ type TierCalcRow = { label: string; kwh: number; rate: number; amount: number }
 export function calcLocalTariff(
   kwh: number,
   tariff: ElectricityTariff | null | undefined,
-  zh: boolean
+  lang: Lang
 ): { total: number; rows: TierCalcRow[] } {
   if (!Number.isFinite(kwh) || kwh <= 0 || !tariff) return { total: 0, rows: [] }
+  const { t } = createTranslator(lang)
   const mode = String(tariff.mode || 'tiered').toLowerCase()
   const tiers = Array.isArray(tariff.tiers) ? tariff.tiers : []
   if (mode !== 'tiered' || tiers.length === 0) {
@@ -21,7 +22,7 @@ export function calcLocalTariff(
     const amt = kwh * rate
     return {
       total: amt,
-      rows: [{ label: zh ? '单一电价' : 'Flat', kwh, rate, amount: amt }],
+      rows: [{ label: t('settings.tariff.flatLabel'), kwh, rate, amount: amt }],
     }
   }
   let remaining = kwh
@@ -37,15 +38,15 @@ export function calcLocalTariff(
     let label: string
     if (upTo <= 0 || upTo <= prevCap) {
       slice = remaining
-      label = zh
-        ? `第 ${idx + 1} 档 (>${prevCap.toFixed(0)} kWh)`
-        : `Tier ${idx + 1} (>${prevCap.toFixed(0)} kWh)`
+      label = t('settings.tariff.tierGt', { n: idx + 1, cap: prevCap.toFixed(0) })
     } else {
       const band = upTo - prevCap
       slice = Math.min(remaining, band)
-      label = zh
-        ? `第 ${idx + 1} 档 (${prevCap.toFixed(0)}–${upTo.toFixed(0)} kWh)`
-        : `Tier ${idx + 1} (${prevCap.toFixed(0)}–${upTo.toFixed(0)} kWh)`
+      label = t('settings.tariff.tierRange', {
+        n: idx + 1,
+        from: prevCap.toFixed(0),
+        to: upTo.toFixed(0),
+      })
       prevCap = upTo
     }
     const amount = slice * rate
@@ -58,9 +59,7 @@ export function calcLocalTariff(
     const amount = remaining * lastRate
     total += amount
     rows.push({
-      label: zh
-        ? `超出部分 (>${prevCap.toFixed(0)} kWh)`
-        : `Overflow (>${prevCap.toFixed(0)} kWh)`,
+      label: t('settings.tariff.overflowGt', { cap: prevCap.toFixed(0) }),
       kwh: remaining,
       rate: lastRate,
       amount,
@@ -86,14 +85,13 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
   onChanged,
   notify,
 }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const [simKWh, setSimKWh] = useState('320')
   const [saving, setSaving] = useState(false)
 
   const simResult = useMemo(
-    () => calcLocalTariff(Number(simKWh), tariff, zh),
-    [simKWh, tariff, zh]
+    () => calcLocalTariff(Number(simKWh), tariff, lang),
+    [simKWh, tariff, lang]
   )
 
   const saveTariff = async () => {
@@ -110,15 +108,9 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
         // Best-effort sync when external Prometheus is disabled or unreachable
       }
       onChanged()
-      notify(
-        zh ? '电价模型已保存并重算完成' : 'Tariff saved & recalculated',
-        'success'
-      )
+      notify(t('settings.tariff.saved'), 'success')
     } catch (e: any) {
-      notify(
-        e.message || (zh ? '保存电价模型失败' : 'Failed to save tariff'),
-        'error'
-      )
+      notify(e.message || t('settings.tariff.saveFailed'), 'error')
     } finally {
       setSaving(false)
     }
@@ -127,12 +119,8 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
   return (
     <SectionCard
       icon={SlidersHorizontal}
-      title={zh ? '电价模型（支持阶梯电价）' : 'Electricity Tariff (Flat / Tiered)'}
-      subtitle={
-        zh
-          ? '支持单一电价与多档阶梯电价，可在右侧即时试算验证。'
-          : 'Configure flat or tiered electricity rates with live local preview.'
-      }
+      title={t('settings.tariff.title')}
+      subtitle={t('settings.tariff.subtitle')}
       action={
         <FluentSelect
           size="sm"
@@ -140,8 +128,8 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
           value={tariff.mode || 'tiered'}
           onChange={(val) => setTariff({ ...tariff, mode: val })}
           options={[
-            { value: 'tiered', label: zh ? '阶梯电价' : 'Tiered' },
-            { value: 'flat', label: zh ? '单一电价' : 'Flat Rate' },
+            { value: 'tiered', label: t('settings.tariff.modeTiered') },
+            { value: 'flat', label: t('settings.tariff.modeFlat') },
           ]}
         />
       }
@@ -150,7 +138,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="space-y-3">
           {tariff.mode === 'flat' ? (
-            <FormField label={zh ? `单一电价 (${cur}/kWh)` : `Flat Rate (${cur}/kWh)`}>
+            <FormField label={t('settings.tariff.flatRateField', { cur })}>
               <input
                 className="input !h-9 !min-h-0 tabular-nums"
                 type="number"
@@ -165,8 +153,8 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
           ) : (
             <div className="space-y-2">
               <div className="grid grid-cols-[1fr_1fr_auto] gap-2 text-[11px] text-[var(--text-muted)] px-0.5">
-                <span>{zh ? '累计上限 kWh (0=无上限)' : 'Up to kWh (0=∞)'}</span>
-                <span>{zh ? `单价 (${cur}/kWh)` : `Rate (${cur}/kWh)`}</span>
+                <span>{t('settings.tariff.colUpTo')}</span>
+                <span>{t('settings.tariff.colRate', { cur })}</span>
                 <span className="w-9" />
               </div>
               {(tariff.tiers || []).map((tier, idx) => (
@@ -179,7 +167,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                     type="number"
                     step="1"
                     min="0"
-                    placeholder={zh ? '0 = 无上限' : '0 = unlimited'}
+                    placeholder={t('settings.tariff.unlimitedPlaceholder')}
                     value={tier.up_to_kwh}
                     onChange={(e) => {
                       const next = [...tariff.tiers]
@@ -192,7 +180,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                     type="number"
                     step="0.01"
                     min="0"
-                    placeholder={zh ? '单价' : 'Rate'}
+                    placeholder={t('settings.tariff.ratePlaceholder')}
                     value={tier.rate}
                     onChange={(e) => {
                       const next = [...tariff.tiers]
@@ -229,7 +217,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                 }
                 className="btn-secondary !h-9 !min-h-0 !py-0 px-3 text-xs"
               >
-                <Plus className="w-3.5 h-3.5" /> {zh ? '添加阶梯' : 'Add Tier'}
+                <Plus className="w-3.5 h-3.5" /> {t('settings.tariff.addTier')}
               </button>
             )}
             <button
@@ -248,10 +236,10 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold">
               <Calculator className="w-4 h-4 text-[var(--accent)]" />
-              <span>{zh ? '阶梯电价试算器' : 'Live Tariff Calculator'}</span>
+              <span>{t('settings.tariff.calcTitle')}</span>
             </div>
             <FluentBadge appearance="tint" color="brand">
-              {zh ? '实时本地预览' : 'Live'}
+              {t('settings.tariff.calcLive')}
             </FluentBadge>
           </div>
           <div className="flex items-center gap-2">
@@ -269,9 +257,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
           <div className="space-y-1.5 text-xs">
             {simResult.rows.length === 0 ? (
               <div className="text-[var(--text-muted)] text-[11px]">
-                {zh
-                  ? '输入大于 0 的电量即可实时预览各阶梯计费'
-                  : 'Enter kWh > 0 to preview tier breakdown'}
+                {t('settings.tariff.calcEmpty')}
               </div>
             ) : (
               simResult.rows.map((r, i) => (
@@ -283,7 +269,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                   <span>
                     {r.kwh.toFixed(1)} × {r.rate.toFixed(2)} ={' '}
                     <strong className="text-[var(--text)]">
-                      {fmtMoney(r.amount, cur)}
+                      {fmtMoney(r.amount, cur, lang)}
                     </strong>
                   </span>
                 </div>
@@ -292,10 +278,10 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
           </div>
           <div className="flex items-center justify-between pt-2 border-t border-[var(--border)] text-xs tabular-nums">
             <span className="text-[var(--text-muted)]">
-              {zh ? '试算总电费（保存前即时验证）' : 'Simulated Total'}
+              {t('settings.tariff.calcTotal')}
             </span>
             <span className="text-base font-bold text-amber-600 dark:text-amber-400">
-              {fmtMoney(simResult.total, cur)}
+              {fmtMoney(simResult.total, cur, lang)}
             </span>
           </div>
         </div>

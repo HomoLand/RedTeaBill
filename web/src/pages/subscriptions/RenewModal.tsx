@@ -1,6 +1,6 @@
 import React from 'react'
 import { RefreshCw } from 'lucide-react'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import { FluentInfoBar, FluentToggle } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
@@ -33,7 +33,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
   onSubmit,
   onClose,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
 
   const syncBaseFromPaid = (paidVal: number) => {
     if (!target || target.currency === baseCur) return
@@ -103,12 +103,12 @@ export const RenewModal: React.FC<RenewModalProps> = ({
     <Modal
       open={!!target}
       onClose={() => !busy && onClose()}
-      title={lang === 'zh' ? '记录续费并生成账单' : 'Record Renewal & Bill'}
+      title={t('subs.renew.title')}
       subtitle={
         target
-          ? `${target.name} · ${t(`cyc_${target.billing_cycle}`)} · ${
-              lang === 'zh' ? '当前到期' : 'Current due'
-            } ${target.next_renewal_date || '-'}`
+          ? `${target.name} · ${t(`cyc_${target.billing_cycle}`)} · ${t('subs.renew.currentDue')} ${
+              target.next_renewal_date || '-'
+            }`
           : undefined
       }
       maxWidth="max-w-lg"
@@ -129,11 +129,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
             className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-            <span>
-              {busy
-                ? t('renewing')
-                : lang === 'zh' ? '确认续费并入账' : 'Renew & Log Bill'}
-            </span>
+            <span>{busy ? t('renewing') : t('subs.renew.confirmBtn')}</span>
           </button>
         </div>
       }
@@ -142,22 +138,12 @@ export const RenewModal: React.FC<RenewModalProps> = ({
         <form id="renew-confirm-form" onSubmit={onSubmit} className="space-y-3.5 text-sm">
           <FluentInfoBar
             intent="info"
-            title={
-              lang === 'zh'
-                ? `顺延「${t(`cyc_${target.billing_cycle}`)}」并写入实付账单`
-                : `Advances 1 ${t(`cyc_${target.billing_cycle}`)} cycle & logs a bill`
-            }
-            message={
-              lang === 'zh'
-                ? '优惠与实付金额自动联动；默认不修改订阅原价，除非勾选下方同步开关。'
-                : 'Discount & paid amount stay in sync. Default renewal price stays unchanged unless toggled below.'
-            }
+            title={t('subs.renew.infoTitle', { cycle: t(`cyc_${target.billing_cycle}`) })}
+            message={t('subs.renew.infoMsg')}
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <FormField
-              label={lang === 'zh' ? `计划原价 (${target.currency})` : `List (${target.currency})`}
-            >
+            <FormField label={t('subs.renew.listLabel', { cur: target.currency })}>
               <input
                 className="input tabular-nums"
                 type="number"
@@ -167,9 +153,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                 onChange={(e) => handleListChange(e.target.value)}
               />
             </FormField>
-            <FormField
-              label={lang === 'zh' ? `优惠 / 抵扣 (${target.currency})` : `Discount (${target.currency})`}
-            >
+            <FormField label={t('subs.renew.discountLabel', { cur: target.currency })}>
               <input
                 className="input tabular-nums"
                 type="number"
@@ -179,9 +163,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                 onChange={(e) => handleDiscountChange(e.target.value)}
               />
             </FormField>
-            <FormField
-              label={lang === 'zh' ? `本次实付 (${target.currency})` : `Paid (${target.currency})`}
-            >
+            <FormField label={t('subs.renew.paidLabel', { cur: target.currency })}>
               <input
                 className="input tabular-nums font-semibold"
                 type="number"
@@ -196,14 +178,12 @@ export const RenewModal: React.FC<RenewModalProps> = ({
           {target.currency !== baseCur && (
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 p-3 space-y-2.5">
               <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                {lang === 'zh' ? '结算汇率锁定' : 'Locked Settlement FX'}
+                {t('bills.modal.fxTitle')}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                    {lang === 'zh'
-                      ? `结算汇率 (1 ${target.currency} = ? ${baseCur})`
-                      : `FX Rate (1 ${target.currency} = ? ${baseCur})`}
+                    {t('bills.modal.fxRateLabel', { from: target.currency, to: baseCur })}
                   </label>
                   <input
                     className="input h-8 tabular-nums text-xs"
@@ -216,7 +196,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                    {lang === 'zh' ? `实扣本币金额 (${baseCur})` : `Settled Amount (${baseCur})`}
+                    {t('bills.modal.fxBaseLabel', { cur: baseCur })}
                   </label>
                   <input
                     className="input h-8 tabular-nums text-xs font-semibold"
@@ -228,16 +208,12 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                   />
                 </div>
               </div>
-              <div className="text-[10.5px] text-[var(--text-muted)]">
-                {lang === 'zh'
-                  ? '默认按当前汇率锁定；如刷卡/支付宝实扣不同可直接改金额，入账后永不随汇率漂移。'
-                  : 'Locked at live rate by default; override if card settled differently. Never drifts later.'}
-              </div>
+              <div className="text-[10.5px] text-[var(--text-muted)]">{t('bills.modal.fxHint')}</div>
             </div>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <FormField label={lang === 'zh' ? '实付日期' : 'Paid Date'}>
+            <FormField label={t('bills.modal.paidDate')}>
               <input
                 className="input tabular-nums"
                 type="date"
@@ -245,22 +221,22 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                 onChange={(e) => onFormChange({ ...form, paid_date: e.target.value })}
               />
             </FormField>
-            <FormField label={lang === 'zh' ? '优惠说明（可选）' : 'Promo Note (optional)'}>
+            <FormField label={t('bills.modal.promoNote')}>
               <input
                 className="input"
                 value={form.promo_note}
                 onChange={(e) => onFormChange({ ...form, promo_note: e.target.value })}
-                placeholder={lang === 'zh' ? '例：BF20 / 支付宝立减' : 'e.g. BF20 / Cashback'}
+                placeholder={t('subs.renew.promoPh')}
               />
             </FormField>
           </div>
 
-          <FormField label={lang === 'zh' ? '备注（可选）' : 'Note (optional)'}>
+          <FormField label={t('subs.renew.noteLabel')}>
             <input
               className="input"
               value={form.notes}
               onChange={(e) => onFormChange({ ...form, notes: e.target.value })}
-              placeholder={lang === 'zh' ? '例：年付续费 / 信用卡自动扣款' : 'e.g. Annual renewal'}
+              placeholder={t('subs.renew.notePh')}
             />
           </FormField>
 
@@ -269,12 +245,8 @@ export const RenewModal: React.FC<RenewModalProps> = ({
               id="renew-update-default"
               checked={form.update_default_amount}
               onChange={(checked) => onFormChange({ ...form, update_default_amount: checked })}
-              label={lang === 'zh' ? '同步更新订阅默认续费价' : 'Update subscription default price'}
-              description={
-                lang === 'zh'
-                  ? '仅在永久涨价或换套餐时开启；临时折扣请保持关闭。'
-                  : 'Turn on only for permanent price changes; keep off for one-time promos.'
-              }
+              label={t('subs.renew.updateDefault')}
+              description={t('subs.renew.updateDefaultDesc')}
             />
           </div>
         </form>

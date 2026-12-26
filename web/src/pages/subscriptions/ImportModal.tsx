@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Upload, FileUp, X } from 'lucide-react'
 import { api } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import { FluentBadge, FluentInfoBar, type ToastFn } from '../../components/FluentUI'
 import { SegmentedControl } from '../../components/PagePrimitives'
@@ -21,7 +21,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   onImported,
   onToast,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [format, setFormat] = useState<'json' | 'csv'>('json')
   const [data, setData] = useState('')
@@ -45,7 +45,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       if (file.name.toLowerCase().endsWith('.csv')) setFormat('csv')
       else if (file.name.toLowerCase().endsWith('.json')) setFormat('json')
     } catch {
-      setErr(lang === 'zh' ? '读取文件失败，请重试' : 'Failed to read file')
+      setErr(t('subs.import.readFailed'))
     } finally {
       e.target.value = ''
     }
@@ -60,19 +60,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         body: JSON.stringify({ format, data }),
       })
       const count = res?.imported ?? 0
-      onToast?.(
-        lang === 'zh'
-          ? `批量导入完成：成功入账 ${count} 条资产`
-          : `Imported ${count} item${count === 1 ? '' : 's'}`,
-        'success',
-      )
+      onToast?.(t('subs.import.success', { count }), 'success')
       setData('')
       setFileName('')
       onClose()
       await onImported()
     } catch (e: any) {
-      setErr(e.message || (lang === 'zh' ? '导入失败，请检查格式' : 'Import failed'))
-      onToast?.(e.message || (lang === 'zh' ? '导入失败' : 'Import failed'), 'error')
+      setErr(e.message || t('subs.import.failed'))
+      onToast?.(e.message || t('subs.import.failedShort'), 'error')
     } finally {
       setBusy(false)
     }
@@ -83,11 +78,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       open={open}
       onClose={() => !busy && onClose()}
       title={t('importBtn')}
-      subtitle={
-        lang === 'zh'
-          ? '支持上传 .json / .csv 文件，或直接粘贴内容批量导入'
-          : 'Upload a .json / .csv file or paste raw data to import'
-      }
+      subtitle={t('subs.import.subtitle')}
       footer={
         <div className="flex items-center justify-end gap-2">
           <button
@@ -134,7 +125,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             className="btn-secondary h-9 text-xs"
           >
             <FileUp className="w-3.5 h-3.5" />
-            <span>{lang === 'zh' ? '选择本地文件 (.json / .csv)' : 'Choose file (.json / .csv)'}</span>
+            <span>{t('subs.import.chooseFile')}</span>
           </button>
         </div>
 
@@ -153,7 +144,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 setData('')
               }}
               className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-              aria-label="Clear file"
+              aria-label={t('subs.import.clearFile')}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -178,7 +169,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         {err && (
           <FluentInfoBar
             intent="error"
-            title={lang === 'zh' ? '导入失败' : 'Import error'}
+            title={t('subs.import.errorTitle')}
             message={err}
           />
         )}

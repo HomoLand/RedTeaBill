@@ -17,7 +17,7 @@ import {
   Layers,
 } from 'lucide-react'
 import { fmtMoney, fmtCurrencyUnit } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { FluentBadge, FluentSelect, EmptyState } from '../../components/FluentUI'
 import { KpiCard, SegmentedControl } from '../../components/PagePrimitives'
 import {
@@ -54,7 +54,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
   onEdit,
   onDelete,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const [cat, setCat] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [q, setQ] = useState('')
@@ -153,13 +153,13 @@ export const PlansTab: React.FC<PlansTabProps> = ({
     if (status === 'paused') {
       return (
         <FluentBadge color="warning" appearance="tint">
-          {lang === 'zh' ? '暂停' : 'Paused'}
+          {t('subs.plans.statusPaused')}
         </FluentBadge>
       )
     }
     return (
       <FluentBadge color="neutral" appearance="tint">
-        {lang === 'zh' ? '已停用' : 'Retired'}
+        {t('subs.plans.statusRetired')}
       </FluentBadge>
     )
   }
@@ -169,13 +169,13 @@ export const PlansTab: React.FC<PlansTabProps> = ({
       {/* Row 1: 3 Summary KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-stretch">
         <KpiCard
-          label={lang === 'zh' ? '固定月均摊' : 'Fixed Monthly'}
-          value={fmtMoney(plansSummary.activeMonthly, baseCur)}
+          label={t('subs.plans.kpiMonthly')}
+          value={fmtMoney(plansSummary.activeMonthly, baseCur, lang)}
           icon={Wallet}
-          sub={`${t('annualEst')}: ${fmtMoney(plansSummary.activeAnnual, baseCur)}`}
+          sub={`${t('annualEst')}: ${fmtMoney(plansSummary.activeAnnual, baseCur, lang)}`}
         />
         <KpiCard
-          label={lang === 'zh' ? '30 天内到期' : 'Expiring in 30d'}
+          label={t('subs.plans.kpiExpiring')}
           value={plansSummary.expiring30d}
           icon={CalendarClock}
           iconBgClass={plansSummary.urgent7d > 0 ? 'bg-red-500/12' : 'bg-amber-500/12'}
@@ -187,25 +187,20 @@ export const PlansTab: React.FC<PlansTabProps> = ({
           valueClassName={plansSummary.urgent7d > 0 ? 'text-red-500' : 'text-[var(--text)]'}
           sub={
             plansSummary.urgent7d > 0
-              ? lang === 'zh'
-                ? `其中 ${plansSummary.urgent7d} 项 7 天内紧急`
-                : `${plansSummary.urgent7d} urgent (≤7d)`
-              : lang === 'zh'
-              ? '暂无 7 天内紧急项'
-              : 'No urgent renewals (≤7d)'
+              ? t('subs.plans.kpiUrgentSub', { count: plansSummary.urgent7d })
+              : t('subs.plans.kpiNoUrgent')
           }
         />
         <KpiCard
-          label={lang === 'zh' ? '在用订阅数' : 'Active Plans'}
+          label={t('subs.plans.kpiActive')}
           value={plansSummary.counts.active}
           icon={Layers}
           iconBgClass="bg-blue-500/12"
           iconClassName="text-blue-600 dark:text-blue-400"
-          sub={
-            lang === 'zh'
-              ? `共 ${items.length} 项 · 自动续 ${plansSummary.autoRenewCount} 项`
-              : `${items.length} total · ${plansSummary.autoRenewCount} auto-renew`
-          }
+          sub={t('subs.plans.kpiActiveSub', {
+            total: items.length,
+            auto: plansSummary.autoRenewCount,
+          })}
         />
       </div>
 
@@ -222,7 +217,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
             className="btn-secondary h-9 text-xs !border-violet-500/40 !text-violet-600 dark:!text-violet-400 hover:!bg-violet-500/10"
           >
             <Sparkles className="w-4 h-4" />
-            <span>{lang === 'zh' ? 'AI 智能录入' : t('llmEntry')}</span>
+            <span>{t('llmEntry')}</span>
           </button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -270,7 +265,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
             <input
               className="input h-9 !pl-9 !pr-8"
-              placeholder={lang === 'zh' ? '输入即搜：名称、厂商、节点、备注或标签...' : t('search')}
+              placeholder={t('subs.plans.searchPlaceholder')}
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
@@ -279,7 +274,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                 type="button"
                 onClick={() => setQ('')}
                 className="p-1 rounded-md absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] cursor-pointer"
-                aria-label="Clear search"
+                aria-label={t('subs.plans.clearSearch')}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -291,10 +286,10 @@ export const PlansTab: React.FC<PlansTabProps> = ({
             onChange={setStatusFilter}
             className="shrink-0"
             items={[
-              { value: 'all', label: lang === 'zh' ? '全部' : 'All', count: plansSummary.counts.all },
-              { value: 'active', label: lang === 'zh' ? '在用' : 'Active', count: plansSummary.counts.active },
-              { value: 'paused', label: lang === 'zh' ? '暂停' : 'Paused', count: plansSummary.counts.paused },
-              { value: 'retired', label: lang === 'zh' ? '已停用' : 'Retired', count: plansSummary.counts.retired },
+              { value: 'all', label: t('subs.plans.statusAll'), count: plansSummary.counts.all },
+              { value: 'active', label: t('subs.plans.statusActive'), count: plansSummary.counts.active },
+              { value: 'paused', label: t('subs.plans.statusPaused'), count: plansSummary.counts.paused },
+              { value: 'retired', label: t('subs.plans.statusRetired'), count: plansSummary.counts.retired },
             ]}
           />
 
@@ -304,9 +299,9 @@ export const PlansTab: React.FC<PlansTabProps> = ({
             size="md"
             className="w-[168px] shrink-0"
             options={[
-              { value: 'date', label: lang === 'zh' ? '按下次续费日排序' : 'Sort: Renewal Date' },
-              { value: 'amount', label: lang === 'zh' ? '按月均摊金额排序' : 'Sort: Monthly Cost' },
-              { value: 'name', label: lang === 'zh' ? '按名称排序' : 'Sort: Name' },
+              { value: 'date', label: t('subs.plans.sortDate') },
+              { value: 'amount', label: t('subs.plans.sortAmount') },
+              { value: 'name', label: t('subs.plans.sortName') },
             ]}
           />
         </div>
@@ -314,9 +309,9 @@ export const PlansTab: React.FC<PlansTabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[var(--border)]/70 text-xs">
           <div className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
             <span>
-              {lang === 'zh' ? '当前筛选命中' : 'Showing'}{' '}
+              {t('subs.plans.showing')}{' '}
               <strong className="text-[var(--text)] tabular-nums">{filtered.length}</strong>{' '}
-              {lang === 'zh' ? '项' : 'items'}
+              {t('subs.plans.itemsUnit')}
             </span>
             {(cat !== 'all' || statusFilter !== 'all' || q.trim()) && (
               <button
@@ -324,25 +319,25 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                 onClick={resetFilters}
                 className="text-[var(--accent)] hover:underline cursor-pointer"
               >
-                {lang === 'zh' ? '重置筛选' : 'Clear filters'}
+                {t('subs.plans.clearFilters')}
               </button>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-4 tabular-nums">
             <div>
               <span className="text-[var(--text-muted)] mr-1.5">
-                {lang === 'zh' ? '月均摊小计' : 'Mo. Subtotal'}:
+                {t('subs.plans.subtotalMonthly')}:
               </span>
               <span className="font-bold text-[var(--accent)]">
-                {fmtMoney(subtotalMonthly, baseCur)}
+                {fmtMoney(subtotalMonthly, baseCur, lang)}
               </span>
             </div>
             <div>
               <span className="text-[var(--text-muted)] mr-1.5">
-                {lang === 'zh' ? '年化小计' : 'Annual Subtotal'}:
+                {t('subs.plans.subtotalAnnual')}:
               </span>
               <span className="font-bold text-[var(--text)]">
-                {fmtMoney(subtotalAnnual, baseCur)}
+                {fmtMoney(subtotalAnnual, baseCur, lang)}
               </span>
             </div>
           </div>
@@ -356,27 +351,25 @@ export const PlansTab: React.FC<PlansTabProps> = ({
             <thead className="bg-[var(--surface-2)]/80 text-xs text-[var(--text-muted)]">
               <tr>
                 <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">
-                  {lang === 'zh' ? '资产 / 厂商' : 'Asset / Vendor'}
+                  {t('subs.plans.colAsset')}
                 </th>
                 <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">
-                  {lang === 'zh' ? '分类' : 'Category'}
+                  {t('subs.plans.colCategory')}
                 </th>
                 <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">
-                  {lang === 'zh' ? '周期金额' : 'Cycle Amount'}
+                  {t('subs.plans.colAmount')}
                 </th>
                 <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">
-                  {lang === 'zh'
-                    ? `月均摊 (${fmtCurrencyUnit(baseCur, lang)})`
-                    : `Mo. (${fmtCurrencyUnit(baseCur, lang)})`}
+                  {t('subs.plans.colMonthly', { unit: fmtCurrencyUnit(baseCur, lang) })}
                 </th>
                 <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">
-                  {lang === 'zh' ? '下次续费' : 'Next Renewal'}
+                  {t('subs.plans.colNextRenewal')}
                 </th>
                 <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">
-                  {lang === 'zh' ? '关联实体' : 'Entity'}
+                  {t('subs.plans.colEntity')}
                 </th>
                 <th className="text-right px-4 py-2.5 font-medium whitespace-nowrap">
-                  {lang === 'zh' ? '操作' : 'Actions'}
+                  {t('subs.plans.colActions')}
                 </th>
               </tr>
             </thead>
@@ -397,17 +390,13 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                       icon={items.length === 0 ? Coffee : PackageOpen}
                       title={
                         items.length === 0
-                          ? lang === 'zh' ? '暂无订阅记录' : 'No subscriptions yet'
-                          : lang === 'zh' ? '没有符合当前筛选的资产' : 'No matching items'
+                          ? t('subs.plans.emptyTitle')
+                          : t('subs.plans.noMatchTitle')
                       }
                       description={
                         items.length === 0
-                          ? lang === 'zh'
-                            ? '点击左上角新增 VPS、域名或 AI 会员，或使用 AI 智能录入'
-                            : 'Add your first VPS, domain, or AI plan to get started'
-                          : lang === 'zh'
-                          ? '换个关键词或清空筛选条件试试看'
-                          : 'Try adjusting your search or filter'
+                          ? t('subs.plans.emptyDesc')
+                          : t('subs.plans.noMatchDesc')
                       }
                       action={
                         items.length === 0 ? (
@@ -416,7 +405,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                           </button>
                         ) : (
                           <button type="button" onClick={resetFilters} className="btn-secondary text-xs h-8">
-                            {lang === 'zh' ? '重置筛选' : 'Clear filters'}
+                            {t('subs.plans.clearFilters')}
                           </button>
                         )
                       }
@@ -456,7 +445,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                               appearance="tint"
                               className="!text-[10px] !px-1.5 !py-0 shrink-0 whitespace-nowrap"
                             >
-                              {lang === 'zh' ? '云同步' : 'Synced'}
+                              {t('subs.plans.syncedBadge')}
                             </FluentBadge>
                           )}
                           {it.status !== 'active' && (
@@ -481,14 +470,14 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                       </td>
                       <td className="px-3 py-2.5 text-right whitespace-nowrap tabular-nums">
                         <div className="font-semibold text-[13px] text-[var(--text)]">
-                          {fmtMoney(it.amount, it.currency)}
+                          {fmtMoney(it.amount, it.currency, lang)}
                         </div>
                         <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
                           {t(`cyc_${it.billing_cycle}`)}
                           {it.billing_cycle === 'custom' ? ` (${it.custom_cycle_months}m)` : ''}
                           {it.auto_renew && (
                             <span className="text-emerald-600 dark:text-emerald-400">
-                              {' '}· {lang === 'zh' ? '自动续' : 'Auto'}
+                              {' '}· {t('subs.plans.autoRenewShort')}
                             </span>
                           )}
                         </div>
@@ -497,16 +486,10 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                         <span
                           className="font-semibold text-[13px] text-[var(--text)]"
                           title={
-                            it.fx_locked
-                              ? lang === 'zh'
-                                ? '当前周期已实付锁定汇率'
-                                : 'Active cycle uses locked settlement FX'
-                              : lang === 'zh'
-                              ? '按当前实时汇率预估'
-                              : 'Estimated at live FX'
+                            it.fx_locked ? t('subs.plans.fxLockedHint') : t('subs.plans.fxLiveHint')
                           }
                         >
-                          {fmtMoney(it.monthly_base_cost, baseCur)}
+                          {fmtMoney(it.monthly_base_cost, baseCur, lang)}
                         </span>
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
@@ -541,7 +524,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                             {it.traffic_quota_gb > 0 && (
                               <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
                                 {it.traffic_quota_gb} GB ·{' '}
-                                {lang === 'zh' ? `${it.traffic_reset_day}日重置` : `r${it.traffic_reset_day}`}
+                                {t('subs.plans.resetDayShort', { day: it.traffic_reset_day })}
                               </div>
                             )}
                           </>
@@ -558,13 +541,13 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                             title={t('renew')}
                           >
                             <RefreshCw className="w-3 h-3" />
-                            <span>{lang === 'zh' ? '续费' : t('renew')}</span>
+                            <span>{t('subs.plans.renewShort')}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => onViewBills(it)}
                             className="!h-7 !min-h-0 w-7 !p-0 inline-flex items-center justify-center rounded-md hover:bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer transition-colors"
-                            title={lang === 'zh' ? '查看实付账单' : 'View Bills'}
+                            title={t('subs.plans.viewBills')}
                           >
                             <History className="w-3.5 h-3.5" />
                           </button>

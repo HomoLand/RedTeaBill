@@ -246,7 +246,7 @@ func NewSiliconFlow() *SiliconFlow {
 
 func (s *SiliconFlow) Meta() collector.ProviderMeta {
 	return collector.ProviderMeta{
-		Provider: "siliconflow", DisplayName: "硅基流动 (SiliconFlow)", Category: "ai",
+		Provider: "siliconflow", DisplayName: "SiliconFlow", DisplayNameZh: "硅基流动 (SiliconFlow)", Category: "ai",
 		Description: "API account balance (CNY)",
 		DescZh:      "API 账户可用余额（CNY）",
 		Fields: []collector.FieldSchema{

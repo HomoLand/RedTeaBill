@@ -3,7 +3,7 @@ import { Server } from 'lucide-react'
 import { FluentInfoBar } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import type { NotifyFn, TrafficSourceSettings } from './types'
 
 interface TrafficSourceCardProps {
@@ -23,8 +23,7 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
   onChanged,
   notify,
 }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const [saving, setSaving] = useState(false)
 
   const mode = trafficCfg.mode || 'provider_first'
@@ -33,24 +32,18 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
   const modeOptions = [
     {
       value: 'provider_first',
-      title: zh ? '云厂 / 面板 API 优先' : 'Provider / Panel First',
-      desc: zh
-        ? '优先使用公有云流量包及 VirtFusion / Virtualizor 等 VPS 面板 API，其余节点由 Prometheus 补齐。'
-        : 'Prefer cloud traffic quotas and VirtFusion / Virtualizor APIs, falling back to Prometheus.',
+      title: t('settings.traffic.modeProviderFirstTitle'),
+      desc: t('settings.traffic.modeProviderFirstDesc'),
     },
     {
       value: 'prometheus_only',
-      title: zh ? '仅 Prometheus' : 'Prometheus Only',
-      desc: zh
-        ? '全部统一按节点网卡指标从 Prometheus 统计。'
-        : 'Track all VPS traffic exclusively from Prometheus node metrics.',
+      title: t('settings.traffic.modePromOnlyTitle'),
+      desc: t('settings.traffic.modePromOnlyDesc'),
     },
     {
       value: 'provider_only',
-      title: zh ? '仅云厂 / 面板 API' : 'Provider / Panel Only',
-      desc: zh
-        ? '仅展示公有云与 VPS 面板 API 同步的流量，不查询 Prometheus。'
-        : 'Show only traffic synced from cloud and VPS panel APIs without querying Prometheus.',
+      title: t('settings.traffic.modeProviderOnlyTitle'),
+      desc: t('settings.traffic.modeProviderOnlyDesc'),
     },
   ]
 
@@ -68,12 +61,9 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
         // Best-effort refresh when external Prometheus is disabled or unreachable
       }
       onChanged()
-      notify(zh ? 'VPS 流量采集策略已保存' : 'Traffic collection settings saved', 'success')
+      notify(t('settings.traffic.saved'), 'success')
     } catch (e: any) {
-      notify(
-        e.message || (zh ? '保存流量采集策略失败' : 'Failed to save traffic settings'),
-        'error'
-      )
+      notify(e.message || t('settings.traffic.saveFailed'), 'error')
     } finally {
       setSaving(false)
     }
@@ -82,12 +72,8 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
   return (
     <SectionCard
       icon={Server}
-      title={zh ? 'VPS 流量采集' : 'VPS Traffic Collection'}
-      subtitle={
-        zh
-          ? '管理云厂流量包 API 与外部 Prometheus 节点流量的取数优先级。'
-          : 'Control priority between cloud provider traffic quotas and Prometheus.'
-      }
+      title={t('settings.traffic.title')}
+      subtitle={t('settings.traffic.subtitle')}
       bodyClassName="space-y-4 text-xs"
     >
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -120,21 +106,11 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
           {!promEnabled && (
             <FluentInfoBar
               intent="info"
-              title={zh ? '尚未启用外部 Prometheus' : 'External Prometheus Disabled'}
-              message={
-                zh
-                  ? '请在上方「外部只读 Prometheus」卡片开启连接后同步 VPS 节点流量。'
-                  : 'Enable the external Prometheus connection above to sync VPS traffic.'
-              }
+              title={t('settings.traffic.promDisabledTitle')}
+              message={t('settings.traffic.promDisabledMsg')}
             />
           )}
-          <FormField
-            label={
-              zh
-                ? 'VPS 出站 PromQL ({{node}}, {{window}})'
-                : 'VPS TX PromQL ({{node}}, {{window}})'
-            }
-          >
+          <FormField label={t('settings.traffic.txLabel')}>
             <input
               className="input !h-9 !min-h-0 font-mono text-[11px]"
               value={trafficCfg.vps_tx_expr}
@@ -143,13 +119,7 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
               }
             />
           </FormField>
-          <FormField
-            label={
-              zh
-                ? 'VPS 入站 PromQL ({{node}}, {{window}})'
-                : 'VPS RX PromQL ({{node}}, {{window}})'
-            }
-          >
+          <FormField label={t('settings.traffic.rxLabel')}>
             <input
               className="input !h-9 !min-h-0 font-mono text-[11px]"
               value={trafficCfg.vps_rx_expr}
@@ -163,9 +133,7 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
 
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
         <span className="text-[11px] text-[var(--text-muted)]">
-          {zh
-            ? '保存后「用量与资源 → VPS 月流量」将按新策略汇总展示。'
-            : 'Usage & Quotas → VPS Traffic will immediately reflect this strategy.'}
+          {t('settings.traffic.footerHint')}
         </span>
         <button
           type="button"

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Plus, Sparkles, ChevronDown, ChevronUp, ImagePlus, X } from 'lucide-react'
 import { api, fmtBytes, fmtMoney } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import {
   FluentStepper,
@@ -51,7 +51,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
   onSaved,
   onToast,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [text, setText] = useState('')
   const [images, setImages] = useState<AttachedImage[]>([])
@@ -105,23 +105,13 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
 
       const remaining = Math.max(0, MAX_LLM_IMAGES - images.length)
       if (remaining <= 0) {
-        onToast?.(
-          lang === 'zh'
-            ? `最多添加 ${MAX_LLM_IMAGES} 张截图`
-            : `Maximum ${MAX_LLM_IMAGES} screenshots allowed`,
-          'warning',
-        )
+        onToast?.(t('subs.llm.maxImages', { max: MAX_LLM_IMAGES }), 'warning')
         return
       }
 
       const toProcess = validFiles.slice(0, remaining)
       if (validFiles.length > remaining) {
-        onToast?.(
-          lang === 'zh'
-            ? `超出上限，已截取前 ${remaining} 张截图`
-            : `Only added the first ${remaining} screenshot(s) (max ${MAX_LLM_IMAGES})`,
-          'warning',
-        )
+        onToast?.(t('subs.llm.trimmedImages', { count: remaining }), 'warning')
       }
 
       const prepared: AttachedImage[] = []
@@ -132,17 +122,12 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
             f,
             f instanceof File && f.name
               ? f.name
-              : lang === 'zh'
-              ? `截图 ${images.length + prepared.length + 1}`
-              : `screenshot-${images.length + prepared.length + 1}`,
+              : t('subs.llm.screenshotName', { index: images.length + prepared.length + 1 }),
+            lang,
           )
           prepared.push(att)
         } catch (e: any) {
-          onToast?.(
-            e.message ||
-              (lang === 'zh' ? '仅支持 PNG / JPEG / WebP / GIF 截图' : 'Only PNG/JPEG/WebP/GIF supported'),
-            'error',
-          )
+          onToast?.(e.message || t('subs.llm.invalidType'), 'error')
         }
       }
 
@@ -204,18 +189,9 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
       )
       setUpdateDefault(Boolean(res?.update_default_amount))
       setStep('review')
-      onToast?.(
-        routedAction === 'add_bill'
-          ? lang === 'zh'
-            ? '已识别为现有订阅付款，推荐记入实付账单'
-            : 'Matched existing subscription — routed to Bills'
-          : lang === 'zh'
-          ? '未匹配到现有订阅，推荐新增订阅计划'
-          : 'No existing match — routed to New Subscription',
-        'success',
-      )
+      onToast?.(routedAction === 'add_bill' ? t('subs.llm.routedBill') : t('subs.llm.routedSub'), 'success')
     } catch (e: any) {
-      setErr(e.message || 'Parse failed')
+      setErr(e.message || t('subs.llm.parseFailed'))
     } finally {
       setBusy(false)
     }
@@ -300,12 +276,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
     if (action === 'add_bill') {
       const draft = resolveBillDraft()
       if (!draft.title && !draft.subscription_id) {
-        onToast?.(
-          lang === 'zh'
-            ? '缺少账单项目名称，请点击「填入账单表单编辑」补全'
-            : 'Title required — edit in form',
-          'warning',
-        )
+        onToast?.(t('subs.llm.billTitleRequired'), 'warning')
         return
       }
       setSaving(true)
@@ -323,29 +294,21 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               update_default_amount: updateDefault,
             }),
           })
-          const newDate = res?.subscription?.next_renewal_date || ''
-          onToast?.(
-            lang === 'zh'
-              ? `已写入账单「${draft.title}」并顺延续费日至 ${newDate || '已更新'}`
-              : `Logged bill "${draft.title}" & renewed → ${newDate || 'updated'}`,
-            'success',
-          )
+          const newDate = res?.subscription?.next_renewal_date || t('subs.renewUpdated')
+          onToast?.(t('subs.llm.billSavedRenewed', { title: draft.title, date: newDate }), 'success')
         } else {
           await api('/api/v1/bills', {
             method: 'POST',
             body: JSON.stringify(draft),
           })
-          onToast?.(
-            lang === 'zh' ? `已写入实付账单「${draft.title}」` : `Saved bill "${draft.title}"`,
-            'success',
-          )
+          onToast?.(t('subs.llm.billSaved', { title: draft.title }), 'success')
         }
         setText('')
         setImages([])
         onClose()
         await onSaved('bills')
       } catch (e: any) {
-        onToast?.(e.message || (lang === 'zh' ? '写入账单失败' : 'Failed to save bill'), 'error')
+        onToast?.(e.message || t('subs.llm.billSaveFailed'), 'error')
       } finally {
         setSaving(false)
       }
@@ -354,12 +317,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
 
     const name = String(result.name || '').trim()
     if (!name) {
-      onToast?.(
-        lang === 'zh'
-          ? '缺少资产名称，请点击「填入订阅表单编辑」补全'
-          : 'Name is required — click Edit to complete',
-        'warning',
-      )
+      onToast?.(t('subs.llm.subNameRequired'), 'warning')
       return
     }
     setSaving(true)
@@ -382,16 +340,13 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
         method: 'POST',
         body: JSON.stringify(payload),
       })
-      onToast?.(
-        lang === 'zh' ? `已直接新增订阅「${name}」` : `Added subscription "${name}"`,
-        'success',
-      )
+      onToast?.(t('subs.llm.subSaved', { name }), 'success')
       setText('')
       setImages([])
       onClose()
       await onSaved('plans')
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '保存失败' : 'Save failed'), 'error')
+      onToast?.(e.message || t('subs.saveFailed'), 'error')
     } finally {
       setSaving(false)
     }
@@ -401,21 +356,21 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
 
   const subPreviewFields = result
     ? [
-        { label: lang === 'zh' ? '资产名称' : 'Name', value: result.name },
-        { label: lang === 'zh' ? '厂商' : 'Vendor', value: result.vendor },
+        { label: t('subs.llm.preview.name'), value: result.name },
+        { label: t('subs.llm.preview.vendor'), value: result.vendor },
         {
-          label: lang === 'zh' ? '分类' : 'Category',
+          label: t('subs.llm.preview.category'),
           value: result.category ? t(`cat_${result.category}`) : undefined,
         },
         {
-          label: lang === 'zh' ? '周期金额' : 'Amount',
+          label: t('subs.llm.preview.amount'),
           value:
             result.amount !== undefined
-              ? fmtMoney(Number(result.amount) || 0, result.currency || 'USD')
+              ? fmtMoney(Number(result.amount) || 0, result.currency || 'USD', lang)
               : undefined,
         },
         {
-          label: lang === 'zh' ? '续费周期' : 'Cycle',
+          label: t('subs.llm.preview.cycle'),
           value: result.billing_cycle
             ? `${t(`cyc_${result.billing_cycle}`)}${
                 result.billing_cycle === 'custom' && result.custom_cycle_months
@@ -424,17 +379,16 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               }`
             : undefined,
         },
-        { label: lang === 'zh' ? '下次续费日' : 'Next Renewal', value: result.next_renewal_date },
-        { label: lang === 'zh' ? '关联实体' : 'Linked Entity', value: result.linked_entity },
+        { label: t('subs.llm.preview.nextRenewal'), value: result.next_renewal_date },
+        { label: t('subs.llm.preview.linkedEntity'), value: result.linked_entity },
         {
-          label: lang === 'zh' ? '流量配额' : 'Traffic Quota',
+          label: t('subs.llm.preview.trafficQuota'),
           value:
             result.traffic_quota_gb && result.traffic_quota_gb > 0
-              ? `${result.traffic_quota_gb} GB / ${
-                  lang === 'zh'
-                    ? `每月 ${result.traffic_reset_day || 1} 日重置`
-                    : `reset d${result.traffic_reset_day || 1}`
-                }`
+              ? t('subs.llm.preview.trafficReset', {
+                  gb: result.traffic_quota_gb,
+                  day: result.traffic_reset_day || 1,
+                })
               : undefined,
         },
       ].filter((f) => f.value !== undefined && f.value !== null && String(f.value).trim() !== '')
@@ -444,12 +398,8 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
     <Modal
       open={open}
       onClose={() => !busy && !saving && onClose()}
-      title={lang === 'zh' ? 'AI 智能录入' : t('llmEntry')}
-      subtitle={
-        lang === 'zh'
-          ? '支持文字描述与账单截图：自动匹配现有订阅或新增计划'
-          : 'Text or screenshots: auto-routes existing subscriptions to Bills and new ones to Plans'
-      }
+      title={t('llmEntry')}
+      subtitle={t('subs.llm.subtitle')}
       footer={
         step === 'input' ? (
           <div className="flex w-full items-center justify-end gap-2">
@@ -468,11 +418,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
             >
               <Sparkles className={`w-4 h-4 ${busy ? 'animate-pulse' : ''}`} />
-              <span>
-                {busy
-                  ? lang === 'zh' ? '正在识别...' : 'Parsing...'
-                  : lang === 'zh' ? '开始智能识别' : 'Parse with LLM'}
-              </span>
+              <span>{busy ? t('subs.llm.parsing') : t('subs.llm.parseBtn')}</span>
             </button>
           </div>
         ) : (
@@ -483,7 +429,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               disabled={saving}
               className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
             >
-              {lang === 'zh' ? '上一步' : 'Back'}
+              {t('subs.llm.back')}
             </button>
             <div className="flex items-center gap-2">
               <button
@@ -492,9 +438,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                 disabled={saving}
                 className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
               >
-                {action === 'add_bill'
-                  ? lang === 'zh' ? '填入账单表单编辑' : 'Edit in Bill Form'
-                  : lang === 'zh' ? '填入订阅表单编辑' : 'Edit in Sub Form'}
+                {action === 'add_bill' ? t('subs.llm.editBillBtn') : t('subs.llm.editSubBtn')}
               </button>
               <button
                 type="button"
@@ -507,8 +451,8 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                   {saving
                     ? t('loading')
                     : action === 'add_bill'
-                    ? lang === 'zh' ? '直接写入账单' : 'Save Bill'
-                    : lang === 'zh' ? '直接新增订阅' : 'Add Subscription'}
+                    ? t('subs.llm.saveBillBtn')
+                    : t('subs.llm.saveSubBtn')}
                 </span>
               </button>
             </div>
@@ -519,8 +463,8 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
       <div className="space-y-4">
         <FluentStepper
           steps={[
-            { key: 'input', label: lang === 'zh' ? '输入或贴图' : 'Text or Screenshot' },
-            { key: 'review', label: lang === 'zh' ? '核对并入库' : 'Review & Save' },
+            { key: 'input', label: t('subs.llm.stepInput') },
+            { key: 'review', label: t('subs.llm.stepReview') },
           ]}
           currentIndex={step === 'input' ? 0 : 1}
         />
@@ -552,22 +496,14 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
           >
             <FluentInfoBar
               intent="info"
-              title={lang === 'zh' ? '智能识别与自动路由' : 'Multimodal recognition & routing'}
-              message={
-                lang === 'zh'
-                  ? '可粘贴账单邮件文字，或直接 Ctrl+V / 拖拽上传最多 4 张扣款截图。已匹配现有订阅自动记入「实付账单」，否则「新增订阅计划」。'
-                  : 'Paste billing text or drop/paste up to 4 receipt screenshots. Existing services route to Bills; new ones create a Subscription.'
-              }
+              title={t('subs.llm.infoTitle')}
+              message={t('subs.llm.infoDesc')}
             />
 
             <textarea
               className="input"
               rows={4}
-              placeholder={
-                lang === 'zh'
-                  ? '可只粘贴截图，或补充说明：\n例 1：昨天续费 GreenCloud 东京 VPS，用黑五码实付 20 USD\n例 2：新开通 Cursor Pro，每月 20 USD'
-                  : 'Attach screenshots alone, or add text:\nEx 1: Renewed GreenCloud Tokyo VPS for $20 with promo BF20\nEx 2: Started Cursor Pro, $20/month'
-              }
+              placeholder={t('subs.llm.placeholder')}
               value={text}
               onChange={(e) => setText(e.target.value)}
             />
@@ -595,12 +531,10 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                       className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
                     >
                       <ImagePlus className="w-3.5 h-3.5" />
-                      <span>{lang === 'zh' ? '添加截图' : 'Add Screenshot'}</span>
+                      <span>{t('subs.llm.addScreenshot')}</span>
                     </button>
                     <span className="text-[11px] text-[var(--text-muted)]">
-                      {lang === 'zh'
-                        ? `最多 ${MAX_LLM_IMAGES} 张 · 支持 Ctrl+V 粘贴或拖拽`
-                        : `Max ${MAX_LLM_IMAGES} · Ctrl+V paste or drag & drop`}
+                      {t('subs.llm.screenshotHint', { max: MAX_LLM_IMAGES })}
                     </span>
                   </div>
 
@@ -615,7 +549,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                       }}
                       className="text-xs text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                     >
-                      {lang === 'zh' ? '清空内容' : 'Clear'}
+                      {t('subs.llm.clearContent')}
                     </button>
                   )}
                 </div>
@@ -636,7 +570,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                           <button
                             type="button"
                             onClick={() => removeImage(img.id)}
-                            aria-label={lang === 'zh' ? '移除截图' : 'Remove screenshot'}
+                            aria-label={t('subs.llm.removeScreenshot')}
                             className="absolute top-0.5 right-0.5 h-5 w-5 rounded-full bg-black/70 text-white inline-flex items-center justify-center hover:bg-red-600 transition-colors cursor-pointer"
                           >
                             <X className="w-3 h-3" />
@@ -652,11 +586,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                <span>
-                  {lang === 'zh'
-                    ? '当前模型未开启多模态视觉识别，如需识图请前往「系统设置 → AI 智能录入」开启'
-                    : 'Vision is disabled for the current model. Enable it in Settings → AI Smart Entry to attach screenshots.'}
-                </span>
+                <span>{t('subs.llm.visionDisabled')}</span>
                 {text && (
                   <button
                     type="button"
@@ -668,7 +598,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                     }}
                     className="text-xs text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer shrink-0"
                   >
-                    {lang === 'zh' ? '清空内容' : 'Clear'}
+                    {t('subs.llm.clearContent')}
                   </button>
                 )}
               </div>
@@ -677,7 +607,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
             {err && (
               <FluentInfoBar
                 intent="error"
-                title={lang === 'zh' ? '解析失败' : 'Parse failed'}
+                title={t('subs.llm.parseFailed')}
                 message={err}
               />
             )}
@@ -688,32 +618,32 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
           const matched = result.matched_subscription
           const billDraft = resolveBillDraft()
           const billPreviewFields = [
-            { label: lang === 'zh' ? '账单项目' : 'Title', value: billDraft.title },
-            { label: lang === 'zh' ? '厂商' : 'Vendor', value: billDraft.vendor },
+            { label: t('subs.llm.preview.billTitle'), value: billDraft.title },
+            { label: t('subs.llm.preview.vendor'), value: billDraft.vendor },
             {
-              label: lang === 'zh' ? '原价' : 'List Amount',
-              value: billDraft.list_amount > 0 ? fmtMoney(billDraft.list_amount, billDraft.currency) : '—',
+              label: t('bills.modal.listAmount'),
+              value: billDraft.list_amount > 0 ? fmtMoney(billDraft.list_amount, billDraft.currency, lang) : '—',
             },
             {
-              label: lang === 'zh' ? '优惠 / 抵扣' : 'Discount',
-              value: billDraft.discount_amount > 0 ? `-${fmtMoney(billDraft.discount_amount, billDraft.currency)}` : '—',
+              label: t('bills.modal.discount'),
+              value: billDraft.discount_amount > 0 ? `-${fmtMoney(billDraft.discount_amount, billDraft.currency, lang)}` : '—',
             },
             {
-              label: lang === 'zh' ? '实付金额' : 'Paid Amount',
-              value: fmtMoney(billDraft.paid_amount, billDraft.currency),
+              label: t('bills.modal.paidAmount'),
+              value: fmtMoney(billDraft.paid_amount, billDraft.currency, lang),
             },
             ...(billDraft.usage_kwh > 0
               ? [
                   {
-                    label: lang === 'zh' ? '耗电量' : 'Usage',
+                    label: t('subs.llm.preview.usage'),
                     value: `${billDraft.usage_kwh.toFixed(1)} kWh`,
                   },
                 ]
               : []),
-            { label: lang === 'zh' ? '实付日期' : 'Paid Date', value: billDraft.paid_date },
-            { label: lang === 'zh' ? '优惠说明' : 'Promo Note', value: billDraft.promo_note || '—' },
+            { label: t('bills.modal.paidDate'), value: billDraft.paid_date },
+            { label: t('bills.colNotes'), value: billDraft.promo_note || '—' },
             {
-              label: lang === 'zh' ? '服务周期' : 'Period',
+              label: t('bills.colPeriod'),
               value:
                 billDraft.period_start && billDraft.period_end
                   ? `${billDraft.period_start} → ${billDraft.period_end}`
@@ -726,33 +656,22 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               {matched ? (
                 <FluentInfoBar
                   intent="success"
-                  title={
-                    lang === 'zh'
-                      ? `已匹配现有订阅「${matched.name}」→ 推荐记入实付账单`
-                      : `Matched "${matched.name}" → Recommended: Add Bill`
-                  }
+                  title={t('subs.llm.matchedTitle', { name: matched.name })}
                   message={
                     <span className="tabular-nums">
                       {result.match_reason ? `${result.match_reason} · ` : ''}
-                      {lang === 'zh'
-                        ? `默认 ${fmtMoney(matched.amount, matched.currency)} / ${t(`cyc_${matched.billing_cycle}`)}`
-                        : `Default ${fmtMoney(matched.amount, matched.currency)} / ${t(`cyc_${matched.billing_cycle}`)}`}
+                      {t('subs.llm.matchedDefault', {
+                        amount: fmtMoney(matched.amount, matched.currency, lang),
+                        cycle: t(`cyc_${matched.billing_cycle}`),
+                      })}
                     </span>
                   }
                 />
               ) : (
                 <FluentInfoBar
                   intent="info"
-                  title={
-                    lang === 'zh'
-                      ? '未在当前订阅中找到匹配项 → 推荐新增订阅计划'
-                      : 'No existing match found → Recommended: New Subscription'
-                  }
-                  message={
-                    lang === 'zh'
-                      ? '可直接新增为周期订阅，也可手动切换为「记入实付账单」。'
-                      : 'Create as a recurring subscription, or switch to Add Bill below.'
-                  }
+                  title={t('subs.llm.unmatchedTitle')}
+                  message={t('subs.llm.unmatchedDesc')}
                 />
               )}
 
@@ -762,15 +681,13 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                     value={action}
                     onChange={setAction}
                     items={[
-                      { value: 'create_subscription', label: lang === 'zh' ? '新增订阅计划' : 'New Subscription' },
-                      { value: 'add_bill', label: lang === 'zh' ? '记入实付账单' : 'Add Bill' },
+                      { value: 'create_subscription', label: t('subs.llm.actionNewSub') },
+                      { value: 'add_bill', label: t('subs.llm.actionAddBill') },
                     ]}
                   />
                   {images.length > 0 && (
                     <FluentBadge color="violet" appearance="tint">
-                      {lang === 'zh'
-                        ? `已结合 ${images.length} 张截图`
-                        : `With ${images.length} screenshot${images.length > 1 ? 's' : ''}`}
+                      {t('subs.llm.withScreenshots', { count: images.length })}
                     </FluentBadge>
                   )}
                 </div>
@@ -783,12 +700,12 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                   {showRaw ? (
                     <>
                       <ChevronUp className="w-3.5 h-3.5" />
-                      <span>{lang === 'zh' ? '隐藏原始 JSON' : 'Hide raw JSON'}</span>
+                      <span>{t('subs.llm.hideRaw')}</span>
                     </>
                   ) : (
                     <>
                       <ChevronDown className="w-3.5 h-3.5" />
-                      <span>{lang === 'zh' ? '查看原始 JSON' : 'Show raw JSON'}</span>
+                      <span>{t('subs.llm.showRaw')}</span>
                     </>
                   )}
                 </button>
@@ -797,7 +714,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               <div className="space-y-3 border border-[var(--border)] rounded-xl p-4 bg-[var(--surface-2)]/50">
                 {action === 'add_bill' ? (
                   <>
-                    <FormField label={lang === 'zh' ? '关联订阅' : 'Linked Subscription'}>
+                    <FormField label={t('bills.modal.linkedSub')}>
                       <FluentSelect
                         value={matchedSubId}
                         onChange={(val) => {
@@ -808,7 +725,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                           }
                         }}
                         options={[
-                          { value: 'standalone', label: lang === 'zh' ? '独立账单（不关联订阅）' : 'Standalone (no subscription)' },
+                          { value: 'standalone', label: t('bills.modal.standaloneOption') },
                           ...items.map((it) => ({ value: it.id, label: it.name })),
                         ]}
                       />
@@ -820,13 +737,13 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                           id="llm-advance-renewal"
                           checked={advanceRenewal}
                           onChange={setAdvanceRenewal}
-                          label={lang === 'zh' ? '同时顺延该订阅的下次续费日' : 'Advance next renewal date'}
+                          label={t('subs.llm.advanceRenewal')}
                         />
                         <FluentToggle
                           id="llm-update-default"
                           checked={updateDefault}
                           onChange={setUpdateDefault}
-                          label={lang === 'zh' ? '同步更新订阅默认续费价' : 'Update default subscription price'}
+                          label={t('subs.llm.updateDefault')}
                         />
                       </div>
                     )}
@@ -849,13 +766,11 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                   <>
                     <div className="flex items-center gap-2">
                       <FluentBadge color="violet" appearance="tint">
-                        {lang === 'zh' ? '订阅预览' : 'Subscription Preview'}
+                        {t('subs.llm.subPreview')}
                       </FluentBadge>
                       {typeof result.auto_renew === 'boolean' && (
                         <FluentBadge color={result.auto_renew ? 'success' : 'neutral'} appearance="outline">
-                          {result.auto_renew
-                            ? lang === 'zh' ? '自动续费' : 'Auto-renew'
-                            : lang === 'zh' ? '手动续费' : 'Manual'}
+                          {result.auto_renew ? t('subs.llm.autoRenew') : t('subs.llm.manualRenew')}
                         </FluentBadge>
                       )}
                     </div>
@@ -877,7 +792,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                     {Array.isArray(result.tags) && result.tags.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[10px] text-[var(--text-muted)]">
-                          {lang === 'zh' ? '标签:' : 'Tags:'}
+                          {t('subs.llm.tagsLabel')}
                         </span>
                         {result.tags.map((tag) => (
                           <FluentBadge key={tag} color="neutral" appearance="tint">
@@ -891,7 +806,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
 
                 {result.notes && (
                   <div className="text-xs text-[var(--text-muted)] bg-[var(--surface)] rounded-lg border border-[var(--border)] px-3 py-2">
-                    <span className="font-medium text-[var(--text)]">{lang === 'zh' ? '备注：' : 'Notes: '}</span>
+                    <span className="font-medium text-[var(--text)]">{t('subs.llm.notesPrefix')}</span>
                     {result.notes}
                   </div>
                 )}

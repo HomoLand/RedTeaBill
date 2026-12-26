@@ -4,7 +4,7 @@ import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { InfraSection, PageKey, SettingsSection } from '../../components/Layout'
 import { fmtDateTime, fmtMoney, safeJsonParse } from '../../lib/api'
-import { Lang } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 
 const POST_PAID_PROVIDERS = new Set(['aws', 'gcp', 'azure', 'hetzner', 'cloudflare'])
 
@@ -19,17 +19,13 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
   cloudAccounts,
   onNavigate,
 }) => {
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
 
   return (
     <SectionCard
       icon={Cloud}
-      title={zh ? '公有云账号' : 'Cloud Accounts'}
-      subtitle={
-        zh
-          ? '完整展示所有已同步公有云账号的余额、赠金/代金券、当月消耗、分服务明细与流量包余量。'
-          : 'Full view of balances, credits/vouchers, MTD spend, top services, and traffic quotas across synced cloud accounts.'
-      }
+      title={t('infra.cloud.title')}
+      subtitle={t('infra.cloud.subtitle')}
       action={
         <button
           type="button"
@@ -37,26 +33,22 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
           className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
         >
           <Settings2 className="w-3.5 h-3.5" />
-          <span>{zh ? '管理数据源' : 'Manage Sources'}</span>
+          <span>{t('infra.cloud.manageSources')}</span>
         </button>
       }
     >
       {cloudAccounts.length === 0 ? (
         <EmptyState
           icon={Cloud}
-          title={zh ? '暂无公有云账号快照' : 'No cloud account snapshots'}
-          description={
-            zh
-              ? '前往「系统设置 → 数据源接入」连接 AWS、GCP、阿里云、腾讯云、华为云、天翼云、Azure 或 Cloudflare 即可查看详情。'
-              : 'Go to Settings → Data Sources to connect AWS, GCP, Aliyun, Tencent, Huawei, CTYun, Azure, or Cloudflare.'
-          }
+          title={t('infra.cloud.emptyTitle')}
+          description={t('infra.cloud.emptyDesc')}
           action={
             <button
               type="button"
               onClick={() => onNavigate('settings', 'sources')}
               className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
             >
-              {zh ? '前往接入数据源' : 'Connect Source'}
+              {t('infra.cloud.connectAction')}
             </button>
           }
         />
@@ -98,10 +90,8 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                     </div>
                     <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5 truncate">
                       {acc.synced_at
-                        ? `${zh ? '同步于 ' : 'Synced '}${fmtDateTime(acc.synced_at)}`
-                        : zh
-                          ? '待同步'
-                          : 'Pending'}
+                        ? t('infra.cloud.syncedAt', { time: fmtDateTime(acc.synced_at) })
+                        : t('infra.cloud.pending')}
                     </div>
                   </div>
                   <FluentBadge
@@ -117,7 +107,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                 <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-[var(--border)]/70">
                   <div className="min-w-0 space-y-0.5">
                     <div className="text-[11px] leading-4 text-[var(--text-muted)]">
-                      {zh ? '可用余额' : 'Balance'}
+                      {t('infra.cloud.balance')}
                     </div>
                     {isPostPaidZero ? (
                       <div className="text-base leading-6 font-semibold text-[var(--text-muted)] tabular-nums">
@@ -125,36 +115,33 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                       </div>
                     ) : (
                       <div className="text-base leading-6 font-bold text-emerald-600 dark:text-emerald-400 tabular-nums truncate">
-                        {fmtMoney(balance, cur)}
+                        {fmtMoney(balance, cur, lang)}
                       </div>
                     )}
                     {showCashCreditSplit ? (
                       <div
                         className="h-4 text-[10.5px] leading-4 tabular-nums truncate text-[var(--text-muted)]"
-                        title={
-                          zh
-                            ? `现金 ${fmtMoney(cash, cur)} · 含赠金 ${fmtMoney(credit, cur)}`
-                            : `Cash ${fmtMoney(cash, cur)} · Credits ${fmtMoney(credit, cur)}`
-                        }
+                        title={t('infra.cloud.cashAndCreditsTitle', {
+                          cash: fmtMoney(cash, cur, lang),
+                          credit: fmtMoney(credit, cur, lang),
+                        })}
                       >
-                        {zh ? '现金 ' : 'Cash '}
-                        {fmtMoney(cash, cur)} ·{' '}
+                        {t('infra.cloud.cashPrefix')}
+                        {fmtMoney(cash, cur, lang)} ·{' '}
                         <span className="text-amber-600 dark:text-amber-400">
-                          {zh ? '含赠金 ' : 'Credits '}
-                          {fmtMoney(credit, cur)}
+                          {t('infra.cloud.creditsPrefix')}
+                          {fmtMoney(credit, cur, lang)}
                         </span>
                       </div>
                     ) : credit > 0 ? (
                       <div
                         className="h-4 text-[10.5px] leading-4 tabular-nums truncate text-amber-600 dark:text-amber-400"
-                        title={
-                          zh
-                            ? `含赠金 ${fmtMoney(credit, cur)}`
-                            : `incl. credits ${fmtMoney(credit, cur)}`
-                        }
+                        title={t('infra.cloud.creditsTitle', {
+                          credit: fmtMoney(credit, cur, lang),
+                        })}
                       >
-                        {zh ? '含赠金 ' : 'incl. credits '}
-                        {fmtMoney(credit, cur)}
+                        {t('infra.cloud.creditsPrefix')}
+                        {fmtMoney(credit, cur, lang)}
                       </div>
                     ) : (
                       <div className="h-4 text-[10.5px] leading-4 tabular-nums truncate">
@@ -164,22 +151,20 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                   </div>
                   <div className="min-w-0 space-y-0.5 text-right">
                     <div className="text-[11px] leading-4 text-[var(--text-muted)]">
-                      {zh ? '本月 MTD' : 'MTD Spend'}
+                      {t('infra.cloud.mtdSpend')}
                     </div>
                     <div className="text-base leading-6 font-bold text-[var(--text)] tabular-nums truncate">
-                      {fmtMoney(mtd, cur)}
+                      {fmtMoney(mtd, cur, lang)}
                     </div>
                     {creditsApplied > 0 ? (
                       <div
                         className="h-4 text-[10.5px] leading-4 tabular-nums truncate text-emerald-600 dark:text-emerald-400"
-                        title={
-                          zh
-                            ? `赠金抵扣 ${fmtMoney(creditsApplied, cur)}`
-                            : `Credits used ${fmtMoney(creditsApplied, cur)}`
-                        }
+                        title={t('infra.cloud.creditsUsed', {
+                          amount: fmtMoney(creditsApplied, cur, lang),
+                        })}
                       >
-                        {zh ? '赠金抵扣 ' : 'Credits used '}
-                        {fmtMoney(creditsApplied, cur)}
+                        {t('infra.cloud.creditsUsedPrefix')}
+                        {fmtMoney(creditsApplied, cur, lang)}
                       </div>
                     ) : (
                       <div className="h-4 text-[10.5px] leading-4 tabular-nums truncate">
@@ -193,7 +178,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                 {topServices.length > 0 && (
                   <div className="pt-2 border-t border-[var(--border)]/50 space-y-1 text-[11px]">
                     <div className="text-[10.5px] font-medium text-[var(--text-muted)] mb-1">
-                      {zh ? '分服务消耗 Top 3' : 'Top Services'}
+                      {t('infra.cloud.topServices')}
                     </div>
                     {topServices.map((s, idx) => (
                       <div
@@ -204,7 +189,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                           {s.service}
                         </span>
                         <span className="font-medium text-[var(--text)] shrink-0">
-                          {fmtMoney(Number(s.amount) || 0, s.currency || cur)}
+                          {fmtMoney(Number(s.amount) || 0, s.currency || cur, lang)}
                         </span>
                       </div>
                     ))}
@@ -215,7 +200,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                 {hasTraffic && (
                   <div className="space-y-1 mt-auto pt-2">
                     <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
-                      <span>{zh ? '流量包余量' : 'Traffic Remaining'}</span>
+                      <span>{t('infra.cloud.trafficRemaining')}</span>
                       <span>
                         {remGB.toFixed(0)} / {totalGB.toFixed(0)} GB
                       </span>

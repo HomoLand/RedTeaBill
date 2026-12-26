@@ -3,7 +3,7 @@ import { Database } from 'lucide-react'
 import { FluentToggle, FluentSelect, FluentInfoBar } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import type { NotifyFn, PrometheusSettings } from './types'
 
 interface PrometheusTabProps {
@@ -19,8 +19,7 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
   setProm,
   notify,
 }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const [promTest, setPromTest] = useState<any>(null)
 
   const saveProm = async () => {
@@ -30,12 +29,9 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
         body: JSON.stringify(prom),
       })
       setProm(res)
-      notify(zh ? 'Prometheus 配置已保存' : 'Prometheus settings saved', 'success')
+      notify(t('settings.prom.saved'), 'success')
     } catch (e: any) {
-      notify(
-        e.message || (zh ? '保存 Prometheus 配置失败' : 'Failed to save Prometheus settings'),
-        'error'
-      )
+      notify(e.message || t('settings.prom.saveFailed'), 'error')
     }
   }
 
@@ -49,39 +45,33 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
       setPromTest(res)
       notify(
         res.ok
-          ? zh
-            ? `Prometheus 连接正常 (${res.latency_ms}ms)`
-            : `Prometheus OK (${res.latency_ms}ms)`
-          : res.error || (zh ? '测试失败' : 'Test failed'),
+          ? t('settings.prom.testOkToast', { ms: res.latency_ms })
+          : res.error || t('settings.prom.testFailed'),
         res.ok ? 'success' : 'error'
       )
     } catch (e: any) {
       setPromTest({ ok: false, error: e.message })
-      notify(e.message || (zh ? '测试请求失败' : 'Test failed'), 'error')
+      notify(e.message || t('settings.prom.testReqFailed'), 'error')
     }
   }
 
   return (
     <SectionCard
       icon={Database}
-      title={zh ? '外部只读 Prometheus' : 'External Read-Only Prometheus'}
-      subtitle={
-        zh
-          ? '配置外部只读 Prometheus 连接，供下方电量与流量采集复用。'
-          : 'Configure external read-only Prometheus connection for power and traffic collectors below.'
-      }
+      title={t('settings.prom.title')}
+      subtitle={t('settings.prom.subtitle')}
       action={
         <FluentToggle
           id="prom-enabled"
           checked={!!prom.enabled}
           onChange={(checked) => setProm({ ...prom, enabled: checked })}
-          label={prom.enabled ? (zh ? '已启用' : 'Enabled') : zh ? '未启用' : 'Disabled'}
+          label={prom.enabled ? t('enabled') : t('settings.prom.disabled')}
         />
       }
       bodyClassName="space-y-5 text-xs"
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <FormField label={zh ? 'Prometheus 地址' : 'Prometheus URL'}>
+        <FormField label={t('settings.prom.url')}>
           <input
             className="input !h-9 !min-h-0"
             placeholder="http://prometheus.monitoring.svc:9090"
@@ -89,32 +79,32 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
             onChange={(e) => setProm({ ...prom, url: e.target.value })}
           />
         </FormField>
-        <FormField label={zh ? '鉴权方式' : 'Auth Type'}>
+        <FormField label={t('settings.prom.authType')}>
           <FluentSelect
             value={prom.auth_type || 'none'}
             onChange={(val) => setProm({ ...prom, auth_type: val })}
             options={[
-              { value: 'none', label: zh ? '无鉴权' : 'None' },
-              { value: 'basic', label: zh ? 'Basic 认证' : 'Basic Auth' },
-              { value: 'bearer', label: zh ? 'Bearer 令牌' : 'Bearer Token' },
+              { value: 'none', label: t('settings.prom.authNone') },
+              { value: 'basic', label: t('settings.prom.authBasic') },
+              { value: 'bearer', label: t('settings.prom.authBearer') },
             ]}
           />
         </FormField>
         {prom.auth_type === 'basic' && (
           <>
-            <FormField label={zh ? '用户名' : 'Username'}>
+            <FormField label={t('settings.prom.username')}>
               <input
                 className="input !h-9 !min-h-0"
-                placeholder={zh ? '请输入用户名' : 'Username'}
+                placeholder={t('settings.prom.username')}
                 value={prom.username}
                 onChange={(e) => setProm({ ...prom, username: e.target.value })}
               />
             </FormField>
-            <FormField label={zh ? '密码' : 'Password'}>
+            <FormField label={t('settings.prom.password')}>
               <input
                 className="input !h-9 !min-h-0"
                 type="password"
-                placeholder={zh ? '留空保留原密码' : 'Password'}
+                placeholder={t('settings.prom.passwordKeep')}
                 value={prom.password}
                 onChange={(e) => setProm({ ...prom, password: e.target.value })}
               />
@@ -122,11 +112,11 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
           </>
         )}
         {prom.auth_type === 'bearer' && (
-          <FormField className="sm:col-span-2" label={zh ? 'Bearer 令牌' : 'Bearer Token'}>
+          <FormField className="sm:col-span-2" label={t('settings.prom.bearerToken')}>
             <input
               className="input !h-9 !min-h-0 font-mono"
               type="password"
-              placeholder={zh ? '留空保留原令牌' : 'Bearer Token'}
+              placeholder={t('settings.prom.tokenKeep')}
               value={prom.bearer_token}
               onChange={(e) => setProm({ ...prom, bearer_token: e.target.value })}
             />
@@ -139,28 +129,16 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
           intent={promTest.ok ? 'success' : 'error'}
           title={
             promTest.ok
-              ? zh
-                ? `Prometheus 连接正常 (${promTest.latency_ms} ms)`
-                : `Prometheus Connected (${promTest.latency_ms} ms)`
-              : zh
-                ? 'Prometheus 测试失败'
-                : 'Prometheus Test Failed'
+              ? t('settings.prom.testOkTitle', { ms: promTest.latency_ms })
+              : t('settings.prom.testFailedTitle')
           }
-          message={
-            promTest.ok
-              ? zh
-                ? 'vector(1) 探测成功，可供下方电量与流量采集复用。'
-                : 'vector(1) probe succeeded; ready for power and traffic collectors below.'
-              : promTest.error
-          }
+          message={promTest.ok ? t('settings.prom.testOkMsg') : promTest.error}
         />
       )}
 
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
         <span className="text-[11px] text-[var(--text-muted)]">
-          {zh
-            ? '认证凭据采用 AES-256-GCM 加密存储，保存前建议先测试连通性。'
-            : 'Credentials are encrypted with AES-256-GCM; test before saving.'}
+          {t('settings.prom.footerHint')}
         </span>
         <div className="flex items-center gap-2 shrink-0">
           <button

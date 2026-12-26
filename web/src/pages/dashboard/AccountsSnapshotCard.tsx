@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { Cloud, Cpu, Globe } from 'lucide-react'
 import { fmtMoney, fmtDateTime, safeJsonParse } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { PageKey, SettingsSection, InfraSection } from '../../components/Layout'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SegmentedControl } from '../../components/PagePrimitives'
@@ -21,7 +21,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
   domainsCount,
   onNavigate,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const [accountFilter, setAccountFilter] = useState<'all' | 'cloud' | 'ai'>('all')
 
   const totalAccounts = cloudAccounts.length + aiAccounts.length
@@ -73,18 +73,16 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <Cloud className="w-4 h-4 text-[var(--accent)] shrink-0" />
-            <h3 className="text-sm font-semibold">
-              {lang === 'zh' ? '云账号与模型额度' : 'Cloud & Model Accounts'}
-            </h3>
+            <h3 className="text-sm font-semibold">{t('dashboard.accounts.title')}</h3>
           </div>
           <SegmentedControl
             size="sm"
             value={accountFilter}
             onChange={setAccountFilter}
             items={[
-              { value: 'all', label: lang === 'zh' ? '全部' : 'All', count: totalAccounts },
-              { value: 'cloud', label: lang === 'zh' ? '公有云' : 'Cloud', count: cloudAccounts.length },
-              { value: 'ai', label: lang === 'zh' ? '模型厂商' : 'Model Providers', count: aiAccounts.length },
+              { value: 'all', label: t('dashboard.accounts.filterAll'), count: totalAccounts },
+              { value: 'cloud', label: t('dashboard.accounts.filterCloud'), count: cloudAccounts.length },
+              { value: 'ai', label: t('dashboard.accounts.filterAi'), count: aiAccounts.length },
             ]}
           />
         </div>
@@ -96,18 +94,14 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
             className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-2)]/50 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/45 hover:text-[var(--accent)] transition-colors cursor-pointer tabular-nums"
           >
             <Globe className="w-3 h-3" />
-            <span>
-              {lang === 'zh' ? `纳管域名 ${domainsCount}` : `${domainsCount} domains`}
-            </span>
+            <span>{t('dashboard.accounts.domainsPill', { count: domainsCount })}</span>
           </button>
           <button
             type="button"
             onClick={() => onNavigate('infra', accountFilter === 'ai' ? 'ai' : 'cloud')}
             className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer tabular-nums"
           >
-            {lang === 'zh'
-              ? `查看全部 (${filteredTotal}) →`
-              : `View all (${filteredTotal}) →`}
+            {t('dashboard.accounts.viewAll', { count: filteredTotal })}
           </button>
         </div>
       </div>
@@ -117,14 +111,10 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
           icon={accountFilter === 'ai' ? Cpu : Cloud}
           title={
             accountFilter === 'ai'
-              ? lang === 'zh' ? '暂未同步模型厂商账号' : 'No synced model provider accounts'
-              : lang === 'zh' ? '暂未同步账号数据' : 'No synced accounts yet'
+              ? t('dashboard.accounts.emptyAiTitle')
+              : t('dashboard.accounts.emptyTitle')
           }
-          description={
-            lang === 'zh'
-              ? '前往数据源接入公有云或模型厂商后，这里会集中展示原生币种余额与消耗'
-              : 'Connect cloud or model provider sources to monitor native balances and spend here'
-          }
+          description={t('dashboard.accounts.emptyDesc')}
           action={
             <button type="button" onClick={() => onNavigate('settings', 'sources')} className="btn-secondary text-xs h-8">
               {t('connectSource')}
@@ -173,40 +163,40 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                   <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-[var(--border)]/70">
                     <div>
                       <div className="text-[10px] text-[var(--text-muted)]">
-                        {lang === 'zh' ? '可用余额' : 'Balance'}
+                        {t('dashboard.accounts.balance')}
                       </div>
                       {isPostpaidNoBalance ? (
                         <div
                           className="text-sm font-semibold text-[var(--text-muted)]"
-                          title={lang === 'zh' ? '后付费账号无余额接口' : 'Post-paid account'}
+                          title={t('dashboard.accounts.postpaidHint')}
                         >
                           —
                         </div>
                       ) : (
                         <div className="text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                          {fmtMoney(acc.balance, acc.currency)}
+                          {fmtMoney(acc.balance, acc.currency, lang)}
                         </div>
                       )}
                       {Number(acc.credit_balance) > 0 && (
                         <div className="text-[10px] text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
-                          {lang === 'zh'
-                            ? `含赠金 ${fmtMoney(acc.credit_balance, acc.currency)}`
-                            : `incl. credits ${fmtMoney(acc.credit_balance, acc.currency)}`}
+                          {t('dashboard.accounts.inclCredits', {
+                            amount: fmtMoney(acc.credit_balance, acc.currency, lang),
+                          })}
                         </div>
                       )}
                     </div>
                     <div className="text-right">
                       <div className="text-[10px] text-[var(--text-muted)]">
-                        {lang === 'zh' ? '本月 MTD' : 'MTD'}
+                        {t('dashboard.accounts.mtd')}
                       </div>
                       <div className="text-sm font-bold tabular-nums">
-                        {fmtMoney(acc.mtd_spend, acc.currency)}
+                        {fmtMoney(acc.mtd_spend, acc.currency, lang)}
                       </div>
                       {Number(acc.credits_applied) > 0 && (
                         <div className="text-[10px] text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                          {lang === 'zh'
-                            ? `赠金抵扣 ${fmtMoney(acc.credits_applied, acc.currency)}`
-                            : `credits used ${fmtMoney(acc.credits_applied, acc.currency)}`}
+                          {t('dashboard.accounts.creditsUsed', {
+                            amount: fmtMoney(acc.credits_applied, acc.currency, lang),
+                          })}
                         </div>
                       )}
                     </div>
@@ -215,7 +205,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                   {hasTraffic && (
                     <div className="space-y-1 mt-auto pt-1">
                       <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
-                        <span>{lang === 'zh' ? '流量包余量' : 'Traffic Left'}</span>
+                        <span>{t('dashboard.accounts.trafficLeft')}</span>
                         <span>
                           {Number(acc.traffic_remaining_gb || 0).toFixed(0)} /{' '}
                           {Number(acc.traffic_total_gb || 0).toFixed(0)} GB
@@ -257,11 +247,11 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                   <div className="flex items-center gap-1 shrink-0">
                     {usageOnly ? (
                       <FluentBadge color="info" appearance="tint" className="!text-[10px]">
-                        {lang === 'zh' ? '按量统计' : 'Usage-only'}
+                        {t('dashboard.accounts.usageOnly')}
                       </FluentBadge>
                     ) : lowCredit ? (
                       <FluentBadge color="warning" appearance="tint" className="!text-[10px]">
-                        {lang === 'zh' ? '余额偏低' : 'Low'}
+                        {t('dashboard.accounts.lowBalance')}
                       </FluentBadge>
                     ) : null}
                     <FluentBadge color="violet" appearance="tint" className="uppercase">
@@ -274,18 +264,18 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                   <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-[var(--border)]/70">
                     <div>
                       <div className="text-[10px] text-[var(--text-muted)]">
-                        {lang === 'zh' ? '本月消耗' : 'MTD Spend'}
+                        {t('dashboard.accounts.mtdSpend')}
                       </div>
                       <div className="text-sm font-bold tabular-nums text-[var(--text)]">
-                        {fmtMoney(acc.total_usage, acc.currency)}
+                        {fmtMoney(acc.total_usage, acc.currency, lang)}
                       </div>
                     </div>
                     <div className="text-right">
                       <div className="text-[10px] text-[var(--text-muted)]">
-                        {lang === 'zh' ? '计费模式' : 'Billing'}
+                        {t('dashboard.accounts.billingMode')}
                       </div>
                       <div className="text-xs font-medium text-[var(--text-muted)] mt-0.5">
-                        {lang === 'zh' ? '按量后付' : 'Post-paid'}
+                        {t('dashboard.accounts.postpaidMode')}
                       </div>
                     </div>
                   </div>
@@ -293,7 +283,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                   <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-[var(--border)]/70">
                     <div>
                       <div className="text-[10px] text-[var(--text-muted)]">
-                        {lang === 'zh' ? '剩余额度' : 'Remaining'}
+                        {t('dashboard.accounts.remaining')}
                       </div>
                       <div
                         className={`text-sm font-bold tabular-nums ${
@@ -302,15 +292,15 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                             : 'text-emerald-600 dark:text-emerald-400'
                         }`}
                       >
-                        {fmtMoney(acc.remaining_balance, acc.currency)}
+                        {fmtMoney(acc.remaining_balance, acc.currency, lang)}
                       </div>
                     </div>
                     <div className="text-right">
                       <div className="text-[10px] text-[var(--text-muted)]">
-                        {lang === 'zh' ? '累计消耗' : 'Total Used'}
+                        {t('dashboard.accounts.totalUsed')}
                       </div>
                       <div className="text-sm font-bold tabular-nums">
-                        {fmtMoney(acc.total_usage, acc.currency)}
+                        {fmtMoney(acc.total_usage, acc.currency, lang)}
                       </div>
                     </div>
                   </div>

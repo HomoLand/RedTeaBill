@@ -1,7 +1,7 @@
 import React from 'react'
 import { Server, Zap, AlertTriangle, ArrowUpRight } from 'lucide-react'
 import { fmtMoney, formatCloudVendor } from '../../lib/api'
-import { Lang } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { PageKey, SettingsSection, InfraSection } from '../../components/Layout'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 
@@ -15,19 +15,6 @@ interface UsageSnapshotCardProps {
   onNavigate: (p: PageKey, subTab?: SettingsSection | InfraSection) => void
 }
 
-function getSourceBadge(v: any, zh: boolean): {
-  label: string
-  color: 'success' | 'info' | 'violet'
-} {
-  const prov = String(v?.provider || '').toLowerCase()
-  if (prov === 'virtfusion') return { label: 'VirtFusion', color: 'success' }
-  if (prov === 'virtualizor') return { label: 'Virtualizor', color: 'success' }
-  if (v?.source === 'provider') {
-    return { label: zh ? '云厂 API' : 'Provider API', color: 'info' }
-  }
-  return { label: 'Prometheus', color: 'violet' }
-}
-
 export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
   lang,
   currency,
@@ -37,23 +24,32 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
   electricitySource,
   onNavigate,
 }) => {
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const urgentCount = vpsTraffic.filter(
     (v) => Number(v?.quota_gb) > 0 && Number(v?.percent_used) >= 85,
   ).length
   const visible = vpsTraffic.slice(0, 4)
 
+  const getSourceBadge = (v: any): {
+    label: string
+    color: 'success' | 'info' | 'violet'
+  } => {
+    const prov = String(v?.provider || '').toLowerCase()
+    if (prov === 'virtfusion') return { label: 'VirtFusion', color: 'success' }
+    if (prov === 'virtualizor') return { label: 'Virtualizor', color: 'success' }
+    if (v?.source === 'provider') {
+      return { label: t('dashboard.usage.providerApi'), color: 'info' }
+    }
+    return { label: 'Prometheus', color: 'violet' }
+  }
+
   const powerTitle = (() => {
-    if (electricitySource === 'cached') {
-      return zh ? '沿用上次有效读数（点击查看电费）' : 'Cached reading (view power)'
-    }
+    if (electricitySource === 'cached') return t('dashboard.usage.powerTitleCached')
     if (electricitySource === 'static' || electricitySource === 'static_fallback') {
-      return zh ? '按保底功耗估算（点击查看电费）' : 'Estimated from fallback watts'
+      return t('dashboard.usage.powerTitleStatic')
     }
-    if (electricitySource === 'bill') {
-      return zh ? '来自当月电费实付账单' : 'From current-month power bills'
-    }
-    return zh ? '查看机房电费估算与账单' : 'View homelab power usage'
+    if (electricitySource === 'bill') return t('dashboard.usage.powerTitleBill')
+    return t('dashboard.usage.powerTitleDefault')
   })()
 
   return (
@@ -62,9 +58,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-[var(--accent)] shrink-0" />
-            <h3 className="text-sm font-semibold">
-              {zh ? '资源用量概览' : 'Resource Usage'}
-            </h3>
+            <h3 className="text-sm font-semibold">{t('dashboard.usage.title')}</h3>
           </div>
           <FluentBadge color="neutral" appearance="tint" className="tabular-nums !text-[10.5px]">
             {vpsTraffic.length}
@@ -73,7 +67,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             <FluentBadge color="danger" appearance="tint" className="!text-[10px]">
               <span className="inline-flex items-center gap-1">
                 <AlertTriangle className="w-3 h-3" />
-                {zh ? `告急 ${urgentCount}` : `${urgentCount} Urgent`}
+                {t('dashboard.usage.urgent', { count: urgentCount })}
               </span>
             </FluentBadge>
           )}
@@ -88,7 +82,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
           >
             <Zap className="w-3 h-3 text-amber-500 shrink-0" />
             <span>
-              {Number(electricityKWh || 0).toFixed(0)} kWh · {fmtMoney(electricityCost, currency)}
+              {Number(electricityKWh || 0).toFixed(0)} kWh · {fmtMoney(electricityCost, currency, lang)}
             </span>
           </button>
 
@@ -97,7 +91,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             onClick={() => onNavigate('infra', 'vps')}
             className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer tabular-nums"
           >
-            {zh ? `查看全部 (${vpsTraffic.length}) →` : `View all (${vpsTraffic.length}) →`}
+            {t('dashboard.usage.viewAll', { count: vpsTraffic.length })}
           </button>
         </div>
       </div>
@@ -105,19 +99,15 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
       {visible.length === 0 ? (
         <EmptyState
           icon={Server}
-          title={zh ? '暂未接入 VPS 月流量或云监控数据' : 'No VPS traffic or usage data yet'}
-          description={
-            zh
-              ? '接入 VirtFusion / Virtualizor、Prometheus 或云厂商流量包后，这里会集中展示 Top 4 节点用量。'
-              : 'Connect VirtFusion / Virtualizor, Prometheus, or cloud quotas to preview top 4 nodes here.'
-          }
+          title={t('dashboard.usage.emptyTitle')}
+          description={t('dashboard.usage.emptyDesc')}
           action={
             <button
               type="button"
               onClick={() => onNavigate('settings', 'sources')}
               className="btn-secondary text-xs h-8 inline-flex items-center gap-1"
             >
-              <span>{zh ? '配置数据源' : 'Configure Sources'}</span>
+              <span>{t('dashboard.usage.configureBtn')}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           }
@@ -131,7 +121,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             const unlimited = quota <= 0
             const high = !unlimited && pct >= 85
             const mid = !unlimited && !high && pct >= 60
-            const badge = getSourceBadge(v, zh)
+            const badge = getSourceBadge(v)
             const prov = String(v?.provider || '').toLowerCase()
             const isPanel = prov === 'virtfusion' || prov === 'virtualizor'
             const isCloudPkg = v?.source === 'provider' && !isPanel
@@ -140,10 +130,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             const showNode =
               rawNode.length > 0 && rawNode.toLowerCase() !== rawName.toLowerCase()
             const subText = isCloudPkg
-              ? [
-                  formatCloudVendor(v?.vendor, zh),
-                  zh ? '共享流量包' : 'Shared Traffic Pack',
-                ]
+              ? [formatCloudVendor(v?.vendor, lang), t('dashboard.usage.sharedPack')]
                   .filter(Boolean)
                   .join(' · ')
               : [v?.vendor, showNode ? rawNode : ''].filter(Boolean).join(' · ')
@@ -185,7 +172,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
                     </span>
                     {unlimited ? (
                       <span className="text-[10.5px] font-medium text-[var(--text-muted)] shrink-0">
-                        {zh ? '不限流量' : 'Unlimited'}
+                        {t('dashboard.usage.unlimited')}
                       </span>
                     ) : (
                       <span

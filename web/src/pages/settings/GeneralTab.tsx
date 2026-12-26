@@ -4,7 +4,7 @@ import { FluentSelect } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api, fmtCurrencyUnit } from '../../lib/api'
 import { getCurrencyOptions } from '../../lib/currencies'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import type { GeneralSettings, NotifyFn } from './types'
 
 interface GeneralTabProps {
@@ -22,8 +22,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onSaved,
   notify,
 }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
 
   const saveGeneral = async () => {
     try {
@@ -36,26 +35,22 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           redtea_unit_price_cny: rtPrice > 0 ? rtPrice : 4,
         }),
       })
-      notify(zh ? '常规与预算设置已保存' : 'General settings saved', 'success')
+      notify(t('settings.general.saved'), 'success')
       await onSaved()
     } catch (e: any) {
-      notify(e.message || (zh ? '保存失败' : 'Save failed'), 'error')
+      notify(e.message || t('settings.general.saveFailed'), 'error')
     }
   }
 
   return (
     <SectionCard
       icon={Coins}
-      title={zh ? '常规与预算红线' : 'General & Budget'}
-      subtitle={
-        zh
-          ? '所有跨币种账单将按汇率自动折算为基准币种展示。'
-          : 'All multi-currency bills convert into the base currency automatically.'
-      }
+      title={t('settings.general.title')}
+      subtitle={t('settings.general.subtitle')}
       bodyClassName="space-y-5 text-xs"
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <FormField label={zh ? '基准展示币种' : t('baseCurrency')}>
+        <FormField label={t('settings.general.baseCurrency')}>
           <FluentSelect
             value={general.base_currency}
             onChange={(val) => setGeneral({ ...general, base_currency: val })}
@@ -63,11 +58,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           />
         </FormField>
         <FormField
-          label={
-            zh
-              ? `月度总预算 (${fmtCurrencyUnit(general.base_currency, lang)})`
-              : `${t('monthlyBudget')} (${fmtCurrencyUnit(general.base_currency, lang)})`
-          }
+          label={`${t('monthlyBudget')} (${fmtCurrencyUnit(general.base_currency, lang)})`}
         >
           <input
             className="input !h-9 !min-h-0 tabular-nums"
@@ -80,9 +71,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             }
           />
         </FormField>
-        <FormField
-          label={zh ? '红茶单价 (CNY / 瓶)' : 'RedTea Unit Price (CNY / bottle)'}
-        >
+        <FormField label={t('settings.general.rtbPriceLabel')}>
           <input
             className="input !h-9 !min-h-0 tabular-nums"
             type="number"
@@ -94,20 +83,19 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             }
           />
         </FormField>
-        <FormField label={zh ? '当前红茶汇率换算' : 'Current RedTea Conversion'}>
+        <FormField label={t('settings.general.rtbConvLabel')}>
           <div className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 flex items-center text-xs text-[var(--text-secondary)] tabular-nums truncate">
-            {zh
-              ? `1 瓶红茶 = ¥${Number(general.redtea_unit_price_cny || 4).toFixed(2)} CNY · 1 USD ≈ ${Number(general.redtea_rate_to_usd || 1.8125).toFixed(2)} 瓶红茶`
-              : `1 RTB = ¥${Number(general.redtea_unit_price_cny || 4).toFixed(2)} CNY · 1 USD ≈ ${Number(general.redtea_rate_to_usd || 1.8125).toFixed(2)} RTB`}
+            {t('settings.general.rtbConvText', {
+              price: Number(general.redtea_unit_price_cny || 4).toFixed(2),
+              rate: Number(general.redtea_rate_to_usd || 1.8125).toFixed(2),
+            })}
           </div>
         </FormField>
       </div>
 
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
         <span className="text-[11px] text-[var(--text-muted)]">
-          {zh
-            ? '设为 0 表示不启用月度预算告警上限。'
-            : 'Set to 0 to disable the monthly budget cap.'}
+          {t('settings.general.budgetHint')}
         </span>
         <button
           type="button"

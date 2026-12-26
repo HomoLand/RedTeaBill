@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Layers, Receipt } from 'lucide-react'
 import { api, fmtMoney } from '../lib/api'
-import { Lang, translate } from '../i18n/dict'
+import { Lang, createTranslator } from '../i18n'
 import { FluentPivot, ConfirmDialog, type ToastFn } from '../components/FluentUI'
 import {
   EMPTY_BILLS_SUMMARY,
@@ -44,7 +44,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   billIntent,
   onConsumeBillIntent,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const [items, setItems] = useState<SubscriptionItem[]>([])
   const [bills, setBills] = useState<BillItem[]>([])
   const [billSummary, setBillSummary] = useState<BillsSummary>(EMPTY_BILLS_SUMMARY)
@@ -104,7 +104,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       setItems(res.items || [])
       if (res.base_currency) setBaseCur(res.base_currency)
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '加载订阅列表失败' : 'Failed to load subscriptions'), 'error')
+      onToast?.(e.message || t('subs.loadError'), 'error')
     } finally {
       setLoading(false)
     }
@@ -129,7 +129,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         })
       }
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '加载实付账单失败' : 'Failed to load bills'), 'error')
+      onToast?.(e.message || t('subs.billsLoadError'), 'error')
     } finally {
       setBillsLoading(false)
     }
@@ -157,10 +157,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     const draft = createEmptyBillForm(baseCur || baseCurrency)
     draft.category = billIntent.category
     if (billIntent.category === 'electricity') {
-      draft.title =
-        lang === 'zh'
-          ? `${todayISO().slice(0, 7)} 机房电费`
-          : `${todayISO().slice(0, 7)} Homelab Electricity`
+      draft.title = t('subs.electricityDefaultTitle', { ym: todayISO().slice(0, 7) })
     }
     setBillForm(draft)
     setBillFxDirty(false)
@@ -218,16 +215,16 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       delete (payload as any).tagsText
       if (editingId) {
         await api(`/api/v1/subscriptions/${editingId}`, { method: 'PUT', body: JSON.stringify(payload) })
-        onToast?.(lang === 'zh' ? `已更新「${payload.name}」` : `Updated "${payload.name}"`, 'success')
+        onToast?.(t('subs.updated', { name: payload.name }), 'success')
       } else {
         await api('/api/v1/subscriptions', { method: 'POST', body: JSON.stringify(payload) })
-        onToast?.(lang === 'zh' ? `已入账「${payload.name}」` : `Added "${payload.name}"`, 'success')
+        onToast?.(t('subs.added', { name: payload.name }), 'success')
       }
       setFormOpen(false)
       await load()
       onChanged()
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '保存失败' : 'Save failed'), 'error')
+      onToast?.(e.message || t('subs.saveFailed'), 'error')
     } finally {
       setSaving(false)
     }
@@ -238,12 +235,12 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     setDeleting(true)
     try {
       await api(`/api/v1/subscriptions/${deleteTarget.id}`, { method: 'DELETE' })
-      onToast?.(lang === 'zh' ? `已删除「${deleteTarget.name}」` : `Deleted "${deleteTarget.name}"`, 'success')
+      onToast?.(t('subs.deleted', { name: deleteTarget.name }), 'success')
       setDeleteTarget(null)
       await load()
       onChanged()
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '删除失败' : 'Delete failed'), 'error')
+      onToast?.(e.message || t('subs.deleteFailed'), 'error')
     } finally {
       setDeleting(false)
     }
@@ -294,18 +291,13 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         method: 'POST',
         body: JSON.stringify(body),
       })
-      const newDate = res?.subscription?.next_renewal_date || ''
-      onToast?.(
-        lang === 'zh'
-          ? `「${renewTarget.name}」续费成功并生成账单，下次续费日：${newDate || '已更新'}`
-          : `Renewed "${renewTarget.name}" & logged bill → next due ${newDate || 'updated'}`,
-        'success',
-      )
+      const newDate = res?.subscription?.next_renewal_date || t('subs.renewUpdated')
+      onToast?.(t('subs.renewSuccess', { name: renewTarget.name, date: newDate }), 'success')
       setRenewTarget(null)
       await Promise.all([load(), loadBills()])
       onChanged()
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '续费失败' : 'Renewal failed'), 'error')
+      onToast?.(e.message || t('subs.renewFailed'), 'error')
     } finally {
       setRenewBusy(false)
     }
@@ -354,7 +346,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   const saveBill = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!billForm.title.trim()) {
-      onToast?.(lang === 'zh' ? '请填写账单项目名称' : 'Bill title is required', 'warning')
+      onToast?.(t('bills.titleRequired'), 'warning')
       return
     }
     setBillSaving(true)
@@ -386,16 +378,16 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       }
       if (editingBillId) {
         await api(`/api/v1/bills/${editingBillId}`, { method: 'PUT', body: JSON.stringify(payload) })
-        onToast?.(lang === 'zh' ? `已更新账单「${payload.title}」` : `Updated bill "${payload.title}"`, 'success')
+        onToast?.(t('bills.updated', { title: payload.title }), 'success')
       } else {
         await api('/api/v1/bills', { method: 'POST', body: JSON.stringify(payload) })
-        onToast?.(lang === 'zh' ? `已记录账单「${payload.title}」` : `Added bill "${payload.title}"`, 'success')
+        onToast?.(t('bills.added', { title: payload.title }), 'success')
       }
       setBillModalOpen(false)
       await loadBills()
       onChanged()
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '保存账单失败' : 'Failed to save bill'), 'error')
+      onToast?.(e.message || t('bills.saveFailed'), 'error')
     } finally {
       setBillSaving(false)
     }
@@ -406,12 +398,12 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     setDeletingBill(true)
     try {
       await api(`/api/v1/bills/${deleteBillTarget.id}`, { method: 'DELETE' })
-      onToast?.(lang === 'zh' ? `已删除账单「${deleteBillTarget.title}」` : `Deleted bill "${deleteBillTarget.title}"`, 'success')
+      onToast?.(t('bills.deleted', { title: deleteBillTarget.title }), 'success')
       setDeleteBillTarget(null)
       await loadBills()
       onChanged()
     } catch (e: any) {
-      onToast?.(e.message || (lang === 'zh' ? '删除账单失败' : 'Failed to delete bill'), 'error')
+      onToast?.(e.message || t('bills.deleteFailed'), 'error')
     } finally {
       setDeletingBill(false)
     }
@@ -421,8 +413,8 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     <div className="space-y-5">
       <FluentPivot
         items={[
-          { key: 'plans', label: lang === 'zh' ? '订阅计划' : 'Plans', icon: Layers, count: items.length },
-          { key: 'bills', label: lang === 'zh' ? '实付账单' : 'Bills', icon: Receipt, count: bills.length },
+          { key: 'plans', label: t('subs.tabPlans'), icon: Layers, count: items.length },
+          { key: 'bills', label: t('subs.tabBills'), icon: Receipt, count: bills.length },
         ]}
         activeKey={activeTab}
         onChange={setActiveTab}
@@ -551,14 +543,8 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
       <ConfirmDialog
         open={!!deleteTarget}
-        title={lang === 'zh' ? '确认删除资产条目？' : 'Delete subscription?'}
-        message={
-          deleteTarget
-            ? lang === 'zh'
-              ? `即将永久删除「${deleteTarget.name}」及其相关记录。删除后无法撤销，确定要丢掉它吗？`
-              : `This will permanently delete "${deleteTarget.name}". This action cannot be undone.`
-            : ''
-        }
+        title={t('subs.deleteSubTitle')}
+        message={deleteTarget ? t('subs.deleteSubMsg', { name: deleteTarget.name }) : ''}
         confirmLabel={t('delete')}
         cancelLabel={t('cancel')}
         danger
@@ -569,12 +555,13 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
       <ConfirmDialog
         open={!!deleteBillTarget}
-        title={lang === 'zh' ? '确认删除实付账单？' : 'Delete bill?'}
+        title={t('bills.deleteTitle')}
         message={
           deleteBillTarget
-            ? lang === 'zh'
-              ? `即将永久删除账单「${deleteBillTarget.title}」（${fmtMoney(deleteBillTarget.paid_amount, deleteBillTarget.currency)}）。`
-              : `This will permanently delete bill "${deleteBillTarget.title}".`
+            ? t('bills.deleteMsg', {
+                title: deleteBillTarget.title,
+                amount: fmtMoney(deleteBillTarget.paid_amount, deleteBillTarget.currency, lang),
+              })
             : ''
         }
         confirmLabel={t('delete')}

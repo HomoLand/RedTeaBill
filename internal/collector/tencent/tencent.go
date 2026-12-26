@@ -32,7 +32,8 @@ func New() *Collector {
 func (c *Collector) Meta() collector.ProviderMeta {
 	return collector.ProviderMeta{
 		Provider:    "tencent",
-		DisplayName: "腾讯云 (Tencent Cloud)",
+		DisplayName:   "Tencent Cloud",
+		DisplayNameZh: "腾讯云 (Tencent Cloud)",
 		Category:    "cloud",
 		Description: "Balance, vouchers & spend · Lighthouse, domains & instances",
 		DescZh:      "余额、代金券与月账单 · 支持轻量流量、域名与实例同步",

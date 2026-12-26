@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { Info, CheckCircle2, AlertTriangle, XCircle, X } from 'lucide-react'
 import { api } from './lib/api'
-import { Lang } from './i18n/dict'
+import { createTranslator, getNextLang, type Lang } from './i18n'
 import { Layout, PageKey, SettingsSection, InfraSection, BrandLogo } from './components/Layout'
 import type { ToastFn } from './components/FluentUI'
 import { AuthPage } from './pages/AuthPage'
@@ -64,6 +64,7 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem('rtb_lang')
     return saved === 'en' ? 'en' : 'zh'
   })
+  const { t } = createTranslator(lang)
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem('rtb_theme')
     if (saved === 'light') return false
@@ -90,7 +91,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     localStorage.setItem('rtb_lang', lang)
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
-  }, [lang])
+    document.title = t('docTitle')
+  }, [lang, t])
 
   useEffect(() => {
     const timers = timersRef.current
@@ -166,14 +168,9 @@ export const App: React.FC = () => {
           : res.err_count > 0
             ? 'warning'
             : 'success'
-      showToast(
-        lang === 'zh'
-          ? `同步完成：成功 ${res.ok_count}，失败 ${res.err_count}`
-          : `Sync finished: ${res.ok_count} ok, ${res.err_count} failed`,
-        variant,
-      )
+      showToast(t('common.syncFinished', { ok: res.ok_count, err: res.err_count }), variant)
     } catch (e: any) {
-      showToast(e.message || 'Sync failed', 'error')
+      showToast(e.message || t('common.syncFailed'), 'error')
     } finally {
       setSyncing(false)
     }
@@ -191,7 +188,7 @@ export const App: React.FC = () => {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 mica-bg text-sm text-[var(--text-muted)]">
         <BrandLogo />
-        <span>{lang === 'zh' ? '加载中...' : 'Loading...'}</span>
+        <span>{t('loading')}</span>
       </div>
     )
   }
@@ -218,7 +215,7 @@ export const App: React.FC = () => {
         page={page}
         onNavigate={handleNavigate}
         lang={lang}
-        onToggleLang={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
+        onToggleLang={() => setLang((l) => getNextLang(l))}
         dark={dark}
         onToggleDark={() => setDark((d) => !d)}
         baseCurrency={auth.base_currency || 'CNY'}
@@ -298,7 +295,7 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => dismissToast(item.id)}
-                  aria-label="Dismiss notification"
+                  aria-label={t('common.dismissNotification')}
                   className="shrink-0 p-0.5 -mr-1 rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />

@@ -7,7 +7,7 @@ import {
   ChevronUp,
 } from 'lucide-react'
 import { fmtMoney } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { PageKey, SettingsSection, InfraSection } from '../../components/Layout'
 import { FluentInfoBar, FluentBadge } from '../../components/FluentUI'
 
@@ -42,7 +42,7 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
   onQuickRenew,
   onNavigate,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const [showAllExpiring, setShowAllExpiring] = useState(false)
 
   if (expiring.length === 0 && highTrafficVps <= 0) return null
@@ -54,17 +54,14 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
     const parts: string[] = []
     if (expiring.length > 0) {
       parts.push(
-        lang === 'zh'
-          ? `30 天内有 ${expiring.length} 项即将到期${hasUrgent ? '（含 7 天内紧急项）' : ''}`
-          : `${expiring.length} asset${expiring.length > 1 ? 's' : ''} expiring in 30d`,
+        t('dashboard.attention.expiring', {
+          count: expiring.length,
+          urgent: hasUrgent ? t('dashboard.attention.urgentSuffix') : '',
+        }),
       )
     }
     if (highTrafficVps > 0 && expiring.length === 0) {
-      parts.push(
-        lang === 'zh'
-          ? `${highTrafficVps} 台 VPS 月流量已达 ≥85%`
-          : `${highTrafficVps} VPS traffic ≥85%`,
-      )
+      parts.push(t('dashboard.attention.highTrafficTitle', { count: highTrafficVps }))
     }
     return parts.join(' · ')
   })()
@@ -82,11 +79,7 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
               className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11px] font-semibold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/30 hover:bg-red-500/25 transition-colors cursor-pointer whitespace-nowrap"
             >
               <AlertTriangle className="w-3 h-3" />
-              <span>
-                {lang === 'zh'
-                  ? `${highTrafficVps} 台 VPS 流量 ≥85%`
-                  : `${highTrafficVps} VPS ≥85%`}
-              </span>
+              <span>{t('dashboard.attention.highTrafficBtn', { count: highTrafficVps })}</span>
             </button>
           )}
           {expiring.length > 0 && (
@@ -96,7 +89,7 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
               className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)]/50 hover:text-[var(--accent)] transition-colors cursor-pointer whitespace-nowrap"
             >
               <CalendarClock className="w-3 h-3" />
-              <span>{lang === 'zh' ? '续费日历 →' : 'Calendar →'}</span>
+              <span>{t('dashboard.attention.calendarLink')}</span>
             </button>
           )}
         </div>
@@ -139,7 +132,7 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
                           <>
                             <span>·</span>
                             <span className="font-medium text-[var(--text)]">
-                              {fmtMoney(item.amount, item.currency)}
+                              {fmtMoney(item.amount, item.currency, lang)}
                             </span>
                           </>
                         )}
@@ -156,11 +149,7 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
                           className={`w-3 h-3 ${renewingId === item.id ? 'animate-spin' : ''}`}
                         />
                         <span>
-                          {renewingId === item.id
-                            ? '...'
-                            : lang === 'zh'
-                            ? '立即续费'
-                            : 'Renew'}
+                          {renewingId === item.id ? '...' : t('dashboard.attention.renew')}
                         </span>
                       </button>
                     )}
@@ -178,15 +167,13 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
                   {showAllExpiring ? (
                     <>
                       <ChevronUp className="w-3.5 h-3.5" />
-                      <span>{lang === 'zh' ? '收起' : 'Collapse'}</span>
+                      <span>{t('dashboard.attention.collapse')}</span>
                     </>
                   ) : (
                     <>
                       <ChevronDown className="w-3.5 h-3.5" />
                       <span>
-                        {lang === 'zh'
-                          ? `展开其余 ${expiring.length - 3} 项`
-                          : `Show ${expiring.length - 3} more`}
+                        {t('dashboard.attention.showMore', { count: expiring.length - 3 })}
                       </span>
                     </>
                   )}

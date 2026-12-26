@@ -14,7 +14,7 @@ import {
 } from 'recharts'
 import { TrendingUp, PieChart as PieChartIcon, Coffee } from 'lucide-react'
 import { fmtMoney, fmtCurrencyUnit } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import { EmptyState } from '../../components/FluentUI'
 import { SegmentedControl } from '../../components/PagePrimitives'
 
@@ -97,6 +97,7 @@ interface TrendTooltipProps {
 }
 
 const TrendTooltip: React.FC<TrendTooltipProps> = ({ active, payload, currency, lang }) => {
+  const { t } = createTranslator(lang)
   if (!active || !payload || payload.length === 0) return null
   const pt = payload[0]?.payload
   if (!pt) return null
@@ -107,9 +108,9 @@ const TrendTooltip: React.FC<TrendTooltipProps> = ({ active, payload, currency, 
       : null
 
   const rows = [
-    { label: lang === 'zh' ? '固定订阅' : 'Fixed', color: FIXED_COLOR, value: pt.fixed_amount },
-    { label: lang === 'zh' ? '多云按量' : 'Cloud MTD', color: CLOUD_COLOR, value: pt.cloud_amount },
-    { label: lang === 'zh' ? '机房电费' : 'Power', color: ELEC_COLOR, value: pt.electricity_amount },
+    { label: t('dashboard.analytics.fixed'), color: FIXED_COLOR, value: pt.fixed_amount },
+    { label: t('dashboard.analytics.cloud'), color: CLOUD_COLOR, value: pt.cloud_amount },
+    { label: t('dashboard.analytics.power'), color: ELEC_COLOR, value: pt.electricity_amount },
   ]
 
   return (
@@ -138,13 +139,13 @@ const TrendTooltip: React.FC<TrendTooltipProps> = ({ active, payload, currency, 
             }`}
           >
             {momPct > 0 ? '+' : ''}
-            {momPct.toFixed(1)}% MoM
+            {momPct.toFixed(1)}% {t('dashboard.momUnit')}
           </span>
         )}
       </div>
 
       <div className="text-[15px] font-bold text-[var(--text)] tabular-nums mt-0.5">
-        {fmtMoney(pt.total_amount, currency)}
+        {fmtMoney(pt.total_amount, currency, lang)}
       </div>
 
       <div className="mt-2 pt-2 border-t border-[var(--border)]/70 space-y-1">
@@ -158,7 +159,7 @@ const TrendTooltip: React.FC<TrendTooltipProps> = ({ active, payload, currency, 
               <span className="truncate">{r.label}</span>
             </div>
             <span className="font-medium text-[var(--text)] tabular-nums shrink-0">
-              {fmtMoney(r.value, currency)}
+              {fmtMoney(r.value, currency, lang)}
             </span>
           </div>
         ))}
@@ -185,7 +186,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   categoryShare,
   topVendors,
 }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t } = createTranslator(lang)
   const [trendMode, setTrendMode] = useState<'area' | 'stacked'>('area')
   const [breakdownTab, setBreakdownTab] = useState<'category' | 'vendor'>('category')
   const [activeCatIdx, setActiveCatIdx] = useState<number | null>(null)
@@ -224,8 +225,13 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   )
 
   const vendorData = useMemo(
-    () => topVendors.slice(0, 10).map((v: any) => ({ ...v, value: Number(v.value) || 0 })),
-    [topVendors],
+    () =>
+      topVendors.slice(0, 10).map((v: any) => {
+        const displayName =
+          String(v.name || '') === 'Homelab Power' ? t('dashboard.analytics.power') : v.name
+        return { ...v, name: displayName, value: Number(v.value) || 0 }
+      }),
+    [topVendors, lang],
   )
 
   const catTotal = useMemo(() => catData.reduce((sum, c) => sum + c.value, 0), [catData])
@@ -253,7 +259,6 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-      {/* Left (7 cols): 12-Month Trend */}
       <div className="md:col-span-7 min-w-0 card p-5 h-full flex flex-col">
         <div className="pb-3.5 mb-4 min-h-[44px] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -266,20 +271,19 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               value={trendMode}
               onChange={setTrendMode}
               items={[
-                { value: 'area', label: lang === 'zh' ? '总趋势' : 'Trend' },
-                { value: 'stacked', label: lang === 'zh' ? '分项' : 'Breakdown' },
+                { value: 'area', label: t('dashboard.analytics.trendModeArea') },
+                { value: 'stacked', label: t('dashboard.analytics.trendModeStacked') },
               ]}
             />
           </div>
         </div>
 
         {trendData.length === 0 ? (
-          <div className="flex-1 min-h-[330px] flex items-center justify-center">
-            <EmptyState icon={Coffee} title={t('noData')} />
+          <div className="flex-1 min-h-[330px] flex">
+            <EmptyState icon={Coffee} title={t('noData')} className="flex-1" />
           </div>
         ) : (
           <div className="flex-1 h-[330px] min-h-[330px] flex flex-col">
-            {/* Inline Legend Strip */}
             <div className="h-6 mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] shrink-0">
               <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 min-w-0">
                 {trendMode === 'area' ? (
@@ -288,7 +292,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                       className="w-2 h-2 rounded-full shrink-0"
                       style={{ backgroundColor: FIXED_COLOR }}
                     />
-                    <span>{lang === 'zh' ? '月总支出' : 'Monthly Total'}</span>
+                    <span>{t('dashboard.analytics.monthlyTotal')}</span>
                   </span>
                 ) : (
                   <>
@@ -297,21 +301,21 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: FIXED_COLOR }}
                       />
-                      <span>{lang === 'zh' ? '固定订阅' : 'Fixed'}</span>
+                      <span>{t('dashboard.analytics.fixed')}</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: CLOUD_COLOR }}
                       />
-                      <span>{lang === 'zh' ? '多云按量' : 'Cloud MTD'}</span>
+                      <span>{t('dashboard.analytics.cloud')}</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: ELEC_COLOR }}
                       />
-                      <span>{lang === 'zh' ? '机房电费' : 'Power'}</span>
+                      <span>{t('dashboard.analytics.power')}</span>
                     </span>
                   </>
                 )}
@@ -319,7 +323,6 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               <span className="tabular-nums shrink-0">{fmtCurrencyUnit(currency, lang)}</span>
             </div>
 
-            {/* Chart Area */}
             <div className="flex-1 min-h-0">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
@@ -456,14 +459,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         )}
       </div>
 
-      {/* Right (5 cols): Spend Breakdown */}
       <div className="md:col-span-5 min-w-0 card p-5 h-full flex flex-col">
         <div className="pb-3.5 mb-4 min-h-[44px] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <PieChartIcon className="w-4 h-4 text-[var(--accent)] shrink-0" />
-            <h3 className="text-sm font-semibold">
-              {lang === 'zh' ? '本月支出构成' : 'Spend Breakdown'}
-            </h3>
+            <h3 className="text-sm font-semibold">{t('dashboard.analytics.breakdownTitle')}</h3>
           </div>
           <SegmentedControl
             size="sm"
@@ -473,24 +473,24 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               setActiveCatIdx(null)
             }}
             items={[
-              { value: 'category', label: lang === 'zh' ? '按分类' : 'Category' },
-              { value: 'vendor', label: lang === 'zh' ? '按厂商' : 'Vendor' },
+              { value: 'category', label: t('dashboard.analytics.byCategory') },
+              { value: 'vendor', label: t('dashboard.analytics.byVendor') },
             ]}
           />
         </div>
 
         {breakdownTab === 'category' ? (
           catData.length === 0 ? (
-            <div className="flex-1 min-h-[330px] flex items-center justify-center">
+            <div className="flex-1 min-h-[330px] flex">
               <EmptyState
                 icon={Coffee}
                 title={t('noData')}
-                description={lang === 'zh' ? '暂无消费记录' : 'No spending recorded yet'}
+                description={t('dashboard.analytics.noSpend')}
+                className="flex-1"
               />
             </div>
           ) : (
             <div className="flex-1 h-[330px] flex flex-col gap-3">
-              {/* Donut + Live Center Callout */}
               <div className="relative h-[168px] shrink-0">
                 <ResponsiveContainer width="100%" height={168}>
                   <PieChart>
@@ -531,23 +531,22 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                         {activeCatPct.toFixed(1)}%
                       </span>
                       <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums truncate max-w-[100px] leading-tight mt-0.5">
-                        {fmtMoney(activeCat.value, currency)}
+                        {fmtMoney(activeCat.value, currency, lang)}
                       </span>
                     </>
                   ) : (
                     <>
                       <span className="text-[10px] text-[var(--text-muted)] leading-tight">
-                        {lang === 'zh' ? '本月总计' : 'Total'}
+                        {t('dashboard.analytics.centerTotal')}
                       </span>
                       <span className="text-[14px] font-bold text-[var(--text)] tabular-nums truncate max-w-[100px] leading-tight mt-0.5">
-                        {fmtMoney(catTotal, currency)}
+                        {fmtMoney(catTotal, currency, lang)}
                       </span>
                     </>
                   )}
                 </div>
               </div>
 
-              {/* Interactive Proportional Micro-Bar List */}
               <div className="flex-1 overflow-y-auto max-h-[150px] pr-1 space-y-1">
                 {catData.map((c: any, i: number) => {
                   const pct = catTotal > 0 ? Math.round((c.value / catTotal) * 1000) / 10 : 0
@@ -585,7 +584,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                           {pct.toFixed(1)}%
                         </span>
                         <span className="font-semibold text-[var(--text)] min-w-[72px] text-right">
-                          {fmtMoney(c.value, currency)}
+                          {fmtMoney(c.value, currency, lang)}
                         </span>
                       </div>
                     </div>
@@ -595,11 +594,12 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
             </div>
           )
         ) : vendorData.length === 0 ? (
-          <div className="flex-1 min-h-[330px] flex items-center justify-center">
+          <div className="flex-1 min-h-[330px] flex">
             <EmptyState
               icon={Coffee}
               title={t('noData')}
-              description={lang === 'zh' ? '暂无消费记录' : 'No vendors yet'}
+              description={t('dashboard.analytics.noVendors')}
+              className="flex-1"
             />
           </div>
         ) : (
@@ -631,7 +631,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                         {pct.toFixed(1)}%
                       </span>
                       <span className="font-semibold text-[var(--text)]">
-                        {fmtMoney(v.value, currency)}
+                        {fmtMoney(v.value, currency, lang)}
                       </span>
                     </div>
                   </div>

@@ -3,7 +3,7 @@ import { RefreshCw } from 'lucide-react'
 import { FluentBadge } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import { api } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import type { FXRateItem, NotifyFn } from './types'
 
 interface FXTabProps {
@@ -21,18 +21,17 @@ export const FXTab: React.FC<FXTabProps> = ({
   onChanged,
   notify,
 }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const [ovInputs, setOvInputs] = useState<Record<string, string>>({})
 
   const syncFX = async () => {
     try {
       const res = await api('/api/v1/currency/sync', { method: 'POST' })
       setRates(res.items || [])
-      notify(zh ? '汇率已更新' : 'FX rates refreshed', 'success')
+      notify(t('settings.fx.synced'), 'success')
       onChanged()
     } catch (e: any) {
-      notify(e.message || (zh ? '同步汇率失败' : 'FX sync failed'), 'error')
+      notify(e.message || t('settings.fx.syncFailed'), 'error')
     }
   }
 
@@ -42,10 +41,7 @@ export const FXTab: React.FC<FXTabProps> = ({
     if (trimmed !== '') {
       num = Number(trimmed)
       if (!Number.isFinite(num) || num <= 0) {
-        notify(
-          zh ? '请输入大于 0 的有效汇率数字' : 'Please enter a valid positive number',
-          'error'
-        )
+        notify(t('settings.fx.invalidNum'), 'error')
         return
       }
     }
@@ -58,36 +54,28 @@ export const FXTab: React.FC<FXTabProps> = ({
       setOvInputs((prev) => ({ ...prev, [cur]: '' }))
       notify(
         num === null
-          ? zh
-            ? `已重置 ${cur} 手动汇率覆盖`
-            : `Reset override for ${cur}`
-          : zh
-            ? `已设置 1 USD = ${num} ${cur}`
-            : `Override saved: 1 USD = ${num} ${cur}`,
+          ? t('settings.fx.overrideReset', { cur })
+          : t('settings.fx.overrideSaved', { num, cur }),
         'success'
       )
       onChanged()
     } catch (e: any) {
-      notify(e.message || (zh ? '设置覆盖汇率失败' : 'Failed to save override'), 'error')
+      notify(e.message || t('settings.fx.overrideFailed'), 'error')
     }
   }
 
   return (
     <SectionCard
       icon={RefreshCw}
-      title={zh ? '多币种汇率表（基准：1 USD = X）' : 'Exchange Rates (1 USD = X)'}
-      subtitle={
-        zh
-          ? '留空覆盖值并保存即可恢复自动同步汇率。'
-          : 'Leave manual override empty and save to revert to synced rate.'
-      }
+      title={t('settings.fx.title')}
+      subtitle={t('settings.fx.subtitle')}
       action={
         <button
           type="button"
           onClick={syncFX}
           className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
         >
-          <RefreshCw className="w-3.5 h-3.5" /> {zh ? '立即同步汇率' : 'Sync Rates'}
+          <RefreshCw className="w-3.5 h-3.5" /> {t('settings.fx.syncBtn')}
         </button>
       }
       bodyClassName="text-xs"
@@ -97,16 +85,16 @@ export const FXTab: React.FC<FXTabProps> = ({
           <thead className="bg-[var(--surface-2)] text-[var(--text-muted)]">
             <tr>
               <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">
-                {zh ? '币种' : 'Currency'}
+                {t('settings.fx.colCurrency')}
               </th>
               <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">
-                {zh ? '自动汇率 (1 USD)' : 'Synced (1 USD)'}
+                {t('settings.fx.colSynced')}
               </th>
               <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">
-                {zh ? '手动覆写' : 'Manual Override'}
+                {t('settings.fx.colOverride')}
               </th>
               <th className="text-right px-4 py-2.5 font-medium whitespace-nowrap">
-                {zh ? '操作' : 'Action'}
+                {t('settings.fx.colAction')}
               </th>
             </tr>
           </thead>
@@ -118,12 +106,12 @@ export const FXTab: React.FC<FXTabProps> = ({
                     <span className="font-semibold">{r.currency}</span>
                     {r.currency === 'RTB' && (
                       <FluentBadge appearance="tint" color="brand">
-                        {zh ? '红茶' : 'RedTea'}
+                        {t('settings.fx.badgeRtb')}
                       </FluentBadge>
                     )}
                     {r.is_override && (
                       <FluentBadge appearance="tint" color="warning">
-                        {zh ? '手动' : 'Override'}
+                        {t('settings.fx.badgeOverride')}
                       </FluentBadge>
                     )}
                   </div>
@@ -161,7 +149,7 @@ export const FXTab: React.FC<FXTabProps> = ({
                       onClick={() => setOverride(r.currency, '')}
                       className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-[11px] text-amber-600 dark:text-amber-400"
                     >
-                      {zh ? '重置' : 'Reset'}
+                      {t('common.reset')}
                     </button>
                   )}
                 </td>

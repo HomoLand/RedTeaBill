@@ -4,7 +4,7 @@ import { BrandLogo } from '../components/Layout'
 import { FluentInfoBar, FluentBadge, FluentSelect } from '../components/FluentUI'
 import { api } from '../lib/api'
 import { getCurrencyOptions } from '../lib/currencies'
-import { Lang, translate } from '../i18n/dict'
+import { createTranslator, type Lang } from '../i18n'
 
 interface AuthPageProps {
   mode: 'setup' | 'login'
@@ -14,46 +14,16 @@ interface AuthPageProps {
   onSuccess: () => void
 }
 
-const LOGIN_SUBTITLES_ZH = [
-  '口渴了，来看看这个月买了多少瓶红茶',
-  '茶凉之前，先对一遍本月的云账单',
-  '今天也是数着红茶瓶数过日子的运维',
-  '看看本月预算还够买几箱冰红茶',
-  '喝杯红茶压压惊，再打开本月账单',
-  '先干了这杯红茶，再面对续费日历',
-]
-
-const LOGIN_SUBTITLES_EN = [
-  'Thirsty? See how many black teas this month cost',
-  'Check the cloud bill before the tea goes cold',
-  'Another day counting spend in bottles of RedTea',
-  'See how many cases of iced tea are left in the budget',
-  'Take a sip first, then open this month’s invoice',
-  'Bottoms up before facing the renewal calendar',
-]
-
-const FOOTER_QUOTES_ZH = [
-  '压力马斯内 · 数据本地加密存储',
-  '冰红茶常备 · 密钥本地 AES-256-GCM 加密',
-  '预算有数 · 续费提前提醒不翻车',
-  '好喝又好算 · 零外部数据上报',
-]
-
-const FOOTER_QUOTES_EN = [
-  'Steady on · Encrypted local storage',
-  'Tea ready · Local AES-256-GCM vault',
-  'Clear budgets · Calm renewal reminders',
-  'Sip easy · Zero external telemetry',
-]
-
 export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang, onSuccess }) => {
-  const t = (k: string) => translate(lang, k)
+  const { t, tList } = createTranslator(lang)
+  const subtitles = tList('auth.loginSubtitles')
+  const footers = tList('auth.footerQuotes')
   const [username, setUsername] = useState(mode === 'setup' ? 'admin' : '')
   const [password, setPassword] = useState('')
   const [currency, setCurrency] = useState('CNY')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
-  const [quoteIdx, setQuoteIdx] = useState(() => Math.floor(Math.random() * LOGIN_SUBTITLES_ZH.length))
+  const [quoteIdx, setQuoteIdx] = useState(() => Math.floor(Math.random() * subtitles.length))
   const [logoPop, setLogoPop] = useState(false)
 
   const handleCycleQuote = () => {
@@ -62,18 +32,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang
     requestAnimationFrame(() => setLogoPop(true))
   }
 
-  const subtitles = lang === 'zh' ? LOGIN_SUBTITLES_ZH : LOGIN_SUBTITLES_EN
-  const footers = lang === 'zh' ? FOOTER_QUOTES_ZH : FOOTER_QUOTES_EN
-
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     setErr('')
     if (!username.trim()) {
-      setErr(lang === 'zh' ? '请输入用户名' : 'Please enter your username')
+      setErr(t('auth.errUsernameRequired'))
       return
     }
     if (mode === 'setup' && password.length < 6) {
-      setErr(lang === 'zh' ? '管理员密码至少需要 6 位字符' : 'Password must be at least 6 characters')
+      setErr(t('auth.errPasswordMin'))
       return
     }
     setBusy(true)
@@ -91,7 +58,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang
       }
       onSuccess()
     } catch (e: any) {
-      setErr(e.message || (lang === 'zh' ? '认证失败，请检查账号或密码' : 'Authentication failed'))
+      setErr(e.message || t('auth.errFailed'))
     } finally {
       setBusy(false)
     }
@@ -157,7 +124,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang
                 className="input"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder={mode === 'setup' ? 'admin' : lang === 'zh' ? '输入用户名' : 'Enter username'}
+                placeholder={mode === 'setup' ? 'admin' : t('auth.usernamePlaceholder')}
                 required
                 autoComplete="username"
               />
@@ -175,12 +142,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={
                   mode === 'setup'
-                    ? lang === 'zh'
-                      ? '至少 6 位字符'
-                      : 'At least 6 characters'
-                    : lang === 'zh'
-                      ? '输入密码'
-                      : 'Enter password'
+                    ? t('auth.passwordPlaceholderSetup')
+                    : t('auth.passwordPlaceholderLogin')
                 }
                 required
                 minLength={mode === 'setup' ? 6 : 1}
@@ -205,7 +168,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang
             {err && (
               <FluentInfoBar
                 intent="error"
-                title={lang === 'zh' ? '验证未通过' : 'Sign-in failed'}
+                title={t('auth.errTitle')}
                 message={err}
                 onDismiss={() => setErr('')}
               />
@@ -228,7 +191,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang
         </div>
 
         <div className="px-7 py-3 border-t border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-          <span>{lang === 'zh' ? 'RedTeaBill · 红茶账单' : 'RedTeaBill'}</span>
+          <span>{t('auth.footerBrand')}</span>
           <span>{footers[quoteIdx % footers.length]}</span>
         </div>
       </div>

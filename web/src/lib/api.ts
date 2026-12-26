@@ -1,3 +1,5 @@
+import { getIntlLocale, translate, type Lang } from '../i18n'
+
 export class APIError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -34,16 +36,21 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
   return data as T
 }
 
-export function fmtMoney(val: number | undefined | null, currency = 'CNY'): string {
+export function fmtMoney(
+  val: number | undefined | null,
+  currency = 'CNY',
+  lang: Lang = 'zh',
+): string {
   const num = Number.isFinite(val as number) ? (val as number) : 0
+  const locale = getIntlLocale(lang)
   if (currency.toUpperCase() === 'RTB') {
-    return `${num.toLocaleString('zh-CN', {
+    return `${num.toLocaleString(locale, {
       minimumFractionDigits: 1,
       maximumFractionDigits: 1,
-    })} 瓶红茶`
+    })} ${translate(lang, 'currency.rtbUnit')}`
   }
   try {
-    return new Intl.NumberFormat('zh-CN', {
+    return new Intl.NumberFormat(locale, {
       style: 'currency',
       currency: currency.toUpperCase(),
       minimumFractionDigits: 2,
@@ -76,14 +83,14 @@ export function localMonthISO(d: Date = new Date()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`
 }
 
-export function formatCloudVendor(vendor?: string, zh = true): string {
+export function formatCloudVendor(vendor?: string, lang: Lang = 'zh'): string {
   const key = String(vendor || '').toLowerCase()
-  if (key === 'aliyun') return zh ? '阿里云' : 'Alibaba Cloud'
-  if (key === 'tencent') return zh ? '腾讯云' : 'Tencent Cloud'
-  if (key === 'huawei') return zh ? '华为云' : 'Huawei Cloud'
-  if (key === 'ctyun') return zh ? '天翼云' : 'CTYun'
-  if (key === 'aws') return 'AWS'
-  if (key === 'gcp') return 'Google Cloud'
+  if (key === 'aliyun') return translate(lang, 'vendor.aliyun')
+  if (key === 'tencent') return translate(lang, 'vendor.tencent')
+  if (key === 'huawei') return translate(lang, 'vendor.huawei')
+  if (key === 'ctyun') return translate(lang, 'vendor.ctyun')
+  if (key === 'aws') return translate(lang, 'vendor.aws')
+  if (key === 'gcp') return translate(lang, 'vendor.gcp')
   return vendor || ''
 }
 
@@ -111,8 +118,8 @@ export function fmtDateTime(iso?: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-export function fmtCurrencyUnit(currency?: string | null, lang: 'zh' | 'en' = 'zh'): string {
+export function fmtCurrencyUnit(currency?: string | null, lang: Lang = 'zh'): string {
   const code = (currency || 'CNY').toUpperCase()
-  if (code === 'RTB') return lang === 'zh' ? '瓶红茶' : 'RTB'
+  if (code === 'RTB') return translate(lang, 'currency.rtbUnit')
   return code
 }

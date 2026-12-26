@@ -8,7 +8,7 @@ import {
 } from '../../components/FluentUI'
 import { SectionCard, FormField, SegmentedControl } from '../../components/PagePrimitives'
 import { api } from '../../lib/api'
-import { Lang, translate } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 import type { APITokenItem, AuthSettings, NotifyFn } from './types'
 
 function generateSecureToken(byteLen = 24): string {
@@ -35,8 +35,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   setTokens,
   notify,
 }) => {
-  const t = (k: string) => translate(lang, k)
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
   const [snippetTab, setSnippetTab] = useState<'scrape' | 'servicemonitor'>('scrape')
   const [newTokName, setNewTokName] = useState('')
   const [issuedToken, setIssuedToken] = useState('')
@@ -49,19 +48,12 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       await navigator.clipboard.writeText(text)
       notify(
         label
-          ? zh
-            ? `已复制 ${label}`
-            : `Copied ${label}`
-          : zh
-            ? '已复制到剪贴板'
-            : 'Copied to clipboard',
+          ? t('settings.security.copiedLabel', { label })
+          : t('settings.security.copied'),
         'success'
       )
     } catch {
-      notify(
-        zh ? '复制失败，请手动选中复制' : 'Copy failed, please copy manually',
-        'warning'
-      )
+      notify(t('settings.security.copyFailed'), 'warning')
     }
   }
 
@@ -72,12 +64,9 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         body: JSON.stringify(authCfg),
       })
       setAuthCfg(res)
-      notify(zh ? 'SSO 与指标鉴权配置已保存' : 'Security settings saved', 'success')
+      notify(t('settings.security.authSaved'), 'success')
     } catch (e: any) {
-      notify(
-        e.message || (zh ? '保存鉴权配置失败' : 'Failed to save security settings'),
-        'error'
-      )
+      notify(e.message || t('settings.security.authSaveFailed'), 'error')
     }
   }
 
@@ -87,17 +76,12 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       ...prev,
       metrics: { ...prev.metrics, mode: 'bearer', bearer_token: token },
     }))
-    notify(
-      zh
-        ? '已生成随机 /metrics Bearer Token，记得点击保存并复制！'
-        : 'Generated random Bearer token — remember to save!',
-      'info'
-    )
+    notify(t('settings.security.tokenGenerated'), 'info')
   }
 
   const createToken = async () => {
     if (!newTokName.trim()) {
-      notify(zh ? '请先填写令牌用途备注' : 'Please enter a token name', 'warning')
+      notify(t('settings.security.tokenNameReq'), 'warning')
       return
     }
     try {
@@ -109,12 +93,9 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       setNewTokName('')
       const tokRes = await api('/api/v1/tokens')
       setTokens(tokRes.items || [])
-      notify(
-        zh ? 'API 令牌已签发，明文仅展示这一次' : 'API token created — copy it now',
-        'success'
-      )
+      notify(t('settings.security.tokenIssuedToast'), 'success')
     } catch (e: any) {
-      notify(e.message || (zh ? '创建令牌失败' : 'Failed to create token'), 'error')
+      notify(e.message || t('settings.security.tokenCreateFailed'), 'error')
     }
   }
 
@@ -126,14 +107,12 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       const tokRes = await api('/api/v1/tokens')
       setTokens(tokRes.items || [])
       notify(
-        zh
-          ? `已吊销令牌「${revokeTarget.name}」`
-          : `Revoked token "${revokeTarget.name}"`,
+        t('settings.security.tokenRevokedToast', { name: revokeTarget.name }),
         'success'
       )
       setRevokeTarget(null)
     } catch (e: any) {
-      notify(e.message || (zh ? '吊销失败' : 'Failed to revoke token'), 'error')
+      notify(e.message || t('settings.security.tokenRevokeFailed'), 'error')
     } finally {
       setRevoking(false)
     }
@@ -147,9 +126,9 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         body: JSON.stringify(pwForm),
       })
       setPwForm({ current_password: '', new_password: '' })
-      notify(zh ? '本地登录密码已更新' : 'Password updated', 'success')
+      notify(t('settings.security.pwUpdated'), 'success')
     } catch (err: any) {
-      notify(err.message || (zh ? '密码更新失败' : 'Password update failed'), 'error')
+      notify(err.message || t('settings.security.pwUpdateFailed'), 'error')
     }
   }
 
@@ -214,69 +193,40 @@ spec:
       {/* Card 1: SSO & Metrics */}
       <SectionCard
         icon={Shield}
-        title={
-          zh
-            ? 'SSO 单点登录与 /metrics 指标鉴权'
-            : 'SSO (Authentik / Authelia) & Prometheus /metrics'
-        }
-        subtitle={
-          zh
-            ? '配置外部身份源接入方式以及 Prometheus 抓取端点的访问鉴权。'
-            : 'Configure external SSO login and access protection for /metrics.'
-        }
+        title={t('settings.security.title')}
+        subtitle={t('settings.security.subtitle')}
         bodyClassName="space-y-5 text-xs"
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <FormField label={zh ? '单点登录模式' : 'SSO Mode'}>
+          <FormField label={t('settings.security.ssoMode')}>
             <FluentSelect
               value={authCfg.sso?.mode || 'disabled'}
               onChange={(val) =>
                 setAuthCfg({ ...authCfg, sso: { ...authCfg.sso, mode: val } })
               }
               options={[
-                {
-                  value: 'disabled',
-                  label: zh ? '仅本地登录' : 'Disabled (Local Login Only)',
-                },
-                {
-                  value: 'header',
-                  label: zh
-                    ? '反代请求头 (ForwardAuth)'
-                    : 'Trusted Proxy Header (ForwardAuth)',
-                },
-                {
-                  value: 'oidc',
-                  label: zh
-                    ? 'OIDC 单点登录'
-                    : 'OIDC (Authentik / Authelia / Keycloak)',
-                },
+                { value: 'disabled', label: t('settings.security.ssoDisabled') },
+                { value: 'header', label: t('settings.security.ssoHeader') },
+                { value: 'oidc', label: t('settings.security.ssoOidc') },
               ]}
             />
           </FormField>
-          <FormField label={zh ? '指标鉴权模式' : '/metrics Auth Mode'}>
+          <FormField label={t('settings.security.metricsMode')}>
             <FluentSelect
               value={authCfg.metrics?.mode || 'none'}
               onChange={(val) =>
                 setAuthCfg({ ...authCfg, metrics: { ...authCfg.metrics, mode: val } })
               }
               options={[
-                {
-                  value: 'none',
-                  label: zh
-                    ? '免鉴权（仅限集群内网）'
-                    : 'Unauthenticated (Cluster-Internal)',
-                },
-                {
-                  value: 'bearer',
-                  label: zh ? 'Bearer 令牌鉴权' : 'Bearer Token Required',
-                },
+                { value: 'none', label: t('settings.security.metricsNone') },
+                { value: 'bearer', label: t('settings.security.metricsBearer') },
               ]}
             />
           </FormField>
 
           {authCfg.sso?.mode === 'header' && (
             <div className="sm:col-span-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label={zh ? '用户请求头' : 'User Header'}>
+              <FormField label={t('settings.security.headerUser')}>
                 <input
                   className="input !h-9 !min-h-0"
                   value={authCfg.sso?.header_user || 'Remote-User'}
@@ -288,7 +238,7 @@ spec:
                   }
                 />
               </FormField>
-              <FormField label={zh ? '可信代理 CIDR' : 'Trusted Proxy CIDRs'}>
+              <FormField label={t('settings.security.trustedProxies')}>
                 <input
                   className="input !h-9 !min-h-0 font-mono text-[11px]"
                   value={authCfg.sso?.trusted_proxies || ''}
@@ -305,7 +255,7 @@ spec:
 
           {authCfg.sso?.mode === 'oidc' && (
             <div className="sm:col-span-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label={zh ? '显示名称' : 'Display Name'}>
+              <FormField label={t('settings.security.displayName')}>
                 <input
                   className="input !h-9 !min-h-0"
                   value={authCfg.sso?.display_name || ''}
@@ -317,7 +267,7 @@ spec:
                   }
                 />
               </FormField>
-              <FormField label={zh ? 'OIDC Issuer 地址' : 'OIDC Issuer URL'}>
+              <FormField label={t('settings.security.oidcIssuer')}>
                 <input
                   className="input !h-9 !min-h-0"
                   value={authCfg.sso?.oidc_issuer || ''}
@@ -329,7 +279,7 @@ spec:
                   }
                 />
               </FormField>
-              <FormField label={zh ? '客户端 ID' : 'Client ID'}>
+              <FormField label={t('settings.security.oidcClientId')}>
                 <input
                   className="input !h-9 !min-h-0"
                   value={authCfg.sso?.oidc_client_id || ''}
@@ -341,11 +291,11 @@ spec:
                   }
                 />
               </FormField>
-              <FormField label={zh ? '客户端密钥' : 'Client Secret'}>
+              <FormField label={t('settings.security.oidcClientSecret')}>
                 <input
                   className="input !h-9 !min-h-0"
                   type="password"
-                  placeholder={zh ? '留空保持原密钥' : 'Leave blank to keep existing'}
+                  placeholder={t('settings.security.secretKeep')}
                   value={authCfg.sso?.oidc_client_secret || ''}
                   onChange={(e) =>
                     setAuthCfg({
@@ -361,13 +311,13 @@ spec:
           {isBearerMetrics && (
             <FormField
               className="sm:col-span-2"
-              label={zh ? '指标 Bearer 令牌' : '/metrics Bearer Token'}
+              label={t('settings.security.bearerTokenLabel')}
             >
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                 <input
                   className="input !h-9 !min-h-0 font-mono text-[11px] flex-1 min-w-0"
                   type="password"
-                  placeholder={zh ? '留空保持原密钥' : 'Leave blank to keep existing'}
+                  placeholder={t('settings.security.secretKeep')}
                   value={authCfg.metrics?.bearer_token || ''}
                   onChange={(e) =>
                     setAuthCfg({
@@ -380,10 +330,10 @@ spec:
                   type="button"
                   onClick={generateMetricsToken}
                   className="btn-secondary !h-9 !min-h-0 !py-0 px-3 text-xs whitespace-nowrap shrink-0"
-                  title={zh ? '使用加密随机数生成 Token' : 'Generate random token'}
+                  title={t('settings.security.generateTitle')}
                 >
                   <Wand2 className="w-3.5 h-3.5" />
-                  <span>{zh ? '生成随机 Token' : 'Generate'}</span>
+                  <span>{t('settings.security.generateBtn')}</span>
                 </button>
                 {authCfg.metrics?.bearer_token &&
                   !String(authCfg.metrics.bearer_token).includes('****') && (
@@ -393,7 +343,7 @@ spec:
                         copyText(authCfg.metrics.bearer_token || '', 'Bearer Token')
                       }
                       className="btn-secondary !h-9 !w-9 !min-h-0 !p-0 justify-center shrink-0"
-                      title={zh ? '复制 Token' : 'Copy Token'}
+                      title={t('settings.security.copyTokenTitle')}
                     >
                       <Copy className="w-3.5 h-3.5" />
                     </button>
@@ -408,7 +358,7 @@ spec:
           <div className="px-4 py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="font-semibold text-xs text-[var(--text)]">
-                {zh ? 'Prometheus 抓取配置参考' : 'Prometheus Scrape Snippet'}
+                {t('settings.security.snippetTitle')}
               </span>
               <SegmentedControl
                 size="sm"
@@ -430,7 +380,7 @@ spec:
               }
               className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
             >
-              <Copy className="w-3 h-3" /> {zh ? '复制 YAML' : 'Copy YAML'}
+              <Copy className="w-3 h-3" /> {t('settings.security.copyYaml')}
             </button>
           </div>
           <pre className="p-4 text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">
@@ -440,9 +390,7 @@ spec:
 
         <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
           <span className="text-[11px] text-[var(--text-muted)]">
-            {zh
-              ? '修改鉴权或 SSO 设置后点击保存立即生效。'
-              : 'Changes to SSO and metrics auth take effect immediately after saving.'}
+            {t('settings.security.authFooterHint')}
           </span>
           <button
             type="button"
@@ -458,33 +406,29 @@ spec:
       <form onSubmit={changePassword}>
         <SectionCard
           icon={Lock}
-          title={zh ? '修改本地登录密码' : 'Change Local Password'}
-          subtitle={
-            zh
-              ? '更新本地管理员账户密码，建议定期更换并使用强密码。'
-              : 'Update the local administrator password; use a strong passphrase.'
-          }
+          title={t('settings.security.pwTitle')}
+          subtitle={t('settings.security.pwSubtitle')}
           bodyClassName="text-xs"
         >
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-4 items-end">
-            <FormField label={zh ? '当前密码' : 'Current Password'}>
+            <FormField label={t('settings.security.pwCurrent')}>
               <input
                 className="input !h-9 !min-h-0"
                 type="password"
-                placeholder={zh ? '请输入当前密码' : 'Current Password'}
+                placeholder={t('settings.security.pwCurrentPlaceholder')}
                 value={pwForm.current_password}
                 onChange={(e) =>
                   setPwForm({ ...pwForm, current_password: e.target.value })
                 }
               />
             </FormField>
-            <FormField label={zh ? '新密码（至少 6 位）' : 'New Password (min 6 chars)'}>
+            <FormField label={t('settings.security.pwNew')}>
               <input
                 className="input !h-9 !min-h-0"
                 type="password"
                 required
                 minLength={6}
-                placeholder={zh ? '请输入新密码' : 'New Password'}
+                placeholder={t('settings.security.pwNewPlaceholder')}
                 value={pwForm.new_password}
                 onChange={(e) =>
                   setPwForm({ ...pwForm, new_password: e.target.value })
@@ -495,7 +439,7 @@ spec:
               type="submit"
               className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs whitespace-nowrap w-full sm:w-auto"
             >
-              {zh ? '更新密码' : 'Update Password'}
+              {t('settings.security.pwUpdateBtn')}
             </button>
           </div>
         </SectionCard>
@@ -504,12 +448,8 @@ spec:
       {/* Card 3: Personal API Tokens */}
       <SectionCard
         icon={Key}
-        title={zh ? '个人 API 令牌' : 'Personal API Tokens'}
-        subtitle={
-          zh
-            ? '用于 CLI 脚本、Grafana 或自动化工具调用 REST API。'
-            : 'For CLI scripts, Grafana, or automated REST API integrations.'
-        }
+        title={t('settings.security.tokensTitle')}
+        subtitle={t('settings.security.tokensSubtitle')}
         action={
           <>
             <a
@@ -518,8 +458,7 @@ spec:
               rel="noreferrer"
               className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
             >
-              <ExternalLink className="w-3.5 h-3.5" />{' '}
-              {zh ? '在线 API 文档' : 'OpenAPI Docs'}
+              <ExternalLink className="w-3.5 h-3.5" /> {t('settings.security.openApiDocs')}
             </a>
             <a
               href="/metrics"
@@ -534,14 +473,10 @@ spec:
         bodyClassName="space-y-5 text-xs"
       >
         <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3 items-end">
-          <FormField label={zh ? '新建令牌备注' : 'New Token Name'}>
+          <FormField label={t('settings.security.newTokLabel')}>
             <input
               className="input !h-9 !min-h-0"
-              placeholder={
-                zh
-                  ? '令牌用途备注，如 Grafana / CLI'
-                  : 'Token name (e.g. Grafana / CLI)'
-              }
+              placeholder={t('settings.security.newTokPlaceholder')}
               value={newTokName}
               onChange={(e) => setNewTokName(e.target.value)}
             />
@@ -558,11 +493,7 @@ spec:
         {issuedToken && (
           <FluentInfoBar
             intent="success"
-            title={
-              zh
-                ? '新令牌已生成（仅显示这一次，请及时保存）'
-                : 'Token Issued (shown only once)'
-            }
+            title={t('settings.security.issuedTitle')}
             message={<span className="font-mono text-[11px] break-all">{issuedToken}</span>}
             action={
               <button
@@ -570,7 +501,7 @@ spec:
                 onClick={() => copyText(issuedToken, 'API Token')}
                 className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 shrink-0 text-xs"
               >
-                <Copy className="w-3 h-3" /> {zh ? '复制' : 'Copy'}
+                <Copy className="w-3 h-3" /> {t('common.copy')}
               </button>
             }
             onDismiss={() => setIssuedToken('')}
@@ -579,7 +510,7 @@ spec:
 
         {tokens.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[var(--border)] px-4 py-3.5 text-center text-xs text-[var(--text-muted)]">
-            {zh ? '暂无已签发的个人 API 令牌' : 'No personal API tokens issued yet'}
+            {t('settings.security.tokensEmpty')}
           </div>
         ) : (
           <div className="rounded-lg border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
@@ -595,7 +526,7 @@ spec:
                   </span>
                   {tok.revoked_at && (
                     <FluentBadge appearance="tint" color="danger">
-                      {zh ? '已吊销' : 'revoked'}
+                      {t('settings.security.revoked')}
                     </FluentBadge>
                   )}
                 </div>
@@ -604,7 +535,7 @@ spec:
                     type="button"
                     onClick={() => setRevokeTarget(tok)}
                     className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-500 hover:!bg-red-500/10 shrink-0"
-                    title={zh ? '吊销令牌' : 'Revoke token'}
+                    title={t('settings.security.revokeTitle')}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -617,13 +548,11 @@ spec:
 
       <ConfirmDialog
         open={!!revokeTarget}
-        title={zh ? '吊销 API 令牌' : 'Revoke API Token'}
-        message={
-          zh
-            ? `确认吊销令牌「${revokeTarget?.name || ''}」吗？使用该令牌的脚本或 Grafana 将立即失去访问权限。`
-            : `Revoke token "${revokeTarget?.name || ''}"? Any clients using it will immediately lose access.`
-        }
-        confirmLabel={zh ? '确认吊销' : 'Revoke'}
+        title={t('settings.security.revokeDialogTitle')}
+        message={t('settings.security.revokeDialogMsg', {
+          name: revokeTarget?.name || '',
+        })}
+        confirmLabel={t('settings.security.revokeConfirm')}
         cancelLabel={t('cancel')}
         danger
         busy={revoking}

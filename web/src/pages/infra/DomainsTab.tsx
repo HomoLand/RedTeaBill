@@ -2,7 +2,7 @@ import React from 'react'
 import { Globe, RefreshCw } from 'lucide-react'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
-import { Lang } from '../../i18n/dict'
+import { Lang, createTranslator } from '../../i18n'
 
 interface DomainsTabProps {
   lang: Lang
@@ -17,17 +17,13 @@ export const DomainsTab: React.FC<DomainsTabProps> = ({
   busy,
   onSyncRDAP,
 }) => {
-  const zh = lang === 'zh'
+  const { t } = createTranslator(lang)
 
   return (
     <SectionCard
       icon={Globe}
-      title={zh ? '域名与 RDAP 到期追踪' : 'Domains & RDAP Expiry'}
-      subtitle={
-        zh
-          ? '汇总注册商、Cloudflare 与 RDAP 查询到的域名到期日和自动续费状态。'
-          : 'Domain expiries and auto-renew status across registrars, Cloudflare, and RDAP.'
-      }
+      title={t('infra.domains.title')}
+      subtitle={t('infra.domains.subtitle')}
       action={
         <button
           type="button"
@@ -36,19 +32,15 @@ export const DomainsTab: React.FC<DomainsTabProps> = ({
           className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-          <span>{zh ? '执行 RDAP 检查' : 'Run RDAP Check'}</span>
+          <span>{t('infra.domains.runCheck')}</span>
         </button>
       }
     >
       {domains.length === 0 ? (
         <EmptyState
           icon={Globe}
-          title={zh ? '尚未发现域名资产' : 'No domains found'}
-          description={
-            zh
-              ? '接入域名注册商、Cloudflare 或 RDAP 后，将自动追踪域名到期日与续费状态。'
-              : 'Connect a registrar, Cloudflare, or RDAP source to track domain expiry and renewals.'
-          }
+          title={t('infra.domains.emptyTitle')}
+          description={t('infra.domains.emptyDesc')}
         />
       ) : (
         <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
@@ -56,22 +48,22 @@ export const DomainsTab: React.FC<DomainsTabProps> = ({
             <thead className="bg-[var(--surface-2)] text-[var(--text-muted)]">
               <tr>
                 <th className="text-left px-4 py-3 font-medium whitespace-nowrap">
-                  {zh ? '域名' : 'Domain'}
+                  {t('infra.domains.colDomain')}
                 </th>
                 <th className="text-left px-3 py-3 font-medium whitespace-nowrap">
-                  {zh ? '注册商' : 'Registrar'}
+                  {t('infra.domains.colRegistrar')}
                 </th>
                 <th className="text-right px-3 py-3 font-medium whitespace-nowrap">
-                  {zh ? '到期日' : 'Expires At'}
+                  {t('infra.domains.colExpires')}
                 </th>
                 <th className="text-right px-3 py-3 font-medium whitespace-nowrap">
-                  {zh ? '剩余天数' : 'Days Left'}
+                  {t('infra.domains.colDaysLeft')}
                 </th>
                 <th className="text-center px-3 py-3 font-medium whitespace-nowrap">
-                  {zh ? '自动续费' : 'Auto Renew'}
+                  {t('infra.domains.colAutoRenew')}
                 </th>
                 <th className="text-center px-4 py-3 font-medium whitespace-nowrap">
-                  {zh ? '来源' : 'Source'}
+                  {t('infra.domains.colSource')}
                 </th>
               </tr>
             </thead>
@@ -101,7 +93,7 @@ export const DomainsTab: React.FC<DomainsTabProps> = ({
                           color={urgent ? 'danger' : warn ? 'warning' : 'success'}
                           className="whitespace-nowrap"
                         >
-                          {d.days_until}d{urgent ? (zh ? ' · 即将到期' : '!') : ''}
+                          {d.days_until}d{urgent ? t('infra.domains.expiringSuffix') : ''}
                         </FluentBadge>
                       ) : (
                         '-'
@@ -114,7 +106,7 @@ export const DomainsTab: React.FC<DomainsTabProps> = ({
                           color="success"
                           className="whitespace-nowrap"
                         >
-                          {zh ? '自动' : 'Auto'}
+                          {t('infra.domains.auto')}
                         </FluentBadge>
                       ) : (
                         <span className="text-[var(--text-muted)]">-</span>

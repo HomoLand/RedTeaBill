@@ -1,10 +1,12 @@
-import type { Lang } from '../../i18n/dict'
+import type { Lang } from '../../i18n'
 import type { ToastFn } from '../../components/FluentUI'
 
 export type NotifyFn = (
   text: string,
   variant?: 'info' | 'success' | 'warning' | 'error'
 ) => void
+
+export type SettingsLang = Lang
 
 export interface GeneralSettings {
   base_currency: string

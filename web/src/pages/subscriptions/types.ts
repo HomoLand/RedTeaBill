@@ -195,8 +195,7 @@ export interface LLMParseResult {
 export interface QuickTemplate {
   key: string
   icon: ComponentType<{ className?: string }>
-  labelZh: string
-  labelEn: string
+  labelKey: string
   preset: Partial<SubFormState>
 }
 
@@ -204,8 +203,7 @@ export const TEMPLATES: QuickTemplate[] = [
   {
     key: 'vps',
     icon: Server,
-    labelZh: 'VPS 节点',
-    labelEn: 'VPS Node',
+    labelKey: 'subs.tpl.vps',
     preset: {
       category: 'vps',
       currency: 'USD',
@@ -218,29 +216,25 @@ export const TEMPLATES: QuickTemplate[] = [
   {
     key: 'domain',
     icon: Globe,
-    labelZh: '域名',
-    labelEn: 'Domain',
+    labelKey: 'subs.tpl.domain',
     preset: { category: 'domain', currency: 'USD', billing_cycle: 'annual' },
   },
   {
     key: 'ai',
     icon: Cpu,
-    labelZh: 'AI 会员',
-    labelEn: 'AI Plan',
+    labelKey: 'subs.tpl.ai',
     preset: { category: 'ai_member', currency: 'USD', billing_cycle: 'monthly', auto_renew: true },
   },
   {
     key: 'telecom',
     icon: Wifi,
-    labelZh: '宽带 / SIM',
-    labelEn: 'Broadband / SIM',
+    labelKey: 'subs.tpl.telecom',
     preset: { category: 'telecom', currency: 'CNY', billing_cycle: 'monthly', auto_renew: true },
   },
   {
     key: 'hw',
     icon: HardDrive,
-    labelZh: '硬件摊销',
-    labelEn: 'Hardware',
+    labelKey: 'subs.tpl.hw',
     preset: {
       category: 'hardware',
       currency: 'CNY',
