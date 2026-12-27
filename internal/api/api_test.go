@@ -2473,3 +2473,257 @@ func TestMetricsSecurityHeadersTokensAndSameURLOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestPanelTrafficSubscriptionNameAndVendorSync(t *testing.T) {
+	srv, handler := newTestServer(t)
+
+	// Mock VirtFusion end-user panel without vendor_label configured
+	vfPanel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/server":
+			_, _ = w.Write([]byte(`{"data":[{"id":"b0833298-db52-44bd-a50c-02bdc0ab5188","name":"Dear Desire","hostname":null}]}`))
+		case "/api/server/b0833298-db52-44bd-a50c-02bdc0ab5188":
+			_, _ = w.Write([]byte(`{"data":{"id":"b0833298-db52-44bd-a50c-02bdc0ab5188","name":"Dear Desire","hostname":null,"network":{"primary":{"limit":"3000 GB"}},"currentMonthlyPeriod":{"start":"2026-12-10T00:00:00Z","end":"2027-01-09T23:59:59Z"},"state":{"network":{"primary":{"traffic":{"rx":45000000000,"tx":23000000000,"total":68000000000}}}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer vfPanel.Close()
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup admin failed: %d %s", w.Code, w.Body.String())
+	}
+	adminCookie := w.Result().Cookies()[0]
+
+	// Create VirtFusion data source named "Wawo" with NO vendor_label
+	dsBody := fmt.Sprintf(`{"name":"Wawo","provider":"virtfusion","config":{"panel_url":%q,"sync_instances":true},"secrets":{"api_token":"tok-vf-123"}}`, vfPanel.URL)
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(dsBody))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create vf source failed: %d %s", w.Code, w.Body.String())
+	}
+	var dsCreated struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &dsCreated)
+
+	// Trigger sync
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/"+dsCreated.ID+"/sync", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("sync vf source failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Verify synced subscription inherited Vendor="Wawo", LinkedEntity=UUID, TrafficResetDay=10
+	ctx := context.Background()
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	subs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
+	if len(subs) != 1 {
+		t.Fatalf("expected 1 synced sub, got %d", len(subs))
+	}
+	sub := subs[0]
+	if sub.Vendor != "Wawo" || sub.LinkedEntity != "b0833298-db52-44bd-a50c-02bdc0ab5188" || sub.TrafficResetDay != 10 {
+		t.Fatalf("unexpected synced sub defaults: %+v", sub)
+	}
+
+	// Rename subscription and customize vendor
+	updBody := `{"name":"HK-Simple-2G-47","category":"vps","vendor":"Wawo HK","currency":"CNY","amount":59,"billing_cycle":"annual","status":"active","linked_entity":"b0833298-db52-44bd-a50c-02bdc0ab5188","traffic_quota_gb":3000,"traffic_reset_day":10}`
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/subscriptions/"+sub.ID, bytes.NewBufferString(updBody))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rename sub failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Verify infrastructure overview uses updated name & vendor with no duplicates
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("infra overview failed: %d %s", w.Code, w.Body.String())
+	}
+	var infraResp struct {
+		VPSTraffic []vpsTrafficView `json:"vps_traffic"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &infraResp)
+	if len(infraResp.VPSTraffic) != 1 {
+		t.Fatalf("expected 1 vps_traffic entry (no duplicates), got %+v", infraResp.VPSTraffic)
+	}
+	if infraResp.VPSTraffic[0].Name != "HK-Simple-2G-47" || infraResp.VPSTraffic[0].Vendor != "Wawo HK" {
+		t.Fatalf("expected updated name/vendor in infra overview, got %+v", infraResp.VPSTraffic[0])
+	}
+
+	// Verify dashboard overview reflects updated name & vendor
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"HK-Simple-2G-47"`) || !strings.Contains(w.Body.String(), `"Wawo HK"`) {
+		t.Fatalf("dashboard overview missing updated panel name/vendor: %d", w.Code)
+	}
+
+	// Verify /api/v1/metrics uses updated subscription name as node label
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `node="HK-Simple-2G-47"`) {
+		t.Fatalf("/api/v1/metrics missing updated node label: %d", w.Code)
+	}
+}
+
+func TestTencentLighthousePerInstanceTrafficAndCyclePreservation(t *testing.T) {
+	srv, handler := newTestServer(t)
+
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Header.Get("X-TC-Action") {
+		case "DescribeAccountBalance":
+			_, _ = w.Write([]byte(`{"Response":{"RealBalance":20000}}`))
+		case "DescribeBillSummaryByProduct":
+			_, _ = w.Write([]byte(`{"Response":{"SummaryOverview":[]}}`))
+		case "DescribeRenewInstances":
+			_, _ = w.Write([]byte(`{"Response":{"InstanceList":[{"InstanceId":"lhins-sh1","InstanceName":"sh-lh-raw","ExpireTime":"2027-06-01 00:00:00","RenewFlag":"NOTIFY_AND_AUTO_RENEW","Fee":99}]}}`))
+		case "DescribeInstancesTrafficPackages":
+			_, _ = w.Write([]byte(`{"Response":{"InstanceTrafficPackageSet":[{"InstanceId":"lhins-sh1","TrafficPackageSet":[{"TrafficPackageTotal":214748364800,"TrafficPackageRemaining":107374182400,"TrafficUsed":107374182400,"StartTime":"2026-12-01 00:00:00","EndTime":"2026-12-31 23:59:59"}]}]}}`))
+		}
+	}))
+	defer txSrv.Close()
+
+	// Replace registered tencent collector with mock endpoints
+	srv.Registry.Register(&tencent.Collector{
+		Client:             txSrv.Client(),
+		BillingEndpoint:    txSrv.URL,
+		LighthouseEndpoint: txSrv.URL,
+		DomainEndpoint:     txSrv.URL,
+	})
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup admin failed: %d %s", w.Code, w.Body.String())
+	}
+	adminCookie := w.Result().Cookies()[0]
+
+	// Create Tencent source with Lighthouse enabled
+	dsBody := `{"name":"TX Main","provider":"tencent","config":{"enable_lighthouse":true,"lighthouse_regions":"ap-shanghai","sync_instances":true,"sync_domains":false,"include_credits":false},"secrets":{"secret_id":"sid","secret_key":"skey"}}`
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(dsBody))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create tencent source failed: %d %s", w.Code, w.Body.String())
+	}
+	var dsCreated struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &dsCreated)
+
+	// First sync
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/"+dsCreated.ID+"/sync", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("first tencent sync failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Verify exactly 1 per-instance traffic entry (no duplicate cloud: shared pack)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	var infraResp struct {
+		VPSTraffic []vpsTrafficView `json:"vps_traffic"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &infraResp)
+	if len(infraResp.VPSTraffic) != 1 || strings.HasPrefix(infraResp.VPSTraffic[0].SubscriptionID, "cloud:") {
+		t.Fatalf("expected 1 per-instance lighthouse card (no cloud: dup), got %+v", infraResp.VPSTraffic)
+	}
+
+	// Rename subscription & switch billing_cycle to annual
+	ctx := context.Background()
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	subs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
+	if len(subs) != 1 {
+		t.Fatalf("expected 1 synced sub, got %d", len(subs))
+	}
+	sub := subs[0]
+	updBody := `{"name":"上海轻量主力","category":"cloud_fixed","vendor":"tencent","currency":"CNY","amount":99,"billing_cycle":"annual","status":"active","linked_entity":"lhins-sh1"}`
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/subscriptions/"+sub.ID, bytes.NewBufferString(updBody))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update tencent sub failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Second sync must NOT revert billing_cycle to monthly, and infra overview shows renamed title
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/"+dsCreated.ID+"/sync", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("second tencent sync failed: %d %s", w.Code, w.Body.String())
+	}
+	gotSub, _ := srv.Store.GetSubscription(ctx, admin.ID, sub.ID)
+	if gotSub.BillingCycle != "annual" || gotSub.Name != "上海轻量主力" {
+		t.Fatalf("expected annual cycle & renamed title preserved, got %+v", gotSub)
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	_ = json.Unmarshal(w.Body.Bytes(), &infraResp)
+	if len(infraResp.VPSTraffic) != 1 || infraResp.VPSTraffic[0].Name != "上海轻量主力" {
+		t.Fatalf("expected renamed lighthouse traffic card, got %+v", infraResp.VPSTraffic)
+	}
+
+	// Unmatched CVM from the same Tencent source (no panel row) MUST NOT be suppressed,
+	// and a numeric panel ServerID ("1") MUST NOT suppress an unrelated Prometheus VPS with LinkedEntity="1".
+	cvmSub := &db.Subscription{
+		UserID: admin.ID, Name: "TX-CVM-Prom", Category: "vps", Vendor: "tencent",
+		Currency: "CNY", Amount: 100, BillingCycle: "monthly", Status: "active",
+		TrafficQuotaGB: 500, LinkedEntity: "ins-cvm-1", ExternalRef: "source:" + dsCreated.ID + ":inst:cvm-1",
+	}
+	_ = srv.Store.CreateSubscription(ctx, cvmSub)
+	_ = srv.Store.ReplacePanelTrafficSnapshots(ctx, admin.ID, "vf-num", []db.PanelTrafficSnapshot{
+		{UserID: admin.ID, SourceID: "vf-num", Provider: "virtfusion", AccountName: "VFNum", ServerID: "1", ServerName: "vf-node-one", Hostname: "vf-one.example", UsedGB: 10, QuotaGB: 100, PercentUsed: 10},
+	})
+	promNumSub := &db.Subscription{
+		UserID: admin.ID, Name: "Prom-Node-One", Category: "vps", Vendor: "OtherHost",
+		Currency: "USD", Amount: 5, BillingCycle: "monthly", Status: "active",
+		TrafficQuotaGB: 200, LinkedEntity: "1",
+	}
+	_ = srv.Store.CreateSubscription(ctx, promNumSub)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("infra overview with CVM & numeric ServerID failed: %d", w.Code)
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &infraResp)
+	seenNames := map[string]bool{}
+	for _, item := range infraResp.VPSTraffic {
+		seenNames[item.Name] = true
+	}
+	for _, want := range []string{"上海轻量主力", "TX-CVM-Prom", "vf-node-one", "Prom-Node-One"} {
+		if !seenNames[want] {
+			t.Fatalf("expected %q in vps_traffic (got %+v)", want, infraResp.VPSTraffic)
+		}
+	}
+}

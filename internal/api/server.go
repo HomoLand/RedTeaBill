@@ -629,7 +629,10 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 			if cat == "" {
 				cat = "cloud_fixed"
 			}
-			vendor := item.Vendor
+			vendor := strings.TrimSpace(item.Vendor)
+			if vendor == "" {
+				vendor = strings.TrimSpace(ds.Name)
+			}
 			if vendor == "" {
 				vendor = ds.Provider
 			}
@@ -637,10 +640,7 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 			if cur == "" {
 				cur = "USD"
 			}
-			cycle := item.BillingCycle
-			if cycle == "" {
-				cycle = "monthly"
-			}
+			cycle := strings.TrimSpace(item.BillingCycle)
 			if err := s.Store.UpsertSyncedSubscription(ctx, &db.Subscription{
 				UserID:          userID,
 				Name:            item.Name,
@@ -655,6 +655,7 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 				Status:          "active",
 				LinkedEntity:    item.LinkedEntity,
 				TrafficQuotaGB:  item.TrafficQuotaGB,
+				TrafficResetDay: item.TrafficResetDay,
 				Notes:           item.Notes,
 				ExternalRef:     fmt.Sprintf("source:%s:%s", ds.ID, extKey),
 			}); err != nil {
@@ -662,7 +663,17 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 			}
 		}
 	}
-	if ds.Category == "vps_panel" || len(res.Traffic) > 0 {
+	if (ds.Category == "vps_panel" || ds.Provider == "tencent" || len(res.Traffic) > 0) && !res.SkipTrafficReplace {
+		var panelAccount string
+		if ds.Category == "vps_panel" {
+			panelAccount = collector.CfgString(cfg, "vendor_label", "")
+			if panelAccount == "" {
+				panelAccount = strings.TrimSpace(ds.Name)
+			}
+		}
+		if panelAccount == "" {
+			panelAccount = ds.Provider
+		}
 		items := make([]db.PanelTrafficSnapshot, 0, len(res.Traffic))
 		for _, tr := range res.Traffic {
 			pct := 0.0
@@ -673,7 +684,7 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 				UserID:      userID,
 				SourceID:    ds.ID,
 				Provider:    ds.Provider,
-				AccountName: ds.Name,
+				AccountName: panelAccount,
 				ServerID:    tr.ServerID,
 				ServerName:  tr.ServerName,
 				Hostname:    tr.Hostname,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -148,17 +149,135 @@ func (d *DB) UpdateSubscription(ctx context.Context, s *Subscription) error {
 	return err
 }
 
+func isGenericPanelVendor(v string) bool {
+	lv := strings.ToLower(strings.TrimSpace(v))
+	return lv == "" || lv == "virtfusion" || lv == "virtualizor"
+}
+
+func isNumericID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchPanelSubscription links a PanelTrafficSnapshot to a user's Subscription,
+// checking exact ExternalRef first, then LinkedEntity (ServerID/UUID, Hostname, ServerName)
+// on VPS or cloud_fixed subscriptions (preferring active status, matching vendor, then vps category on tie).
+func MatchPanelSubscription(pt PanelTrafficSnapshot, subs []Subscription) *Subscription {
+	if pt.SourceID != "" && pt.ServerID != "" {
+		for i := range subs {
+			ref := strings.TrimSpace(subs[i].ExternalRef)
+			parts := strings.SplitN(ref, ":", 4)
+			if len(parts) == 4 && parts[0] == "source" && parts[1] == pt.SourceID && parts[2] != "" && parts[3] == pt.ServerID {
+				return &subs[i]
+			}
+		}
+	}
+
+	candidates := []string{
+		strings.ToLower(strings.TrimSpace(pt.ServerID)),
+		strings.ToLower(strings.TrimSpace(pt.Hostname)),
+		strings.ToLower(strings.TrimSpace(pt.ServerName)),
+	}
+	acctLower := strings.ToLower(strings.TrimSpace(pt.AccountName))
+	for idx, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		requireVendor := idx == 0 && isNumericID(cand)
+		var best *Subscription
+		bestScore := -1
+		for i := range subs {
+			sub := &subs[i]
+			if sub.Category != "vps" && sub.Category != "cloud_fixed" {
+				continue
+			}
+			le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity))
+			if le == "" || le != cand {
+				continue
+			}
+			vendorMatch := acctLower != "" && strings.EqualFold(strings.TrimSpace(sub.Vendor), acctLower)
+			if requireVendor && !vendorMatch {
+				continue
+			}
+			score := 0
+			if sub.Status == "active" {
+				score += 4
+			}
+			if vendorMatch {
+				score += 2
+			}
+			if sub.Category == "vps" {
+				score++
+			}
+			if score > bestScore {
+				bestScore = score
+				best = sub
+			}
+		}
+		if best != nil {
+			return best
+		}
+	}
+	return nil
+}
+
+// ResolvePanelDisplay returns the user-facing name, vendor, and secondary node label
+// for a panel traffic snapshot, preferring updated values from the matched subscription.
+func ResolvePanelDisplay(pt PanelTrafficSnapshot, sub *Subscription) (name, vendor, nodeName string) {
+	firstNonEmpty := func(vals ...string) string {
+		for _, v := range vals {
+			if t := strings.TrimSpace(v); t != "" {
+				return t
+			}
+		}
+		return ""
+	}
+	subName := ""
+	subVendor := ""
+	subLinked := ""
+	if sub != nil {
+		subName = strings.TrimSpace(sub.Name)
+		subVendor = strings.TrimSpace(sub.Vendor)
+		subLinked = strings.TrimSpace(sub.LinkedEntity)
+	}
+	name = firstNonEmpty(subName, pt.ServerName, pt.Hostname, pt.ServerID)
+	if !isGenericPanelVendor(subVendor) {
+		vendor = subVendor
+	} else {
+		vendor = firstNonEmpty(pt.AccountName, pt.Provider)
+	}
+	sn := strings.TrimSpace(pt.ServerName)
+	if h := strings.TrimSpace(pt.Hostname); h != "" {
+		nodeName = h
+	} else if subLinked != "" && !(strings.EqualFold(subLinked, strings.TrimSpace(pt.ServerID)) && sn != "" && !strings.EqualFold(sn, name)) {
+		nodeName = subLinked
+	} else if sn != "" && !strings.EqualFold(sn, name) {
+		nodeName = sn
+	} else if subLinked != "" {
+		nodeName = subLinked
+	}
+	return name, vendor, nodeName
+}
+
 // UpsertSyncedSubscription inserts or refreshes a subscription synced from a cloud data source.
 // When updating an existing record matched by (user_id, external_ref), user-editable fields (name,
-// linked_entity, traffic_quota_gb, tags, notes, status) are preserved.
+// customized vendor, linked_entity, tags, notes, status) are preserved.
 func (d *DB) UpsertSyncedSubscription(ctx context.Context, s *Subscription) error {
 	if s.ExternalRef == "" {
 		return fmt.Errorf("external_ref is required for synced subscription")
 	}
-	var existingID, existingRenewal, existingCur, existingCycle string
+	var existingID, existingRenewal, existingCur, existingCycle, existingVendor, existingLinked string
 	var existingAmt, existingQuota float64
-	err := d.QueryRow(ctx, `SELECT id, next_renewal_date, amount, currency, billing_cycle, traffic_quota_gb FROM subscriptions WHERE user_id = ? AND external_ref = ? LIMIT 1`, s.UserID, s.ExternalRef).
-		Scan(&existingID, &existingRenewal, &existingAmt, &existingCur, &existingCycle, &existingQuota)
+	var existingResetDay int
+	err := d.QueryRow(ctx, `SELECT id, next_renewal_date, amount, currency, billing_cycle, vendor, linked_entity, traffic_quota_gb, traffic_reset_day FROM subscriptions WHERE user_id = ? AND external_ref = ? LIMIT 1`, s.UserID, s.ExternalRef).
+		Scan(&existingID, &existingRenewal, &existingAmt, &existingCur, &existingCycle, &existingVendor, &existingLinked, &existingQuota, &existingResetDay)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d.CreateSubscription(ctx, s)
 	}
@@ -182,15 +301,27 @@ func (d *DB) UpsertSyncedSubscription(ctx context.Context, s *Subscription) erro
 			cycle = s.BillingCycle
 		}
 	}
+	vendor := existingVendor
+	if isGenericPanelVendor(existingVendor) && strings.TrimSpace(s.Vendor) != "" {
+		vendor = strings.TrimSpace(s.Vendor)
+	}
+	linked := existingLinked
+	if strings.TrimSpace(existingLinked) == "" && strings.TrimSpace(s.LinkedEntity) != "" {
+		linked = strings.TrimSpace(s.LinkedEntity)
+	}
 	quota := existingQuota
 	if s.TrafficQuotaGB > 0 {
 		quota = s.TrafficQuotaGB
 	}
+	resetDay := existingResetDay
+	if s.TrafficResetDay >= 1 && s.TrafficResetDay <= 31 {
+		resetDay = s.TrafficResetDay
+	}
 	s.UpdatedAt = NowRFC3339()
 	_, err = d.Exec(ctx, `UPDATE subscriptions SET
-		next_renewal_date = ?, auto_renew = ?, amount = ?, currency = ?, billing_cycle = ?, traffic_quota_gb = ?, updated_at = ?
+		next_renewal_date = ?, auto_renew = ?, amount = ?, currency = ?, billing_cycle = ?, vendor = ?, linked_entity = ?, traffic_quota_gb = ?, traffic_reset_day = ?, updated_at = ?
 		WHERE id = ? AND user_id = ?`,
-		nextRenewal, boolToInt(s.AutoRenew), amt, cur, cycle, quota, s.UpdatedAt, existingID, s.UserID)
+		nextRenewal, boolToInt(s.AutoRenew), amt, cur, cycle, vendor, linked, quota, resetDay, s.UpdatedAt, existingID, s.UserID)
 	return err
 }
 

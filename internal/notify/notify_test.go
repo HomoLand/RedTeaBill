@@ -206,3 +206,59 @@ func TestAIUsageOnlySkippedAndPanelTrafficAlert(t *testing.T) {
 		t.Fatalf("expected only 1 panel traffic alert (no OpenAI usage_only or zero-quota alert), sent=%d payloads=%v", sent, titles)
 	}
 }
+
+func TestPanelAndPrometheusTrafficAlertDedupAndRenamedDisplay(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "notify_dedup.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	k, _ := crypto.LoadOrCreateMasterKey("notify-dedup-key", t.TempDir())
+	cipher, _ := crypto.NewCipher(k)
+	fx := currency.NewService(store)
+
+	var payloads []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf [4096]byte
+		n, _ := r.Body.Read(buf[:])
+		payloads = append(payloads, string(buf[:n]))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	u := &db.User{Username: "owner", Role: "admin", Enabled: true}
+	_ = store.CreateUser(ctx, u)
+	_ = store.CreateNotificationChannel(ctx, &db.NotificationChannel{
+		UserID: u.ID, Name: "WH", Type: "webhook", Enabled: true, ConfigJSON: `{"url":"` + srv.URL + `"}`,
+	})
+
+	sub := &db.Subscription{
+		UserID: u.ID, Name: "JP-Renamed-Sub", Category: "vps", Vendor: "Wawo JP",
+		Currency: "USD", Amount: 10, Status: "active", LinkedEntity: "srv-uuid-99",
+		ExternalRef: "source:vf-1:vf:srv-uuid-99",
+	}
+	_ = store.CreateSubscription(ctx, sub)
+	_ = store.ReplacePanelTrafficSnapshots(ctx, u.ID, "vf-1", []db.PanelTrafficSnapshot{
+		{UserID: u.ID, SourceID: "vf-1", Provider: "virtfusion", AccountName: "Wawo", ServerID: "srv-uuid-99", ServerName: "raw-server-name", UsedGB: 900, QuotaGB: 1000, PercentUsed: 90},
+	})
+	_ = store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: u.ID, SubscriptionID: sub.ID, NodeName: "prom-node-alias",
+		UsedGB: 920, QuotaGB: 1000, PercentUsed: 92, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-26",
+	})
+
+	eval := &Evaluator{
+		Store: store, Cipher: cipher, FX: fx, HTTPClient: srv.Client(),
+		BaseCurrency: func(context.Context, string) string { return "CNY" },
+	}
+	sent, err := eval.Evaluate(ctx, u.ID, time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("evaluate: %v", err)
+	}
+	if sent != 1 || len(payloads) != 1 {
+		t.Fatalf("expected exactly 1 deduped traffic alert, sent=%d payloads=%v", sent, payloads)
+	}
+	if !strings.Contains(payloads[0], "JP-Renamed-Sub") || !strings.Contains(payloads[0], "Wawo JP") || strings.Contains(payloads[0], "prom-node-alias") {
+		t.Fatalf("expected panel alert with renamed sub name & vendor, got %s", payloads[0])
+	}
+}

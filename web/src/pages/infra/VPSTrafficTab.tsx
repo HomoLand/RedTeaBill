@@ -90,6 +90,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
             const mid = !unlimited && !high && v.percent_used >= 60
             const prov = String(v.provider || '').toLowerCase()
             const isPanel = prov === 'virtfusion' || prov === 'virtualizor'
+            const isSharedPack = String(v.subscription_id || '').startsWith('cloud:')
             const isCloudPkg = v.source === 'provider' && !isPanel
 
             const sourceBadgeLabel =
@@ -108,10 +109,10 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
 
             const dir = localizeTrafficDirection(v.traffic_mode)
             const used = Number(v.used_gb || 0)
-            const nodeName = String(v.node_name || '').trim()
-            const showNodeName =
-              Boolean(nodeName) &&
-              nodeName.toLowerCase() !== String(v.name || '').trim().toLowerCase()
+            const vendorLabel = formatCloudVendor(v.vendor, lang)
+            const subtitleText = isSharedPack
+              ? [vendorLabel, t('infra.vps.sharedPack')].filter(Boolean).join(' · ')
+              : vendorLabel
 
             return (
               <div
@@ -144,22 +145,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                       )}
                     </div>
                     <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
-                      {isCloudPkg ? (
-                        <>
-                          {formatCloudVendor(v.vendor, lang)} ·{' '}
-                          {t('infra.vps.sharedPack')}
-                        </>
-                      ) : (
-                        <>
-                          {v.vendor}
-                          {showNodeName && (
-                            <>
-                              {' '}
-                              · <span className="font-mono">{nodeName}</span>
-                            </>
-                          )}
-                        </>
-                      )}
+                      {subtitleText || '\u00A0'}
                     </div>
                   </div>
                   {unlimited ? (

@@ -194,7 +194,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 						Category:        "cloud_fixed",
 						Vendor:          "huawei",
 						Currency:        res.Currency,
-						BillingCycle:    "monthly",
+						BillingCycle:    "",
 						NextRenewalDate: expDate,
 						LinkedEntity:    d.ResourceID,
 					})

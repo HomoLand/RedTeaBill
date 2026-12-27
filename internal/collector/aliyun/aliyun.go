@@ -299,7 +299,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 						Category:        "cloud_fixed",
 						Vendor:          "aliyun",
 						Currency:        res.Currency,
-						BillingCycle:    "monthly",
+						BillingCycle:    "",
 						NextRenewalDate: expDate,
 						AutoRenew:       strings.EqualFold(inst.RenewStatus, "AutoRenewal"),
 						LinkedEntity:    inst.InstanceID,

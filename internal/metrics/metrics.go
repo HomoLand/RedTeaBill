@@ -338,7 +338,9 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	byCatCost := map[string]float64{}
 	byCatCount := map[string]float64{}
 	seenSubDays := map[string]bool{}
-	if subs, err := c.p.Store.ListSubscriptions(ctx, uid); err == nil {
+	var subs []db.Subscription
+	if list, err := c.p.Store.ListSubscriptions(ctx, uid); err == nil {
+		subs = list
 		for _, s := range subs {
 			if s.Status != "active" {
 				continue
@@ -423,14 +425,28 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 
 	emitUniqueMetric(ch, map[string]bool{}, c.monthlyTotalCost, fixedTotal+cloudMTDTotal+elecCost, baseCur)
 
-	// VPS Traffic (panel snapshots first, then Prometheus snapshots — deduplicated by node label)
+	// VPS Traffic (panel snapshots first, then Prometheus snapshots — deduplicated by matched sub / node label)
 	const gb = 1024.0 * 1024.0 * 1024.0
 	seenVPS := map[string]bool{}
+	seenPanelSubIDs := map[string]bool{}
 	if panelSnaps, err := c.p.Store.ListPanelTrafficSnapshots(ctx, uid); err == nil {
 		for _, pt := range panelSnaps {
-			node := strings.TrimSpace(pt.Hostname)
+			matchedSub := db.MatchPanelSubscription(pt, subs)
+			if matchedSub != nil {
+				seenPanelSubIDs[matchedSub.ID] = true
+			}
+			node := ""
+			if matchedSub != nil && strings.TrimSpace(matchedSub.Name) != "" {
+				node = strings.TrimSpace(matchedSub.Name)
+			}
+			if node == "" {
+				node = strings.TrimSpace(pt.Hostname)
+			}
 			if node == "" {
 				node = strings.TrimSpace(pt.ServerName)
+			}
+			if node == "" {
+				node = strings.TrimSpace(pt.ServerID)
 			}
 			if node == "" || seenVPS[node] {
 				continue
@@ -452,6 +468,9 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	if snaps, err := c.p.Store.ListLatestVPSTrafficSnapshots(ctx, uid); err == nil {
 		for _, v := range snaps {
+			if seenPanelSubIDs[v.SubscriptionID] {
+				continue
+			}
 			node := strings.TrimSpace(v.NodeName)
 			if node == "" || seenVPS[node] {
 				continue

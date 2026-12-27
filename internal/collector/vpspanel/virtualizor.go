@@ -44,7 +44,7 @@ func (v *Virtualizor) Meta() collector.ProviderMeta {
 				{Value: "max", Label: "Max Single-Side (TX/RX)", LabelZh: "单边最大值 (MAX)"},
 			}},
 			{Key: "insecure_skip_verify", Label: "Skip TLS Verification", LabelZh: "跳过 TLS 证书校验", Type: "bool", Default: false, Help: "Enable only for self-signed panel certificates.", HelpZh: "仅在面板使用自签证书时开启。", Section: "advanced"},
-			{Key: "vendor_label", Label: "Vendor Label (Optional)", LabelZh: "商家名称（可选）", Type: "text", Placeholder: "MyVPSHost", Section: "advanced"},
+			{Key: "vendor_label", Label: "Vendor Label (Optional)", LabelZh: "商家名称（可选）", Type: "text", Placeholder: "MyVPSHost", Help: "Optional; defaults to the data source name.", HelpZh: "可选；留空默认使用数据源名称。", Section: "advanced"},
 		},
 	}
 }
@@ -60,7 +60,7 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 	if err != nil {
 		return nil, fmt.Errorf("virtualizor panel_url: %w", err)
 	}
-	vendor := collector.CfgString(cfg, "vendor_label", "virtualizor")
+	vendor := collector.CfgString(cfg, "vendor_label", "")
 	syncInst := collector.CfgBool(cfg, "sync_instances", false)
 	skipTLS := collector.CfgBool(cfg, "insecure_skip_verify", false)
 	modeOverride := strings.ToLower(collector.CfgString(cfg, "traffic_mode", "auto"))
@@ -117,7 +117,7 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 		if syncInst {
 			linked := s.hostname
 			if linked == "" {
-				linked = s.name
+				linked = s.id
 			}
 			subs = append(subs, collector.SyncedSubscription{
 				ExternalKey:    "vz:" + s.id,
@@ -125,7 +125,7 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 				Category:       "vps",
 				Vendor:         vendor,
 				Currency:       "USD",
-				BillingCycle:   "monthly",
+				BillingCycle:   "",
 				LinkedEntity:   linked,
 				TrafficQuotaGB: round2(quotaGB),
 			})

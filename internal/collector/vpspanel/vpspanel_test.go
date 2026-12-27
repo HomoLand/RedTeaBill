@@ -56,7 +56,7 @@ func TestVirtFusionCollect(t *testing.T) {
 	if math.Abs(res.Traffic[1].UsedGB-500) > 1e-6 || res.Traffic[1].QuotaGB != 0 {
 		t.Fatalf("expected server 102 unlimited quota=0, got %#v", res.Traffic[1])
 	}
-	if len(res.Subscriptions) != 2 || res.Subscriptions[0].ExternalKey != "vf:101" || res.Subscriptions[0].Vendor != "Crunchbits" || math.Abs(res.Subscriptions[0].TrafficQuotaGB-4000) > 1e-6 {
+	if len(res.Subscriptions) != 2 || res.Subscriptions[0].ExternalKey != "vf:101" || res.Subscriptions[0].Vendor != "Crunchbits" || res.Subscriptions[0].LinkedEntity != "us-spokane-01" || res.Subscriptions[0].TrafficResetDay != 1 || math.Abs(res.Subscriptions[0].TrafficQuotaGB-4000) > 1e-6 {
 		t.Fatalf("unexpected synced subscriptions: %#v", res.Subscriptions)
 	}
 
@@ -106,7 +106,7 @@ func TestVirtFusionEndUserCollect(t *testing.T) {
 	if math.Abs(tr.UsedGB-66.61) > 1e-6 || math.Abs(tr.QuotaGB-3000) > 1e-6 || tr.TrafficMode != "both" || tr.PeriodStart != "2026-12-10" || tr.PeriodEnd != "2027-01-09" || tr.Hostname != "" {
 		t.Fatalf("unexpected enduser traffic: %#v", tr)
 	}
-	if len(res.Subscriptions) != 1 || res.Subscriptions[0].ExternalKey != "vf:201" || math.Abs(res.Subscriptions[0].TrafficQuotaGB-3000) > 1e-6 {
+	if len(res.Subscriptions) != 1 || res.Subscriptions[0].ExternalKey != "vf:201" || res.Subscriptions[0].Vendor != "" || res.Subscriptions[0].LinkedEntity != "201" || res.Subscriptions[0].TrafficResetDay != 10 || math.Abs(res.Subscriptions[0].TrafficQuotaGB-3000) > 1e-6 {
 		t.Fatalf("unexpected enduser sub: %#v", res.Subscriptions)
 	}
 
@@ -188,7 +188,7 @@ func TestVirtualizorCollect(t *testing.T) {
 	if err != nil || math.Abs(resVZMax.Traffic[0].UsedGB-80) > 1e-6 || resVZMax.Traffic[0].TrafficMode != "max" {
 		t.Fatalf("expected vz max 80/max, got %#v err=%v", resVZMax, err)
 	}
-	if len(res.Subscriptions) != 1 || res.Subscriptions[0].ExternalKey != "vz:50" || res.Subscriptions[0].Vendor != "VZHost" {
+	if len(res.Subscriptions) != 1 || res.Subscriptions[0].ExternalKey != "vz:50" || res.Subscriptions[0].Vendor != "VZHost" || res.Subscriptions[0].LinkedEntity != "hk-vz-01" {
 		t.Fatalf("unexpected vz subs: %#v", res.Subscriptions)
 	}
 

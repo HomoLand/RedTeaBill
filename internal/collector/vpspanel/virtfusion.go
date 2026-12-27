@@ -47,7 +47,7 @@ func (v *VirtFusion) Meta() collector.ProviderMeta {
 				{Value: "admin", Label: "Admin (/api/v1)", LabelZh: "管理员 (/api/v1)"},
 			}},
 			{Key: "user_id", Label: "User ID (Optional)", LabelZh: "用户 ID（可选）", Type: "text", Help: "Admin token filter: queries /api/v1/servers/user/{id}.", HelpZh: "管理员 Token 可指定用户 ID 仅拉取该用户的实例。", Section: "advanced"},
-			{Key: "vendor_label", Label: "Vendor Label (Optional)", LabelZh: "商家名称（可选）", Type: "text", Placeholder: "Crunchbits", Section: "advanced"},
+			{Key: "vendor_label", Label: "Vendor Label (Optional)", LabelZh: "商家名称（可选）", Type: "text", Placeholder: "Crunchbits", Help: "Optional; defaults to the data source name.", HelpZh: "可选；留空默认使用数据源名称。", Section: "advanced"},
 		},
 	}
 }
@@ -63,7 +63,7 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 		return nil, fmt.Errorf("virtfusion panel_url: %w", err)
 	}
 	userID := collector.CfgString(cfg, "user_id", "")
-	vendor := collector.CfgString(cfg, "vendor_label", "virtfusion")
+	vendor := collector.CfgString(cfg, "vendor_label", "")
 	syncInst := collector.CfgBool(cfg, "sync_instances", false)
 	modeOverride := strings.ToLower(collector.CfgString(cfg, "traffic_mode", "auto"))
 
@@ -118,7 +118,7 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 				PeriodEnd:   pEnd,
 			})
 			if syncInst {
-				subs = append(subs, buildVFSub(s, vendor, quotaGB))
+				subs = append(subs, buildVFSub(s, vendor, quotaGB, pStart))
 			}
 		}
 	} else {
@@ -190,7 +190,7 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 				PeriodEnd:   pEnd,
 			})
 			if syncInst {
-				subs = append(subs, buildVFSub(s, vendor, quotaGB))
+				subs = append(subs, buildVFSub(s, vendor, quotaGB, pStart))
 			}
 		}
 	}
@@ -204,20 +204,34 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 	}, nil
 }
 
-func buildVFSub(s vfServer, vendor string, quotaGB float64) collector.SyncedSubscription {
+func parseResetDay(periodStart string) int {
+	s := strings.TrimSpace(periodStart)
+	if len(s) >= 10 {
+		if t, err := time.Parse("2006-01-02", s[:10]); err == nil {
+			d := t.Day()
+			if d >= 1 && d <= 31 {
+				return d
+			}
+		}
+	}
+	return 0
+}
+
+func buildVFSub(s vfServer, vendor string, quotaGB float64, periodStart string) collector.SyncedSubscription {
 	linked := s.hostname
 	if linked == "" {
-		linked = s.name
+		linked = s.id
 	}
 	return collector.SyncedSubscription{
-		ExternalKey:    "vf:" + s.id,
-		Name:           s.name,
-		Category:       "vps",
-		Vendor:         vendor,
-		Currency:       "USD",
-		BillingCycle:   "monthly",
-		LinkedEntity:   linked,
-		TrafficQuotaGB: round2(quotaGB),
+		ExternalKey:     "vf:" + s.id,
+		Name:            s.name,
+		Category:        "vps",
+		Vendor:          vendor,
+		Currency:        "USD",
+		BillingCycle:    "",
+		LinkedEntity:    linked,
+		TrafficQuotaGB:  round2(quotaGB),
+		TrafficResetDay: parseResetDay(periodStart),
 	}
 }
 

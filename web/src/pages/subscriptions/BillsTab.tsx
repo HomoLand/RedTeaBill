@@ -11,7 +11,7 @@ import {
   Tag,
   Receipt,
 } from 'lucide-react'
-import { fmtMoney, localMonthISO, toRedTeaBottles } from '../../lib/api'
+import { fmtMoney, formatCloudVendor, localMonthISO, toRedTeaBottles } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { FluentBadge, FluentSelect, EmptyState } from '../../components/FluentUI'
 import { KpiCard } from '../../components/PagePrimitives'
@@ -85,7 +85,15 @@ export const BillsTab: React.FC<BillsTabProps> = ({
       if (categoryFilter !== 'all' && b.category !== categoryFilter) return false
       if (monthFilter && !String(b.paid_date || '').startsWith(monthFilter)) return false
       if (!kw) return true
-      const hay = [b.title, b.vendor, b.category, t(`cat_${b.category}`), b.promo_note, b.notes]
+      const hay = [
+        b.title,
+        b.vendor,
+        formatCloudVendor(b.vendor, lang),
+        b.category,
+        t(`cat_${b.category}`),
+        b.promo_note,
+        b.notes,
+      ]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
@@ -358,7 +366,10 @@ export const BillsTab: React.FC<BillsTabProps> = ({
               ) : (
                 filteredBills.map((b) => {
                   const hasDisc = Number(b.discount_amount) > 0
-                  const billMeta = [b.vendor, b.category ? t(`cat_${b.category}`) : '']
+                  const billMeta = [
+                    formatCloudVendor(b.vendor, lang),
+                    b.category ? t(`cat_${b.category}`) : '',
+                  ]
                     .filter(Boolean)
                     .join(' · ')
                   return (

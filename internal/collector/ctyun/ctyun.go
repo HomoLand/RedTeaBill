@@ -310,6 +310,7 @@ func parseECSInstances(raw []byte, currency string) ([]collector.SyncedSubscript
 		if v, ok := m["autoRenew"].(bool); ok {
 			autoRenew = v
 		}
+		cycle := mapCTYunCycle(firstString(m, "cycleType", "billingCycle"))
 		out = append(out, collector.SyncedSubscription{
 			ExternalKey:     "ecs:" + id,
 			Name:            name,
@@ -317,13 +318,32 @@ func parseECSInstances(raw []byte, currency string) ([]collector.SyncedSubscript
 			Vendor:          "ctyun",
 			Currency:        currency,
 			Amount:          amt,
-			BillingCycle:    "monthly",
+			BillingCycle:    cycle,
 			NextRenewalDate: expDate,
 			AutoRenew:       autoRenew,
 			LinkedEntity:    id,
 		})
 	}
 	return out, nil
+}
+
+func mapCTYunCycle(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "month", "monthly", "1m", "m":
+		return "monthly"
+	case "quarter", "quarterly", "3m":
+		return "quarterly"
+	case "half_year", "halfyear", "semiannual", "6m":
+		return "semiannual"
+	case "year", "yearly", "annual", "1y", "12m", "y":
+		return "annual"
+	case "2y", "biennial":
+		return "biennial"
+	case "3y", "triennial":
+		return "triennial"
+	default:
+		return ""
+	}
 }
 
 func normalizeExpiryDate(v any) string {

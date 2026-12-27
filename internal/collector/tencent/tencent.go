@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -183,44 +184,162 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		}
 	}
 
-	// 3. Optional Lighthouse Traffic Packages
+	// 3. Optional Renew Instances Sync (run before Lighthouse traffic so names can be attached)
+	instNameByID := map[string]string{}
+	instSubIdx := map[string]int{}
+	if collector.CfgBool(cfg, "sync_instances", true) {
+		if rRaw, err := c.callTC3(ctx, billingURL, "billing", "2018-07-09", "DescribeRenewInstances", "", sid, skey, `{"MaxResults":100}`, now); err == nil {
+			var rResp struct {
+				Response struct {
+					InstanceList []struct {
+						InstanceId   string  `json:"InstanceId"`
+						InstanceName string  `json:"InstanceName"`
+						ProductName  string  `json:"ProductName"`
+						ExpireTime   string  `json:"ExpireTime"`
+						RenewFlag    string  `json:"RenewFlag"`
+						Fee          float64 `json:"Fee"`
+						TimeSpan     int     `json:"TimeSpan"`
+						TimeUnit     string  `json:"TimeUnit"`
+					} `json:"InstanceList"`
+				} `json:"Response"`
+			}
+			if json.Unmarshal(rRaw, &rResp) == nil {
+				for _, inst := range rResp.Response.InstanceList {
+					if inst.InstanceId == "" {
+						continue
+					}
+					name := inst.InstanceName
+					if name == "" {
+						name = inst.ProductName
+					}
+					if name == "" {
+						name = inst.InstanceId
+					}
+					instNameByID[inst.InstanceId] = name
+					expDate := ""
+					if len(inst.ExpireTime) >= 10 {
+						expDate = inst.ExpireTime[:10]
+					}
+					instSubIdx[inst.InstanceId] = len(syncedSubs)
+					syncedSubs = append(syncedSubs, collector.SyncedSubscription{
+						ExternalKey:     "inst:" + inst.InstanceId,
+						Name:            name,
+						Category:        "cloud_fixed",
+						Vendor:          "tencent",
+						Currency:        "CNY",
+						Amount:          inst.Fee,
+						BillingCycle:    mapTencentCycle(inst.TimeSpan, inst.TimeUnit),
+						NextRenewalDate: expDate,
+						AutoRenew:       strings.EqualFold(inst.RenewFlag, "NOTIFY_AND_AUTO_RENEW"),
+						LinkedEntity:    inst.InstanceId,
+					})
+				}
+			}
+		} else {
+			warnings = append(warnings, "instances: "+err.Error())
+		}
+	}
+
+	// 4. Optional Lighthouse Traffic Packages (account rollup + per-instance TrafficQuotaItem)
+	var traffic []collector.TrafficQuotaItem
+	skipTrafficReplace := false
 	if collector.CfgBool(cfg, "enable_lighthouse", false) {
 		lhURL := c.LighthouseEndpoint
 		if lhURL == "" {
 			lhURL = "https://lighthouse.tencentcloudapi.com/"
 		}
 		regions := collector.CfgString(cfg, "lighthouse_regions", "ap-shanghai,ap-hongkong,ap-singapore")
+		const gib = 1024.0 * 1024.0 * 1024.0
+		seenRegion := map[string]bool{}
+		seenInst := map[string]bool{}
+		lhSuccessRegions := 0
 		for _, reg := range strings.Split(regions, ",") {
 			reg = strings.TrimSpace(reg)
 			if reg == "" {
 				continue
 			}
-			lhRaw, err := c.callTC3(ctx, lhURL, "lighthouse", "2020-03-24", "DescribeInstancesTrafficPackages", reg, sid, skey, "{}", now)
+			regKey := strings.ToLower(reg)
+			if seenRegion[regKey] {
+				continue
+			}
+			seenRegion[regKey] = true
+			lhRaw, err := c.callTC3(ctx, lhURL, "lighthouse", "2020-03-24", "DescribeInstancesTrafficPackages", reg, sid, skey, `{"Limit":100}`, now)
 			if err != nil {
+				warnings = append(warnings, "lighthouse("+reg+"): "+err.Error())
 				continue
 			}
 			var lhResp struct {
 				Response struct {
 					InstanceTrafficPackageSet []struct {
+						InstanceId        string `json:"InstanceId"`
 						TrafficPackageSet []struct {
 							TrafficPackageTotal     float64 `json:"TrafficPackageTotal"`
 							TrafficPackageRemaining float64 `json:"TrafficPackageRemaining"`
+							TrafficUsed             float64 `json:"TrafficUsed"`
+							StartTime               string  `json:"StartTime"`
+							EndTime                 string  `json:"EndTime"`
 						} `json:"TrafficPackageSet"`
 					} `json:"InstanceTrafficPackageSet"`
 				} `json:"Response"`
 			}
-			if json.Unmarshal(lhRaw, &lhResp) == nil {
-				for _, inst := range lhResp.Response.InstanceTrafficPackageSet {
-					for _, tp := range inst.TrafficPackageSet {
-						res.TrafficTotalGB += tp.TrafficPackageTotal / (1024 * 1024 * 1024)
-						res.TrafficRemainingGB += tp.TrafficPackageRemaining / (1024 * 1024 * 1024)
+			if err := json.Unmarshal(lhRaw, &lhResp); err != nil {
+				warnings = append(warnings, "lighthouse("+reg+"): "+err.Error())
+				continue
+			}
+			lhSuccessRegions++
+			for _, inst := range lhResp.Response.InstanceTrafficPackageSet {
+				instID := strings.TrimSpace(inst.InstanceId)
+				if instID != "" {
+					if seenInst[instID] {
+						continue
+					}
+					seenInst[instID] = true
+				}
+				var instTotal, instUsed float64
+				var pStart, pEnd string
+				for _, tp := range inst.TrafficPackageSet {
+					res.TrafficTotalGB += tp.TrafficPackageTotal / gib
+					res.TrafficRemainingGB += tp.TrafficPackageRemaining / gib
+					instTotal += tp.TrafficPackageTotal / gib
+					if tp.TrafficUsed > 0 {
+						instUsed += tp.TrafficUsed / gib
+					} else {
+						instUsed += math.Max(0, tp.TrafficPackageTotal-tp.TrafficPackageRemaining) / gib
+					}
+					if pStart == "" && len(tp.StartTime) >= 10 {
+						pStart = tp.StartTime[:10]
+					}
+					if pEnd == "" && len(tp.EndTime) >= 10 {
+						pEnd = tp.EndTime[:10]
+					}
+				}
+				if instID != "" && instTotal > 0 {
+					sName := instNameByID[instID]
+					if sName == "" {
+						sName = instID
+					}
+					traffic = append(traffic, collector.TrafficQuotaItem{
+						ServerID:    instID,
+						ServerName:  sName,
+						UsedGB:      math.Round(instUsed*100) / 100,
+						QuotaGB:     math.Round(instTotal*100) / 100,
+						PeriodStart: pStart,
+						PeriodEnd:   pEnd,
+					})
+					if idx, ok := instSubIdx[instID]; ok {
+						if rd := parseResetDay(pStart); rd > 0 {
+							syncedSubs[idx].TrafficResetDay = rd
+						}
 					}
 				}
 			}
 		}
+		if len(seenRegion) > 0 && lhSuccessRegions == 0 {
+			skipTrafficReplace = true
+		}
 	}
 
-	// 4. Optional Domain List Sync
+	// 5. Optional Domain List Sync
 	if collector.CfgBool(cfg, "sync_domains", true) {
 		domURL := c.DomainEndpoint
 		if domURL == "" {
@@ -258,64 +377,54 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		}
 	}
 
-	// 5. Optional Renew Instances Sync
-	if collector.CfgBool(cfg, "sync_instances", true) {
-		if rRaw, err := c.callTC3(ctx, billingURL, "billing", "2018-07-09", "DescribeRenewInstances", "", sid, skey, `{"MaxResults":100}`, now); err == nil {
-			var rResp struct {
-				Response struct {
-					InstanceList []struct {
-						InstanceId   string  `json:"InstanceId"`
-						InstanceName string  `json:"InstanceName"`
-						ProductName  string  `json:"ProductName"`
-						ExpireTime   string  `json:"ExpireTime"`
-						RenewFlag    string  `json:"RenewFlag"`
-						Fee          float64 `json:"Fee"`
-					} `json:"InstanceList"`
-				} `json:"Response"`
+	return &collector.CollectResult{
+		Category:           "cloud",
+		Summary:            fmt.Sprintf("Tencent balance %.2f CNY, MTD %.2f CNY", res.Balance, res.MTDSpend),
+		Cloud:              res,
+		Domains:            domains,
+		Subscriptions:      syncedSubs,
+		Traffic:            traffic,
+		SkipTrafficReplace: skipTrafficReplace,
+		Warnings:           warnings,
+	}, nil
+}
+
+func parseResetDay(periodStart string) int {
+	s := strings.TrimSpace(periodStart)
+	if len(s) >= 10 {
+		if t, err := time.Parse("2006-01-02", s[:10]); err == nil {
+			if d := t.Day(); d >= 1 && d <= 31 {
+				return d
 			}
-			if json.Unmarshal(rRaw, &rResp) == nil {
-				for _, inst := range rResp.Response.InstanceList {
-					if inst.InstanceId == "" {
-						continue
-					}
-					name := inst.InstanceName
-					if name == "" {
-						name = inst.ProductName
-					}
-					if name == "" {
-						name = inst.InstanceId
-					}
-					expDate := ""
-					if len(inst.ExpireTime) >= 10 {
-						expDate = inst.ExpireTime[:10]
-					}
-					syncedSubs = append(syncedSubs, collector.SyncedSubscription{
-						ExternalKey:     "inst:" + inst.InstanceId,
-						Name:            name,
-						Category:        "cloud_fixed",
-						Vendor:          "tencent",
-						Currency:        "CNY",
-						Amount:          inst.Fee,
-						BillingCycle:    "monthly",
-						NextRenewalDate: expDate,
-						AutoRenew:       strings.EqualFold(inst.RenewFlag, "NOTIFY_AND_AUTO_RENEW"),
-						LinkedEntity:    inst.InstanceId,
-					})
-				}
-			}
-		} else {
-			warnings = append(warnings, "instances: "+err.Error())
 		}
 	}
+	return 0
+}
 
-	return &collector.CollectResult{
-		Category:      "cloud",
-		Summary:       fmt.Sprintf("Tencent balance %.2f CNY, MTD %.2f CNY", res.Balance, res.MTDSpend),
-		Cloud:         res,
-		Domains:       domains,
-		Subscriptions: syncedSubs,
-		Warnings:      warnings,
-	}, nil
+func mapTencentCycle(span int, unit string) string {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "y":
+		switch span {
+		case 1:
+			return "annual"
+		case 2:
+			return "biennial"
+		case 3:
+			return "triennial"
+		}
+	case "m":
+		switch span {
+		case 1:
+			return "monthly"
+		case 3:
+			return "quarterly"
+		case 6:
+			return "semiannual"
+		case 12:
+			return "annual"
+		}
+	}
+	return ""
 }
 
 func scaleVoucherUnit(val float64, unit string) float64 {

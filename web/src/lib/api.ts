@@ -91,6 +91,14 @@ export function formatCloudVendor(vendor?: string, lang: Lang = 'zh'): string {
   if (key === 'ctyun') return translate(lang, 'vendor.ctyun')
   if (key === 'aws') return translate(lang, 'vendor.aws')
   if (key === 'gcp') return translate(lang, 'vendor.gcp')
+  if (key === 'azure') return 'Azure'
+  if (key === 'cloudflare') return 'Cloudflare'
+  if (key === 'digitalocean') return 'DigitalOcean'
+  if (key === 'vultr') return 'Vultr'
+  if (key === 'linode') return 'Linode'
+  if (key === 'hetzner') return 'Hetzner'
+  if (key === 'virtfusion') return 'VirtFusion'
+  if (key === 'virtualizor') return 'Virtualizor'
   return vendor || ''
 }
 

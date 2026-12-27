@@ -42,17 +42,49 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 		snapBySub[vs.SubscriptionID] = vs
 	}
 	var vpsList []vpsTrafficView
-	providerSourceIDs := map[string]bool{}
-	panelHosts := map[string]bool{}
+	cloudSharedSourceIDs := map[string]bool{}
+	panelSourceIDs := map[string]bool{}
+	matchedSubIDs := map[string]bool{}
+	panelIDs := map[string]bool{}
 	if trafficCfg.Mode == "provider_first" || trafficCfg.Mode == "provider_only" {
+		if panelSnaps, err := s.Store.ListPanelTrafficSnapshots(ctx, userID); err == nil {
+			for _, pt := range panelSnaps {
+				panelSourceIDs[pt.SourceID] = true
+				for _, raw := range []string{pt.Hostname, pt.ServerName} {
+					if key := strings.ToLower(strings.TrimSpace(raw)); key != "" {
+						panelIDs[key] = true
+					}
+				}
+				matchedSub := db.MatchPanelSubscription(pt, subs)
+				if matchedSub != nil {
+					matchedSubIDs[matchedSub.ID] = true
+				}
+				name, vendor, nodeName := db.ResolvePanelDisplay(pt, matchedSub)
+				vpsList = append(vpsList, vpsTrafficView{
+					SubscriptionID: "panel:" + pt.ID,
+					Name:           name,
+					Vendor:         vendor,
+					NodeName:       nodeName,
+					QuotaGB:        pt.QuotaGB,
+					UsedGB:         pt.UsedGB,
+					PercentUsed:    pt.PercentUsed,
+					PeriodStart:    pt.PeriodStart,
+					PeriodEnd:      pt.PeriodEnd,
+					TrafficMode:    pt.TrafficMode,
+					SyncedAt:       pt.SyncedAt,
+					Source:         "provider",
+					Provider:       pt.Provider,
+				})
+			}
+		}
 		if cloudSnaps, err := s.Store.ListLatestCloudSnapshots(ctx, userID); err == nil {
 			for _, cs := range cloudSnaps {
-				if cs.TrafficTotalGB <= 0 {
+				if cs.TrafficTotalGB <= 0 || panelSourceIDs[cs.SourceID] {
 					continue
 				}
 				used := math.Max(0, cs.TrafficTotalGB-cs.TrafficRemainingGB)
 				pct := round2((used / cs.TrafficTotalGB) * 100.0)
-				providerSourceIDs[cs.SourceID] = true
+				cloudSharedSourceIDs[cs.SourceID] = true
 				vpsList = append(vpsList, vpsTrafficView{
 					SubscriptionID: "cloud:" + cs.SourceID,
 					Name:           cs.AccountName,
@@ -67,32 +99,6 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 				})
 			}
 		}
-		if panelSnaps, err := s.Store.ListPanelTrafficSnapshots(ctx, userID); err == nil {
-			for _, pt := range panelSnaps {
-				providerSourceIDs[pt.SourceID] = true
-				if h := strings.ToLower(strings.TrimSpace(pt.Hostname)); h != "" {
-					panelHosts[h] = true
-				}
-				if nm := strings.ToLower(strings.TrimSpace(pt.ServerName)); nm != "" {
-					panelHosts[nm] = true
-				}
-				vpsList = append(vpsList, vpsTrafficView{
-					SubscriptionID: "panel:" + pt.ID,
-					Name:           pt.ServerName,
-					Vendor:         pt.AccountName,
-					NodeName:       pt.Hostname,
-					QuotaGB:        pt.QuotaGB,
-					UsedGB:         pt.UsedGB,
-					PercentUsed:    pt.PercentUsed,
-					PeriodStart:    pt.PeriodStart,
-					PeriodEnd:      pt.PeriodEnd,
-					TrafficMode:    pt.TrafficMode,
-					SyncedAt:       pt.SyncedAt,
-					Source:         "provider",
-					Provider:       pt.Provider,
-				})
-			}
-		}
 	}
 	if trafficCfg.Mode == "provider_first" || trafficCfg.Mode == "prometheus_only" {
 		for _, sub := range subs {
@@ -100,20 +106,23 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 				continue
 			}
 			if trafficCfg.Mode == "provider_first" {
+				if matchedSubIDs[sub.ID] {
+					continue
+				}
 				if strings.HasPrefix(sub.ExternalRef, "source:") {
 					rest := strings.TrimPrefix(sub.ExternalRef, "source:")
 					srcID := rest
 					if idx := strings.IndexByte(rest, ':'); idx >= 0 {
 						srcID = rest[:idx]
 					}
-					if providerSourceIDs[srcID] {
+					if cloudSharedSourceIDs[srcID] {
 						continue
 					}
 				}
-				if le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity)); le != "" && panelHosts[le] {
+				if le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity)); le != "" && panelIDs[le] {
 					continue
 				}
-				if nm := strings.ToLower(strings.TrimSpace(sub.Name)); nm != "" && panelHosts[nm] {
+				if nm := strings.ToLower(strings.TrimSpace(sub.Name)); nm != "" && panelIDs[nm] {
 					continue
 				}
 			}

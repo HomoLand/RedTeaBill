@@ -195,7 +195,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             className="input"
             value={form.linked_entity}
             onChange={(e) => onChange({ ...form, linked_entity: e.target.value })}
-            placeholder="jp-tyo-01 / example.com"
+            placeholder="jp-tyo-01 / UUID / example.com"
           />
         </FormField>
 

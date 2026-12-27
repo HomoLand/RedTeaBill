@@ -1,13 +1,9 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Plus,
   RefreshCw,
   Pencil,
   Trash2,
-  CheckCircle2,
-  XCircle,
-  Clock,
-  ShieldCheck,
   Zap,
   ChevronDown,
   ChevronUp,
@@ -16,6 +12,7 @@ import {
   Globe,
   Cpu,
   PlugZap,
+  AlertTriangle,
 } from 'lucide-react'
 import { api, fmtDateTime, fmtMoney } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
@@ -95,8 +92,13 @@ export const SourcesTab: React.FC<{
   const [providers, setProviders] = useState<any[]>([])
   const [sources, setSources] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
-  const [syncingId, setSyncingId] = useState<string | null>(null)
-  const [testingCardId, setTestingCardId] = useState<string | null>(null)
+  const [hydrated, setHydrated] = useState(false)
+  const reqIdRef = useRef(0)
+  const providersLoadedRef = useRef(false)
+  const sourcesRef = useRef<any[]>([])
+  const [syncingIds, setSyncingIds] = useState<Record<string, boolean>>({})
+  const [testingCardIds, setTestingCardIds] = useState<Record<string, boolean>>({})
+  const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({})
   const [cardTestResults, setCardTestResults] = useState<Record<string, InlineTestState>>({})
   const [expandedErr, setExpandedErr] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null)
@@ -122,26 +124,58 @@ export const SourcesTab: React.FC<{
     onToast?.(text, variant)
   }
 
-  const load = async () => {
-    setLoading(true)
+  const applySources = (next: any[]) => {
+    sourcesRef.current = next
+    setSources(next)
+    onSourcesLoaded?.(next)
+  }
+
+  const clearCardTransientState = (id: string) => {
+    setCardTestResults((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    setExpandedErr((prev) => (prev === id ? null : prev))
+  }
+
+  const load = async (opts?: { silent?: boolean }) => {
+    const reqId = ++reqIdRef.current
+    const silent = Boolean(opts?.silent) || hydrated
+    if (!silent) {
+      setLoading(true)
+    }
     try {
-      const [pRes, sRes] = await Promise.all([
-        api('/api/v1/sources/providers'),
-        api('/api/v1/sources'),
-      ])
+      let sRes: any
+      if (!providersLoadedRef.current) {
+        const [pRes, res] = await Promise.all([
+          api('/api/v1/sources/providers'),
+          api('/api/v1/sources'),
+        ])
+        if (reqId !== reqIdRef.current) return
+        setProviders(pRes.providers || [])
+        providersLoadedRef.current = true
+        sRes = res
+      } else {
+        sRes = await api('/api/v1/sources')
+        if (reqId !== reqIdRef.current) return
+      }
       const items = sRes.items || []
-      setProviders(pRes.providers || [])
-      setSources(items)
-      onSourcesLoaded?.(items)
+      applySources(items)
+      setHydrated(true)
     } catch (e: any) {
+      if (reqId !== reqIdRef.current) return
       notify(e.message || t('settings.sources.loadFailed'), 'error')
     } finally {
-      setLoading(false)
+      if (!silent && reqId === reqIdRef.current) {
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
-    load()
+    load({ silent: hydrated })
   }, [refreshTick])
 
   const openWizardNew = () => {
@@ -235,7 +269,8 @@ export const SourcesTab: React.FC<{
   }
 
   const testCard = async (src: any) => {
-    setTestingCardId(src.id)
+    if (testingCardIds[src.id]) return
+    setTestingCardIds((prev) => ({ ...prev, [src.id]: true }))
     try {
       const res = await api('/api/v1/sources/test', {
         method: 'POST',
@@ -277,7 +312,11 @@ export const SourcesTab: React.FC<{
       setCardTestResults((prev) => ({ ...prev, [src.id]: state }))
       notify(e.message || t('settings.sources.testFailed'), 'error')
     } finally {
-      setTestingCardId(null)
+      setTestingCardIds((prev) => {
+        const next = { ...prev }
+        delete next[src.id]
+        return next
+      })
     }
   }
 
@@ -299,13 +338,14 @@ export const SourcesTab: React.FC<{
           method: 'PUT',
           body: JSON.stringify(payload),
         })
+        clearCardTransientState(editingSource.id)
         notify(t('settings.sources.updatedToast', { name }), 'success')
       } else {
         await api('/api/v1/sources', { method: 'POST', body: JSON.stringify(payload) })
         notify(t('settings.sources.createdToast', { name }), 'success')
       }
       setWizardOpen(false)
-      await load()
+      await load({ silent: true })
       onChanged()
     } catch (err: any) {
       notify(err.message || t('settings.sources.saveFailed'), 'error')
@@ -315,7 +355,8 @@ export const SourcesTab: React.FC<{
   }
 
   const syncOne = async (src: any) => {
-    setSyncingId(src.id)
+    if (syncingIds[src.id]) return
+    setSyncingIds((prev) => ({ ...prev, [src.id]: true }))
     try {
       await api(`/api/v1/sources/${src.id}/sync`, { method: 'POST' })
       notify(t('settings.sources.syncedToast', { name: src.name }), 'success')
@@ -325,27 +366,55 @@ export const SourcesTab: React.FC<{
         'error'
       )
     } finally {
-      setSyncingId(null)
-      await load()
+      setSyncingIds((prev) => {
+        const next = { ...prev }
+        delete next[src.id]
+        return next
+      })
+      await load({ silent: true })
       onChanged()
     }
   }
 
   const toggleEnabled = async (src: any, nextEnabled: boolean) => {
+    if (togglingIds[src.id]) return
+    const prevEnabled =
+      sourcesRef.current.find((item) => item.id === src.id)?.enabled ?? !!src.enabled
+    setTogglingIds((prev) => ({ ...prev, [src.id]: true }))
+    applySources(
+      sourcesRef.current.map((item) =>
+        item.id === src.id ? { ...item, enabled: nextEnabled } : item
+      )
+    )
     try {
-      await api(`/api/v1/sources/${src.id}`, {
+      const updated = await api(`/api/v1/sources/${src.id}`, {
         method: 'PUT',
         body: JSON.stringify({ enabled: nextEnabled }),
       })
+      if (updated && updated.id) {
+        applySources(
+          sourcesRef.current.map((item) => (item.id === updated.id ? updated : item))
+        )
+      }
       notify(
         nextEnabled
           ? t('settings.sources.toggledOnToast', { name: src.name })
           : t('settings.sources.toggledOffToast', { name: src.name }),
         nextEnabled ? 'success' : 'info'
       )
-      await load()
     } catch (e: any) {
+      applySources(
+        sourcesRef.current.map((item) =>
+          item.id === src.id ? { ...item, enabled: prevEnabled } : item
+        )
+      )
       notify(e.message || t('settings.sources.toggleFailed'), 'error')
+    } finally {
+      setTogglingIds((prev) => {
+        const next = { ...prev }
+        delete next[src.id]
+        return next
+      })
     }
   }
 
@@ -353,13 +422,15 @@ export const SourcesTab: React.FC<{
     if (!deleteTarget) return
     setDeleting(true)
     try {
-      await api(`/api/v1/sources/${deleteTarget.id}`, { method: 'DELETE' })
+      const deletedId = deleteTarget.id
+      await api(`/api/v1/sources/${deletedId}`, { method: 'DELETE' })
+      clearCardTransientState(deletedId)
       notify(
         t('settings.sources.deletedToast', { name: deleteTarget.name }),
         'success'
       )
       setDeleteTarget(null)
-      await load()
+      await load({ silent: true })
       onChanged()
     } catch (e: any) {
       notify(e.message || t('settings.sources.deleteFailed'), 'error')
@@ -493,86 +564,101 @@ export const SourcesTab: React.FC<{
             }
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {visibleSources.map((src) => {
               const isErr = src.last_status === 'error'
               const isOk = src.last_status === 'ok'
-              const maskedList = Object.entries(src.masked_secrets || {})
+              const isEnabled = !!src.enabled
+              const group = getSourceGroup(src)
+              const GroupIcon =
+                group === 'ai'
+                  ? Cpu
+                  : group === 'vps_panel'
+                    ? Server
+                    : group === 'edge'
+                      ? Globe
+                      : Cloud
+              const groupIconClass =
+                group === 'ai'
+                  ? 'bg-violet-500/12 text-violet-600 dark:text-violet-400'
+                  : group === 'vps_panel'
+                    ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                    : group === 'edge'
+                      ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                      : 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
               const inlineTest = cardTestResults[src.id]
+              const statusDotClass = !isEnabled
+                ? 'bg-[var(--text-muted)]/60'
+                : isErr
+                  ? 'bg-red-500'
+                  : isOk
+                    ? 'bg-emerald-500'
+                    : 'bg-[var(--text-muted)]/70'
+              const statusTextClass = !isEnabled
+                ? 'text-[var(--text-muted)]'
+                : isErr
+                  ? 'text-red-600 dark:text-red-400'
+                  : isOk
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-[var(--text-muted)]'
+              const statusLabel = !isEnabled
+                ? t('settings.sources.statusPaused')
+                : isErr
+                  ? t('settings.sources.statusErr', {
+                      count: src.consecutive_failures,
+                    })
+                  : isOk
+                    ? t('settings.sources.statusOk')
+                    : t('settings.sources.statusPending')
+
               return (
                 <div
                   key={src.id}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/30 p-4 h-full flex flex-col gap-3 transition-shadow hover:shadow-sm"
+                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/30 p-3.5 xl:p-4 h-full flex flex-col gap-3 transition-shadow hover:shadow-sm"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-sm truncate">{src.name}</span>
-                        <FluentBadge
-                          appearance="tint"
-                          color={providerBadgeColor(src.provider)}
-                          className="uppercase tracking-wide text-[10px]"
-                        >
-                          {src.provider}
-                        </FluentBadge>
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div
+                      className={`flex items-start gap-2.5 min-w-0 transition-opacity ${
+                        isEnabled ? '' : 'opacity-65'
+                      }`}
+                    >
+                      <div
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${groupIconClass}`}
+                      >
+                        <GroupIcon className="w-4 h-4" />
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] tabular-nums">
-                        {isOk && (
-                          <FluentBadge appearance="tint" color="success">
-                            <span className="inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" /> {t('settings.sources.statusOk')}
-                            </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-semibold text-sm truncate" title={src.name}>
+                            {src.name}
+                          </span>
+                          <FluentBadge
+                            appearance="tint"
+                            color={providerBadgeColor(src.provider)}
+                            className="uppercase tracking-wide text-[10px] shrink-0"
+                          >
+                            {src.provider}
                           </FluentBadge>
-                        )}
-                        {isErr && (
-                          <FluentBadge appearance="tint" color="danger">
-                            <span className="inline-flex items-center gap-1">
-                              <XCircle className="w-3 h-3" />{' '}
-                              {t('settings.sources.statusErr', {
-                                count: src.consecutive_failures,
-                              })}
-                            </span>
-                          </FluentBadge>
-                        )}
-                        {!isOk && !isErr && (
-                          <FluentBadge appearance="tint" color="neutral">
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="w-3 h-3" /> {t('settings.sources.statusPending')}
-                            </span>
-                          </FluentBadge>
-                        )}
-                        <span className="text-[11px]">
-                          · {t('settings.sources.everyMin', { min: src.sync_interval_minutes })}
-                        </span>
-                        {src.last_sync_at && (
-                          <span className="text-[11px]">· {fmtDateTime(src.last_sync_at)}</span>
-                        )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                          <span>
+                            {t('settings.sources.everyMin', { min: src.sync_interval_minutes })}
+                          </span>
+                          {src.last_sync_at && (
+                            <span>· {fmtDateTime(src.last_sync_at)}</span>
+                          )}
+                        </div>
                       </div>
                     </div>
                     <div className="shrink-0 pt-0.5">
                       <FluentToggle
                         id={`src-en-${src.id}`}
-                        checked={!!src.enabled}
+                        checked={isEnabled}
+                        disabled={!!togglingIds[src.id]}
                         onChange={(checked) => toggleEnabled(src, checked)}
                       />
                     </div>
                   </div>
-
-                  {maskedList.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {maskedList.map(([k, v]) => (
-                        <span
-                          key={k}
-                          className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-md bg-[var(--surface-solid)] text-[var(--text-muted)] border border-[var(--border)]"
-                        >
-                          <ShieldCheck className="w-3 h-3 text-emerald-500/80 shrink-0" />
-                          <span>
-                            {k}: {String(v)}
-                          </span>
-                        </span>
-                      ))}
-                    </div>
-                  )}
 
                   {inlineTest && (
                     <FluentInfoBar
@@ -619,67 +705,100 @@ export const SourcesTab: React.FC<{
                     />
                   )}
 
-                  {src.last_error && (
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedErr(expandedErr === src.id ? null : src.id)}
-                        className="text-[11px] text-amber-600 dark:text-amber-400 inline-flex items-center gap-1 cursor-pointer hover:underline"
-                      >
-                        <span>{t('settings.sources.viewLastErr')}</span>
-                        {expandedErr === src.id ? (
-                          <ChevronUp className="w-3 h-3" />
-                        ) : (
-                          <ChevronDown className="w-3 h-3" />
-                        )}
-                      </button>
-                      {expandedErr === src.id && (
-                        <div className="mt-1.5 text-[11px] font-mono bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-300 rounded-lg p-2.5 break-all">
-                          {src.last_error}
-                        </div>
-                      )}
+                  {src.last_error && expandedErr === src.id && (
+                    <div className="text-[11px] font-mono bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-300 rounded-lg p-2.5 break-all">
+                      {src.last_error}
                     </div>
                   )}
 
-                  <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 pt-2.5 border-t border-[var(--border)]">
-                    <button
-                      type="button"
-                      onClick={() => testCard(src)}
-                      disabled={testingCardId === src.id}
-                      className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-xs"
-                    >
-                      <Zap
-                        className={`w-3 h-3 ${testingCardId === src.id ? 'animate-pulse text-amber-500' : ''}`}
-                      />
-                      <span>{testingCardId === src.id ? t('testing') : t('testConn')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => syncOne(src)}
-                      disabled={syncingId === src.id}
-                      className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-xs"
-                    >
-                      <RefreshCw
-                        className={`w-3 h-3 ${syncingId === src.id ? 'animate-spin' : ''}`}
-                      />
-                      <span>{t('manualSync')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEdit(src)}
-                      className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center"
-                      title={t('edit')}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(src)}
-                      className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-500 hover:!bg-red-500/10"
-                      title={t('delete')}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="mt-auto pt-2.5 border-t border-[var(--border)]/70 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {isErr && src.last_error ? (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedErr(expandedErr === src.id ? null : src.id)}
+                          className={`inline-flex items-center gap-1.5 min-w-0 max-w-full text-xs font-medium cursor-pointer hover:underline ${statusTextClass}`}
+                          title={t('settings.sources.viewLastErr')}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
+                          <span className="truncate">{statusLabel}</span>
+                          {expandedErr === src.id ? (
+                            <ChevronUp className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 shrink-0" />
+                          )}
+                        </button>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center gap-1.5 min-w-0 max-w-full text-xs font-medium ${statusTextClass}`}
+                          title={statusLabel}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
+                          <span className="truncate">{statusLabel}</span>
+                        </span>
+                      )}
+                      {!isErr && src.last_error && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedErr(expandedErr === src.id ? null : src.id)}
+                          className="text-xs text-amber-600 dark:text-amber-400 inline-flex items-center gap-0.5 shrink-0 cursor-pointer hover:underline"
+                          title={t('settings.sources.viewLastErr')}
+                          aria-label={t('settings.sources.viewLastErr')}
+                        >
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          {expandedErr === src.id ? (
+                            <ChevronUp className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 shrink-0" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => testCard(src)}
+                        disabled={!!testingCardIds[src.id]}
+                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-2 xl:!px-2.5 !gap-1 text-xs whitespace-nowrap"
+                        title={t('testConn')}
+                      >
+                        <Zap
+                          className={`w-3 h-3 ${testingCardIds[src.id] ? 'animate-pulse text-amber-500' : ''}`}
+                        />
+                        <span>{testingCardIds[src.id] ? t('testing') : t('settings.sources.btnTest')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => syncOne(src)}
+                        disabled={!!syncingIds[src.id]}
+                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-2 xl:!px-2.5 !gap-1 text-xs whitespace-nowrap"
+                        title={t('manualSync')}
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${syncingIds[src.id] ? 'animate-spin' : ''}`}
+                        />
+                        <span>{t('settings.sources.btnSync')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEdit(src)}
+                        className="btn-secondary !h-7 !w-7 !min-h-0 !p-0 justify-center"
+                        title={t('edit')}
+                        aria-label={t('edit')}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(src)}
+                        className="btn-secondary !h-7 !w-7 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10"
+                        title={t('delete')}
+                        aria-label={t('delete')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               )
@@ -691,7 +810,9 @@ export const SourcesTab: React.FC<{
       {/* Connect / Edit Wizard Modal */}
       <Modal
         open={wizardOpen}
-        onClose={() => setWizardOpen(false)}
+        onClose={() => {
+          if (!saving) setWizardOpen(false)
+        }}
         title={
           editingSource
             ? `${t('edit')} · ${providerDisplayName(selectedProvider, isZh)}`

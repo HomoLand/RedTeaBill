@@ -13,7 +13,7 @@ import {
   ReferenceLine,
 } from 'recharts'
 import { TrendingUp, PieChart as PieChartIcon, Coffee } from 'lucide-react'
-import { fmtMoney, fmtCurrencyUnit } from '../../lib/api'
+import { fmtMoney, fmtCurrencyUnit, formatCloudVendor } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { EmptyState } from '../../components/FluentUI'
 import { SegmentedControl } from '../../components/PagePrimitives'
@@ -228,7 +228,9 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     () =>
       topVendors.slice(0, 10).map((v: any) => {
         const displayName =
-          String(v.name || '') === 'Homelab Power' ? t('dashboard.analytics.power') : v.name
+          String(v.name || '') === 'Homelab Power'
+            ? t('dashboard.analytics.power')
+            : formatCloudVendor(v.name, lang)
         return { ...v, name: displayName, value: Number(v.value) || 0 }
       }),
     [topVendors, lang],

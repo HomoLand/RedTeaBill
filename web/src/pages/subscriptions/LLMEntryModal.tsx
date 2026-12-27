@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Plus, Sparkles, ChevronDown, ChevronUp, ImagePlus, X } from 'lucide-react'
-import { api, fmtBytes, fmtMoney } from '../../lib/api'
+import { api, fmtBytes, fmtMoney, formatCloudVendor } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import {
@@ -357,7 +357,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
   const subPreviewFields = result
     ? [
         { label: t('subs.llm.preview.name'), value: result.name },
-        { label: t('subs.llm.preview.vendor'), value: result.vendor },
+        { label: t('subs.llm.preview.vendor'), value: result.vendor ? formatCloudVendor(result.vendor, lang) : result.vendor },
         {
           label: t('subs.llm.preview.category'),
           value: result.category ? t(`cat_${result.category}`) : undefined,
@@ -619,7 +619,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
           const billDraft = resolveBillDraft()
           const billPreviewFields = [
             { label: t('subs.llm.preview.billTitle'), value: billDraft.title },
-            { label: t('subs.llm.preview.vendor'), value: billDraft.vendor },
+            { label: t('subs.llm.preview.vendor'), value: billDraft.vendor ? formatCloudVendor(billDraft.vendor, lang) : billDraft.vendor },
             {
               label: t('bills.modal.listAmount'),
               value: billDraft.list_amount > 0 ? fmtMoney(billDraft.list_amount, billDraft.currency, lang) : '—',

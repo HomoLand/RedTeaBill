@@ -52,6 +52,9 @@ func TestCloudflareCollectAsCloud(t *testing.T) {
 	if len(res.Subscriptions) != 2 {
 		t.Fatalf("expected 2 synced paid subscriptions, got %#v", res.Subscriptions)
 	}
+	if res.Subscriptions[0].LinkedEntity != "sub-r2" || res.Subscriptions[1].LinkedEntity != "pro.example.com" {
+		t.Fatalf("unexpected cloudflare linked_entity values: %#v", res.Subscriptions)
+	}
 	if len(res.Domains) != 1 || res.Domains[0].Domain != "example.com" {
 		t.Fatalf("unexpected domains: %#v", res.Domains)
 	}

@@ -128,7 +128,7 @@ export const zhSubscriptions = {
   'subs.modal.customMonths': '自定义月数',
   'subs.modal.nextRenewal': '下次续费日',
   'subs.modal.status': '状态',
-  'subs.modal.linkedEntity': '关联实体（节点名/域名/SIM）',
+  'subs.modal.linkedEntity': '关联实体（节点名 / 实例 ID / 域名）',
   'subs.modal.tags': '标签（逗号分隔）',
   'subs.modal.trafficQuota': '月流量上限 (GB)',
   'subs.modal.resetDay': '重置日',

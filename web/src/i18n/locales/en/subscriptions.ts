@@ -130,7 +130,7 @@ export const enSubscriptions: Record<keyof typeof zhSubscriptions, string> = {
   'subs.modal.customMonths': 'Custom Months',
   'subs.modal.nextRenewal': 'Next Renewal Date',
   'subs.modal.status': 'Status',
-  'subs.modal.linkedEntity': 'Linked Entity (node/domain/SIM)',
+  'subs.modal.linkedEntity': 'Linked Entity (Node / Instance ID / Domain)',
   'subs.modal.tags': 'Tags (comma separated)',
   'subs.modal.trafficQuota': 'Monthly Traffic Quota (GB)',
   'subs.modal.resetDay': 'Reset Day',

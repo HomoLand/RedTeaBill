@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, RefreshCw, Coffee, CalendarDays } from 'lucide-react'
-import { api, fmtMoney, localDateISO } from '../lib/api'
+import { api, fmtMoney, formatCloudVendor, localDateISO } from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
 import { Modal } from '../components/Modal'
 import { FluentInfoBar, FluentBadge, type ToastFn } from '../components/FluentUI'
@@ -387,7 +387,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                       )}
                     </div>
                     <div className="text-xs text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
-                      {ev.vendor && <span>{ev.vendor}</span>}
+                      {ev.vendor && <span>{formatCloudVendor(ev.vendor, lang)}</span>}
                       {ev.vendor && <span>·</span>}
                       <span>
                         {ev.fx_source === 'manual' ? t('calendar.fxManual') : t('calendar.fxAuto')}
@@ -435,7 +435,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                     {ev.vendor && (
                       <>
                         {ev.kind === 'subscription' && <span>·</span>}
-                        <span>{ev.vendor}</span>
+                        <span>{formatCloudVendor(ev.vendor, lang)}</span>
                       </>
                     )}
                     <span>·</span>

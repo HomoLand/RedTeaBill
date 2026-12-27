@@ -16,7 +16,7 @@ import {
   CalendarClock,
   Layers,
 } from 'lucide-react'
-import { fmtMoney, fmtCurrencyUnit } from '../../lib/api'
+import { fmtMoney, fmtCurrencyUnit, formatCloudVendor } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { FluentBadge, FluentSelect, EmptyState } from '../../components/FluentUI'
 import { KpiCard, SegmentedControl } from '../../components/PagePrimitives'
@@ -114,6 +114,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
       const hay = [
         it.name,
         it.vendor,
+        formatCloudVendor(it.vendor, lang),
         it.linked_entity,
         it.notes,
         it.category,
@@ -417,7 +418,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                   const urgent = it.days_until !== null && it.days_until <= 7
                   const warn = it.days_until !== null && it.days_until > 7 && it.days_until <= 30
                   const metaLine = [
-                    it.vendor,
+                    formatCloudVendor(it.vendor, lang),
                     Array.isArray(it.tags) && it.tags.length > 0
                       ? it.tags.map((tag) => `#${tag}`).join(' ')
                       : '',

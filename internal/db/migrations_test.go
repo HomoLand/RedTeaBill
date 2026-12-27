@@ -323,3 +323,181 @@ func TestStoreTransactionsDomainRDAPAndSystemMetricsStats(t *testing.T) {
 		t.Fatalf("expected u1 domains deleted, got %d", len(d1))
 	}
 }
+
+func TestPanelSubscriptionMatchingAndVendorUpgrade(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "panel_match.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	u := &User{Username: "alice", Role: "admin", AuthProvider: "local", Enabled: true}
+	if err := d.CreateUser(ctx, u); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// 1. Existing synced subscription with generic vendor "virtfusion" should upgrade to data source name
+	subGeneric := &Subscription{
+		UserID: u.ID, Name: "Dear Desire", Category: "vps", Vendor: "virtfusion",
+		BillingCycle: "monthly", Currency: "USD", Status: "active",
+		LinkedEntity: "", TrafficQuotaGB: 3000, ExternalRef: "source:src-wawo:vf:uuid-1",
+	}
+	if err := d.UpsertSyncedSubscription(ctx, subGeneric); err != nil {
+		t.Fatalf("insert subGeneric: %v", err)
+	}
+	if err := d.UpsertSyncedSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "Ignored New Name", Category: "vps", Vendor: "Wawo",
+		BillingCycle: "monthly", Currency: "USD", Status: "active",
+		LinkedEntity: "uuid-1", TrafficQuotaGB: 3000, TrafficResetDay: 10, ExternalRef: "source:src-wawo:vf:uuid-1",
+	}); err != nil {
+		t.Fatalf("upgrade subGeneric: %v", err)
+	}
+	got, _ := d.GetSubscription(ctx, u.ID, subGeneric.ID)
+	if got.Vendor != "Wawo" || got.Name != "Dear Desire" || got.LinkedEntity != "uuid-1" || got.TrafficResetDay != 10 {
+		t.Fatalf("unexpected upgraded sub: %+v", got)
+	}
+
+	// 2. User-customized vendor & name must NOT be overwritten on subsequent sync
+	got.Name = "HK-Simple-2G-47"
+	got.Vendor = "Wawo HK"
+	got.LinkedEntity = "custom-host"
+	if err := d.UpdateSubscription(ctx, got); err != nil {
+		t.Fatalf("rename sub: %v", err)
+	}
+	if err := d.UpsertSyncedSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "Dear Desire", Category: "vps", Vendor: "OtherDefault",
+		BillingCycle: "monthly", Currency: "USD", Status: "active",
+		LinkedEntity: "uuid-1", TrafficQuotaGB: 3200, TrafficResetDay: 12, ExternalRef: "source:src-wawo:vf:uuid-1",
+	}); err != nil {
+		t.Fatalf("re-sync sub: %v", err)
+	}
+	got2, _ := d.GetSubscription(ctx, u.ID, subGeneric.ID)
+	if got2.Name != "HK-Simple-2G-47" || got2.Vendor != "Wawo HK" || got2.LinkedEntity != "custom-host" || got2.TrafficQuotaGB != 3200 || got2.TrafficResetDay != 12 {
+		t.Fatalf("user-customized fields were clobbered: %+v", got2)
+	}
+
+	// 3. MatchPanelSubscription matches ExternalRef first, then LinkedEntity (ServerID / Hostname / ServerName)
+	manual := Subscription{
+		ID: "m-1", Name: "My Manual VPS", Category: "vps", Vendor: "GreenCloud",
+		Status: "active", LinkedEntity: "uuid-manual",
+	}
+	subs := []Subscription{*got2, manual}
+
+	ptRef := PanelTrafficSnapshot{SourceID: "src-wawo", Provider: "virtfusion", AccountName: "Wawo", ServerID: "uuid-1", ServerName: "Dear Desire"}
+	matched := MatchPanelSubscription(ptRef, subs)
+	if matched == nil || matched.ID != got2.ID {
+		t.Fatalf("expected ExternalRef match, got %+v", matched)
+	}
+	name, vendor, node := ResolvePanelDisplay(ptRef, matched)
+	if name != "HK-Simple-2G-47" || vendor != "Wawo HK" || node != "custom-host" {
+		t.Fatalf("unexpected ResolvePanelDisplay: name=%q vendor=%q node=%q", name, vendor, node)
+	}
+
+	ptUUID := PanelTrafficSnapshot{SourceID: "src-other", Provider: "virtfusion", AccountName: "GreenCloudVPS", ServerID: "uuid-manual", ServerName: "GreenCloud.999"}
+	matchedManual := MatchPanelSubscription(ptUUID, subs)
+	if matchedManual == nil || matchedManual.ID != manual.ID {
+		t.Fatalf("expected UUID LinkedEntity match, got %+v", matchedManual)
+	}
+	name2, vendor2, _ := ResolvePanelDisplay(ptUUID, matchedManual)
+	if name2 != "My Manual VPS" || vendor2 != "GreenCloud" {
+		t.Fatalf("unexpected manual ResolvePanelDisplay: name=%q vendor=%q", name2, vendor2)
+	}
+
+	// Unmatched fallback
+	ptUnmatched := PanelTrafficSnapshot{SourceID: "src-x", Provider: "virtfusion", AccountName: "HostX", ServerID: "id-x", ServerName: "raw-node", Hostname: "host-x.local"}
+	n3, v3, node3 := ResolvePanelDisplay(ptUnmatched, nil)
+	if n3 != "raw-node" || v3 != "HostX" || node3 != "host-x.local" {
+		t.Fatalf("unexpected unmatched display: %q %q %q", n3, v3, node3)
+	}
+
+	// BillingCycle preservation: empty incoming cycle defaults to "monthly" on insert,
+	// and never overwrites a user-changed "annual" cycle even when Amount > 0.
+	txSub := &Subscription{
+		UserID: u.ID, Name: "TX-LH-1", Category: "cloud_fixed", Vendor: "tencent",
+		Currency: "CNY", Amount: 45, BillingCycle: "", Status: "active",
+		LinkedEntity: "lhins-1", ExternalRef: "source:src-tx:inst:lhins-1",
+	}
+	if err := d.UpsertSyncedSubscription(ctx, txSub); err != nil {
+		t.Fatalf("insert txSub: %v", err)
+	}
+	gotTX, _ := d.GetSubscription(ctx, u.ID, txSub.ID)
+	if gotTX.BillingCycle != "monthly" {
+		t.Fatalf("expected default monthly billing_cycle on insert, got %q", gotTX.BillingCycle)
+	}
+	gotTX.BillingCycle = "annual"
+	if err := d.UpdateSubscription(ctx, gotTX); err != nil {
+		t.Fatalf("update txSub cycle: %v", err)
+	}
+	if err := d.UpsertSyncedSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "TX-LH-1", Category: "cloud_fixed", Vendor: "tencent",
+		Currency: "CNY", Amount: 50, BillingCycle: "", Status: "active",
+		LinkedEntity: "lhins-1", ExternalRef: "source:src-tx:inst:lhins-1",
+	}); err != nil {
+		t.Fatalf("resync txSub empty cycle: %v", err)
+	}
+	gotTX2, _ := d.GetSubscription(ctx, u.ID, txSub.ID)
+	if gotTX2.BillingCycle != "annual" || gotTX2.Amount != 50 {
+		t.Fatalf("expected annual cycle preserved with updated amount=50, got %+v", gotTX2)
+	}
+	if err := d.UpsertSyncedSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "TX-LH-1", Category: "cloud_fixed", Vendor: "tencent",
+		Currency: "CNY", Amount: 60, BillingCycle: "quarterly", Status: "active",
+		LinkedEntity: "lhins-1", ExternalRef: "source:src-tx:inst:lhins-1",
+	}); err != nil {
+		t.Fatalf("resync txSub authoritative cycle: %v", err)
+	}
+	gotTX3, _ := d.GetSubscription(ctx, u.ID, txSub.ID)
+	if gotTX3.BillingCycle != "quarterly" || gotTX3.Amount != 60 {
+		t.Fatalf("expected authoritative quarterly cycle applied, got %+v", gotTX3)
+	}
+
+	// Pass 2 matches manual cloud_fixed subscriptions via LinkedEntity (e.g. Tencent Lighthouse)
+	manualLH := Subscription{
+		ID: "lh-manual-1", Name: "Manual Lighthouse", Category: "cloud_fixed", Vendor: "tencent",
+		Status: "active", LinkedEntity: "lhins-manual",
+	}
+	ptLH := PanelTrafficSnapshot{SourceID: "src-tx-other", Provider: "tencent", AccountName: "tencent", ServerID: "lhins-manual", ServerName: "raw-lh"}
+	if m := MatchPanelSubscription(ptLH, []Subscription{manualLH}); m == nil || m.ID != manualLH.ID {
+		t.Fatalf("expected Pass 2 cloud_fixed LinkedEntity match, got %+v", m)
+	}
+
+	// Pass 2 tie-breaking: active > matching vendor > exact vps category
+	tieSubs := []Subscription{
+		{ID: "paused-match", Category: "vps", Vendor: "HostA", Status: "paused", LinkedEntity: "shared-node"},
+		{ID: "active-cf", Category: "cloud_fixed", Vendor: "Other", Status: "active", LinkedEntity: "shared-node"},
+		{ID: "active-vps", Category: "vps", Vendor: "Other", Status: "active", LinkedEntity: "shared-node"},
+		{ID: "active-cf-vendor", Category: "cloud_fixed", Vendor: "HostA", Status: "active", LinkedEntity: "shared-node"},
+	}
+	ptTie := PanelTrafficSnapshot{SourceID: "src-tie", Provider: "virtfusion", AccountName: "HostA", ServerID: "shared-node"}
+	if m := MatchPanelSubscription(ptTie, tieSubs); m == nil || m.ID != "active-cf-vendor" {
+		t.Fatalf("expected active+vendor to beat active+vps and paused+vendor+vps, got %+v", m)
+	}
+	tieNoVendor := []Subscription{tieSubs[0], tieSubs[1], tieSubs[2]}
+	if m := MatchPanelSubscription(ptTie, tieNoVendor); m == nil || m.ID != "active-vps" {
+		t.Fatalf("expected active+vps to beat active+cloud_fixed, got %+v", m)
+	}
+
+	// Strict Pass 1 ExternalRef parsing (multi-colon server ID must not falsely match suffix)
+	colonSub := Subscription{ID: "colon-sub", Category: "vps", Status: "active", ExternalRef: "source:src-c:inst:foo:1"}
+	if m := MatchPanelSubscription(PanelTrafficSnapshot{SourceID: "src-c", ServerID: "1"}, []Subscription{colonSub}); m != nil {
+		t.Fatalf("expected suffix '1' NOT to match 'foo:1', got %+v", m)
+	}
+	if m := MatchPanelSubscription(PanelTrafficSnapshot{SourceID: "src-c", ServerID: "foo:1"}, []Subscription{colonSub}); m == nil || m.ID != colonSub.ID {
+		t.Fatalf("expected exact 'foo:1' match, got %+v", m)
+	}
+
+	// ResolvePanelDisplay prefers friendly ServerName over raw UUID LinkedEntity when Hostname is empty
+	uuidSub := &Subscription{ID: "uuid-sub", Name: "HK-Main", Vendor: "Wawo", LinkedEntity: "b0833298-uuid"}
+	ptUUIDNoHost := PanelTrafficSnapshot{SourceID: "src-w", Provider: "virtfusion", AccountName: "Wawo", ServerID: "b0833298-uuid", ServerName: "Dear Desire", Hostname: ""}
+	rn, rv, rnode := ResolvePanelDisplay(ptUUIDNoHost, uuidSub)
+	if rn != "HK-Main" || rv != "Wawo" || rnode != "Dear Desire" {
+		t.Fatalf("expected ServerName 'Dear Desire' instead of raw UUID, got %q %q %q", rn, rv, rnode)
+	}
+	// When not renamed (name == ServerName), falls back to sub.LinkedEntity
+	uuidUnrenamed := &Subscription{ID: "uuid-sub", Name: "Dear Desire", Vendor: "Wawo", LinkedEntity: "b0833298-uuid"}
+	_, _, rnode2 := ResolvePanelDisplay(ptUUIDNoHost, uuidUnrenamed)
+	if rnode2 != "b0833298-uuid" {
+		t.Fatalf("expected fallback to LinkedEntity when ServerName == name, got %q", rnode2)
+	}
+}

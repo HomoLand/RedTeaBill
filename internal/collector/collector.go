@@ -73,6 +73,7 @@ type SyncedSubscription struct {
 	AutoRenew       bool    `json:"auto_renew"`
 	LinkedEntity    string  `json:"linked_entity,omitempty"`
 	TrafficQuotaGB  float64 `json:"traffic_quota_gb,omitempty"`
+	TrafficResetDay int     `json:"traffic_reset_day,omitempty"`
 	Notes           string  `json:"notes,omitempty"`
 }
 
@@ -107,14 +108,15 @@ type AICreditResult struct {
 
 // CollectResult is the unified output of any modular collector.
 type CollectResult struct {
-	Category      string               `json:"category"`
-	Summary       string               `json:"summary"`
-	Cloud         *CloudResult         `json:"cloud,omitempty"`
-	Domains       []DomainItem         `json:"domains,omitempty"`
-	Subscriptions []SyncedSubscription `json:"subscriptions,omitempty"`
-	Traffic       []TrafficQuotaItem   `json:"traffic,omitempty"`
-	AI            *AICreditResult      `json:"ai,omitempty"`
-	Warnings      []string             `json:"warnings,omitempty"`
+	Category           string               `json:"category"`
+	Summary            string               `json:"summary"`
+	Cloud              *CloudResult         `json:"cloud,omitempty"`
+	Domains            []DomainItem         `json:"domains,omitempty"`
+	Subscriptions      []SyncedSubscription `json:"subscriptions,omitempty"`
+	Traffic            []TrafficQuotaItem   `json:"traffic,omitempty"`
+	SkipTrafficReplace bool                 `json:"-"`
+	AI                 *AICreditResult      `json:"ai,omitempty"`
+	Warnings           []string             `json:"warnings,omitempty"`
 }
 
 // Collector defines the modular plugin interface.

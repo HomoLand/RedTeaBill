@@ -122,18 +122,12 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             const high = !unlimited && pct >= 85
             const mid = !unlimited && !high && pct >= 60
             const badge = getSourceBadge(v)
-            const prov = String(v?.provider || '').toLowerCase()
-            const isPanel = prov === 'virtfusion' || prov === 'virtualizor'
-            const isCloudPkg = v?.source === 'provider' && !isPanel
-            const rawNode = String(v?.node_name || '').trim()
-            const rawName = String(v?.name || '').trim()
-            const showNode =
-              rawNode.length > 0 && rawNode.toLowerCase() !== rawName.toLowerCase()
-            const subText = isCloudPkg
+            const isSharedPack = String(v?.subscription_id || '').startsWith('cloud:')
+            const subText = isSharedPack
               ? [formatCloudVendor(v?.vendor, lang), t('dashboard.usage.sharedPack')]
                   .filter(Boolean)
                   .join(' · ')
-              : [v?.vendor, showNode ? rawNode : ''].filter(Boolean).join(' · ')
+              : formatCloudVendor(v?.vendor, lang)
 
             return (
               <div

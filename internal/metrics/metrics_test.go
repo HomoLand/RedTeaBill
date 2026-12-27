@@ -343,4 +343,36 @@ func TestUserCollectorDefensiveGuardsAndElecStats(t *testing.T) {
 	if strings.Contains(wCancel.Body.String(), "finops_monthly_total_cost") || strings.Contains(wCancel.Body.String(), "finops_electricity_kwh_30d") {
 		t.Fatalf("expected no emitted metrics on canceled context, got:\n%s", wCancel.Body.String())
 	}
+
+	// 4. Panel snapshot dedups Prometheus snapshot for the same subscription even when node names differ
+	dupSub := &db.Subscription{
+		UserID: u.ID, Name: "HK-Renamed-Metrics", Category: "vps", Vendor: "Wawo",
+		Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
+		ExternalRef: "source:vf-dedup:vf:srv-77",
+	}
+	_ = store.CreateSubscription(ctx, dupSub)
+	_ = store.ReplacePanelTrafficSnapshots(ctx, u.ID, "vf-dedup", []db.PanelTrafficSnapshot{
+		{UserID: u.ID, SourceID: "vf-dedup", Provider: "virtfusion", AccountName: "Wawo", ServerID: "srv-77", ServerName: "raw-vf", Hostname: "vf-raw-host", UsedGB: 50, QuotaGB: 100, PercentUsed: 50},
+	})
+	_ = store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: u.ID, SubscriptionID: dupSub.ID, NodeName: "prom-different-name",
+		UsedGB: 60, QuotaGB: 100, PercentUsed: 60, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-26",
+	})
+	dReg := prometheus.NewRegistry()
+	dReg.MustRegister(NewUserCollector(ctx, &UserProvider{
+		Store:   store,
+		BaseCur: func(context.Context, string) string { return "CNY" },
+	}, u.ID))
+	wDedup := httptest.NewRecorder()
+	promhttp.HandlerFor(dReg, promhttp.HandlerOpts{}).ServeHTTP(wDedup, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+	if wDedup.Code != http.StatusOK {
+		t.Fatalf("expected 200 on dedup scrape, got %d", wDedup.Code)
+	}
+	dedupBody := wDedup.Body.String()
+	if !strings.Contains(dedupBody, `finops_vps_traffic_usage_ratio{node="HK-Renamed-Metrics"} 0.5`) {
+		t.Fatalf("expected panel metric with renamed node label, got:\n%s", dedupBody)
+	}
+	if strings.Contains(dedupBody, `prom-different-name`) {
+		t.Fatalf("expected Prometheus duplicate suppressed by seenPanelSubIDs, got:\n%s", dedupBody)
+	}
 }

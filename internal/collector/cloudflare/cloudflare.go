@@ -122,6 +122,10 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		if len(sub.CurrentPeriodEnd) >= 10 {
 			nextDate = sub.CurrentPeriodEnd[:10]
 		}
+		linked := strings.TrimSpace(labelPrefix)
+		if linked == "" {
+			linked = extKey
+		}
 		syncedSubs = append(syncedSubs, collector.SyncedSubscription{
 			ExternalKey:     "sub:" + extKey,
 			Name:            name,
@@ -132,6 +136,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 			BillingCycle:    cycle,
 			NextRenewalDate: nextDate,
 			AutoRenew:       true,
+			LinkedEntity:    linked,
 		})
 	}
 

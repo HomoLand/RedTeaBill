@@ -400,11 +400,35 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 		}
 	}
 
-	// 6. VPS monthly traffic high
+	// 6. VPS monthly traffic high (panel snapshots take precedence over Prometheus snapshots for the same subscription)
 	if r, ok := ruleMap["vps_traffic_high"]; ok && r.Enabled {
 		thresh := parseFloatField(r.ThresholdJSON, "percent", 85)
+		seenPanelSubIDs := map[string]bool{}
+		if panelSnaps, err := e.Store.ListPanelTrafficSnapshots(ctx, userID); err == nil {
+			subs, _ := e.Store.ListSubscriptions(ctx, userID)
+			for _, pt := range panelSnaps {
+				matchedSub := db.MatchPanelSubscription(pt, subs)
+				if matchedSub != nil {
+					seenPanelSubIDs[matchedSub.ID] = true
+				}
+				if pt.QuotaGB > 0 && pt.PercentUsed >= thresh {
+					displayName, displayVendor, _ := db.ResolvePanelDisplay(pt, matchedSub)
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "vps_traffic_high",
+						EntityKey: "panel:" + pt.SourceID + ":" + pt.ServerID,
+						Severity:  "warning",
+						Title:     fmt.Sprintf("VPS traffic high: %s (%.1f%%)", displayName, pt.PercentUsed),
+						Message:   fmt.Sprintf("Server %s (%s) used %.2f / %.2f GB (%.1f%% >= %.0f%%)", displayName, displayVendor, pt.UsedGB, pt.QuotaGB, pt.PercentUsed, thresh),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
 		if snaps, err := e.Store.ListLatestVPSTrafficSnapshots(ctx, userID); err == nil {
 			for _, v := range snaps {
+				if seenPanelSubIDs[v.SubscriptionID] {
+					continue
+				}
 				if v.QuotaGB > 0 && v.PercentUsed >= thresh {
 					alerts = append(alerts, AlertPayload{
 						RuleType:  "vps_traffic_high",
@@ -412,20 +436,6 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 						Severity:  "warning",
 						Title:     fmt.Sprintf("VPS traffic high: %s (%.1f%%)", v.NodeName, v.PercentUsed),
 						Message:   fmt.Sprintf("Node %s used %.2f / %.2f GB (%.1f%% >= %.0f%%)", v.NodeName, v.UsedGB, v.QuotaGB, v.PercentUsed, thresh),
-						Timestamp: ts,
-					})
-				}
-			}
-		}
-		if panelSnaps, err := e.Store.ListPanelTrafficSnapshots(ctx, userID); err == nil {
-			for _, pt := range panelSnaps {
-				if pt.QuotaGB > 0 && pt.PercentUsed >= thresh {
-					alerts = append(alerts, AlertPayload{
-						RuleType:  "vps_traffic_high",
-						EntityKey: "panel:" + pt.SourceID + ":" + pt.ServerID,
-						Severity:  "warning",
-						Title:     fmt.Sprintf("VPS traffic high: %s (%.1f%%)", pt.ServerName, pt.PercentUsed),
-						Message:   fmt.Sprintf("Server %s (%s) used %.2f / %.2f GB (%.1f%% >= %.0f%%)", pt.ServerName, pt.AccountName, pt.UsedGB, pt.QuotaGB, pt.PercentUsed, thresh),
 						Timestamp: ts,
 					})
 				}
