@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 )
 
@@ -126,6 +127,7 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	baseCur := s.GetBaseCurrency(ctx, uid)
+	b.Vendor = collector.NormalizeVendor(b.Vendor)
 	b.Currency = strings.ToUpper(strings.TrimSpace(b.Currency))
 	if b.Currency == "" {
 		b.Currency = baseCur
@@ -200,6 +202,7 @@ func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	b.Vendor = collector.NormalizeVendor(b.Vendor)
 	b.Currency = strings.ToUpper(strings.TrimSpace(b.Currency))
 	if b.Currency == "" {
 		b.Currency = existing.Currency

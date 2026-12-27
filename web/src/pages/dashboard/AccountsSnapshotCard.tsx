@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Cloud, Cpu, Globe } from 'lucide-react'
 import { fmtMoney, fmtDateTime, safeJsonParse } from '../../lib/api'
+import { formatProviderBadge, isPostPaidCloud } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { PageKey, SettingsSection, InfraSection } from '../../components/Layout'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
@@ -127,8 +128,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
             if (kind === 'cloud') {
               const hasTraffic = acc.traffic_total_gb > 0
               const isPostpaidNoBalance =
-                ['aws', 'gcp', 'azure', 'hetzner', 'cloudflare', 'ctyun'].includes(String(acc.provider).toLowerCase()) &&
-                Number(acc.balance) === 0
+                isPostPaidCloud(acc.provider) && Number(acc.balance) === 0
               const trafficPct = hasTraffic
                 ? Math.min(
                     100,
@@ -155,8 +155,8 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                         </div>
                       )}
                     </div>
-                    <FluentBadge color="info" appearance="tint" className="uppercase shrink-0">
-                      {acc.provider}
+                    <FluentBadge color="info" appearance="tint" className="shrink-0">
+                      {formatProviderBadge(acc.provider, lang)}
                     </FluentBadge>
                   </div>
 
@@ -254,8 +254,8 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                         {t('dashboard.accounts.lowBalance')}
                       </FluentBadge>
                     ) : null}
-                    <FluentBadge color="violet" appearance="tint" className="uppercase">
-                      {acc.provider}
+                    <FluentBadge color="violet" appearance="tint">
+                      {formatProviderBadge(acc.provider, lang)}
                     </FluentBadge>
                   </div>
                 </div>

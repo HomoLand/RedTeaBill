@@ -36,15 +36,38 @@ type Option struct {
 	LabelZh string `json:"label_zh"`
 }
 
+// LLMPreset describes Smart Entry LLM reuse defaults for an AI data source provider.
+type LLMPreset struct {
+	Protocol        string `json:"protocol,omitempty"`         // "openai" | "gemini"
+	BaseURL         string `json:"base_url,omitempty"`
+	DefaultModel    string `json:"default_model,omitempty"`
+	SupportsVision  bool   `json:"supports_vision,omitempty"`
+	KeyIncompatible bool   `json:"key_incompatible,omitempty"` // true for OpenAI org admin billing key != chat key
+}
+
+// ProviderCapabilities declares structured provider capabilities as the single source of truth
+// for both backend sync logic and the Web UI.
+type ProviderCapabilities struct {
+	HasBalance            bool       `json:"has_balance,omitempty"`
+	HasTraffic            bool       `json:"has_traffic,omitempty"`
+	SupportsDomains       bool       `json:"supports_domains,omitempty"`
+	DomainAutoRenew       bool       `json:"domain_auto_renew,omitempty"`
+	DefaultDomainCurrency string     `json:"default_domain_currency,omitempty"`
+	MTDDedupsSyncedSubs   bool       `json:"mtd_dedups_synced_subs,omitempty"`
+	IsMultiVendorPanel    bool       `json:"is_multi_vendor_panel,omitempty"`
+	LLMPreset             *LLMPreset `json:"llm_preset,omitempty"`
+}
+
 // ProviderMeta exposes metadata so the frontend renders the "+ Connect" wizard dynamically.
 type ProviderMeta struct {
-	Provider      string        `json:"provider"`
-	DisplayName   string        `json:"display_name"`
-	DisplayNameZh string        `json:"display_name_zh,omitempty"`
-	Category      string        `json:"category"` // cloud | vps_panel | registrar | rdap | ai
-	Description   string        `json:"description"`
-	DescZh        string        `json:"description_zh"`
-	Fields        []FieldSchema `json:"fields"`
+	Provider      string               `json:"provider"`
+	DisplayName   string               `json:"display_name"`
+	DisplayNameZh string               `json:"display_name_zh,omitempty"`
+	Category      string               `json:"category"` // cloud | vps_panel | registrar | rdap | ai
+	Description   string               `json:"description"`
+	DescZh        string               `json:"description_zh"`
+	Capabilities  ProviderCapabilities `json:"capabilities,omitempty"`
+	Fields        []FieldSchema        `json:"fields"`
 }
 
 // CloudResult carries normalized billing & balance data for any cloud provider.
@@ -240,6 +263,17 @@ func ParseJSONConfig(raw string) map[string]any {
 	}
 	_ = json.Unmarshal([]byte(raw), &out)
 	return out
+}
+
+// NormalizeVendor maps known provider, registrar, RDAP vCard, and localized display aliases
+// to canonical lowercase provider slugs while preserving unknown custom vendor names verbatim (trimmed).
+func NormalizeVendor(raw string) string {
+	return db.NormalizeVendor(raw)
+}
+
+// IsSameVendor reports whether two vendor strings refer to the same canonical vendor (case-insensitive).
+func IsSameVendor(a, b string) bool {
+	return db.IsSameVendor(a, b)
 }
 
 // IsExpiredBeyondGrace reports whether raw represents a timestamp strictly older than

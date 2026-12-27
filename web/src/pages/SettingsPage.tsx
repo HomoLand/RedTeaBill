@@ -24,6 +24,7 @@ import type {
   LLMSettings,
   PowerSourceSettings,
   PrometheusSettings,
+  ProviderMetaInfo,
   TrafficSourceSettings,
   UserItem,
 } from './settings/types'
@@ -62,6 +63,7 @@ export const SettingsPage: React.FC<{
   })
   const [rates, setRates] = useState<FXRateItem[]>([])
   const [sources, setSources] = useState<AISourceOption[]>([])
+  const [providers, setProviders] = useState<ProviderMetaInfo[]>([])
   const [prom, setProm] = useState<PrometheusSettings>({
     enabled: false,
     url: '',
@@ -109,10 +111,11 @@ export const SettingsPage: React.FC<{
     setLoading(true)
     setLoadError('')
     try {
-      const [g, r, s, p, pw, tr, el, l, tok, a, u] = await Promise.all([
+      const [g, r, s, pv, p, pw, tr, el, l, tok, a, u] = await Promise.all([
         api('/api/v1/settings/general'),
         api('/api/v1/currency/rates'),
         api('/api/v1/sources'),
+        api('/api/v1/sources/providers'),
         api('/api/v1/settings/prometheus'),
         api('/api/v1/settings/power-source'),
         api('/api/v1/settings/traffic-source'),
@@ -126,6 +129,7 @@ export const SettingsPage: React.FC<{
       setGeneral(g)
       setRates(r.items || [])
       setSources(s.items || [])
+      setProviders(pv?.providers || [])
       setProm(p)
       if (pw) setPowerCfg(pw)
       if (tr) setTrafficCfg(tr)
@@ -166,6 +170,14 @@ export const SettingsPage: React.FC<{
     () => sources.filter((s) => String(s.category || '').toLowerCase() === 'ai'),
     [sources]
   )
+
+  const providerMap = useMemo(() => {
+    const map: Record<string, ProviderMetaInfo> = {}
+    for (const p of providers) {
+      if (p?.provider) map[String(p.provider).toLowerCase()] = p
+    }
+    return map
+  }, [providers])
 
   const tabs = [
     { key: 'billing' as const, label: t('settings.tab.billing'), icon: Coins },
@@ -284,6 +296,7 @@ export const SettingsPage: React.FC<{
               llmCfg={llmCfg}
               setLlmCfg={setLlmCfg}
               aiSources={aiSources}
+              providerMap={providerMap}
               notify={notify}
             />
           )}

@@ -54,6 +54,9 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Category:    "cloud",
 		Description: "BigQuery monthly spend & credits · Optional credit balance",
 		DescZh:      "BigQuery 月度账单与赠金 · 可选剩余赠金估算",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: false,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "service_account_json", Label: "Service Account JSON", LabelZh: "Service Account JSON", Type: "textarea", Required: true, Secret: true, Placeholder: `{"type":"service_account",...}`, Section: "auth", FullWidth: true},
 			{Key: "billing_table", Label: "BigQuery Billing Export Table", LabelZh: "BigQuery 账单导出表", Type: "text", Required: true, Placeholder: "my-proj.billing_export.gcp_billing_export_v1_XXXXXX", Section: "auth", FullWidth: true},

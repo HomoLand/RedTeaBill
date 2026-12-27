@@ -32,6 +32,13 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Category:    "cloud",
 		Description: "Paid plan subscriptions · Registrar domain expiry & plan sync",
 		DescZh:      "付费套餐订阅账单 · 自动同步 Registrar 域名到期与订阅",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance:            false,
+			SupportsDomains:       true,
+			DomainAutoRenew:       true,
+			DefaultDomainCurrency: "USD",
+			MTDDedupsSyncedSubs:   true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_token", Label: "API Token", LabelZh: "API Token", Type: "password", Required: true, Secret: true, Help: "Grant Billing:Read, Zone:Read, and Registrar:Read.", HelpZh: "建议授予 Billing:Read、Zone:Read、Registrar:Read 只读权限；缺少可选权限会自动降级并提示。", Section: "auth"},
 			{Key: "account_id", Label: "Account ID", LabelZh: "Account ID", Type: "text", Required: true, Section: "auth"},
@@ -130,7 +137,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 			ExternalKey:     "sub:" + extKey,
 			Name:            name,
 			Category:        "cloud_fixed",
-			Vendor:          "Cloudflare",
+			Vendor:          "cloudflare",
 			Currency:        cur,
 			Amount:          sub.Price,
 			BillingCycle:    cycle,
@@ -205,7 +212,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				for _, d := range dr.Result {
 					domains = append(domains, collector.DomainItem{
 						Domain:    strings.ToLower(d.Name),
-						Registrar: "Cloudflare Registrar",
+						Registrar: "cloudflare",
 						ExpiresAt: d.ExpiresAt,
 						AutoRenew: d.AutoRenew,
 					})

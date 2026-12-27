@@ -224,7 +224,7 @@ func (s *Server) resolveLLMSourceKey(ctx context.Context, userID, sourceID strin
 	}
 	apiKey := strings.TrimSpace(secrets["api_key"])
 	if apiKey == "" {
-		if strings.EqualFold(ds.Provider, "openai") && strings.TrimSpace(secrets["admin_api_key"]) != "" {
+		if caps := s.providerCaps(ds.Provider); caps.LLMPreset != nil && caps.LLMPreset.KeyIncompatible && strings.TrimSpace(secrets["admin_api_key"]) != "" {
 			return "", fmt.Errorf("OpenAI source only has admin_api_key configured; please add a standard api_key (sk-proj-...) for Smart Entry reuse")
 		}
 		return "", fmt.Errorf("referenced model provider source has no api_key configured")
@@ -448,7 +448,7 @@ func (s *Server) computeBreakdown(ctx context.Context, userID string) (fixed, cl
 	if snaps, err := s.Store.ListLatestCloudSnapshots(ctx, userID); err == nil {
 		for _, cs := range snaps {
 			mBase := s.FX.Convert(cs.MTDSpend, cs.Currency, baseCur)
-			cloud += effectiveCloudSnapshotMTD(cs, mBase, syncedBySource)
+			cloud += s.effectiveCloudSnapshotMTD(cs, mBase, syncedBySource)
 		}
 	}
 	_, elec = s.GetElectricityStats(ctx, userID)
@@ -475,31 +475,51 @@ func (s *Server) syncedCloudMonthlyBySource(ctx context.Context, subs []db.Subsc
 	return out
 }
 
-func effectiveCloudSnapshotMTD(cs db.CloudSnapshot, mBase float64, syncedBySource map[string]float64) float64 {
-	switch strings.ToLower(strings.TrimSpace(cs.Provider)) {
-	case "cloudflare", "hetzner", "digitalocean":
+func (s *Server) providerCaps(provider string) collector.ProviderCapabilities {
+	if s.Registry == nil {
+		return collector.ProviderCapabilities{}
+	}
+	if col, ok := s.Registry.Get(provider); ok {
+		return col.Meta().Capabilities
+	}
+	return collector.ProviderCapabilities{}
+}
+
+func (s *Server) sourceNameMap(ctx context.Context, userID string) map[string]string {
+	out := map[string]string{}
+	if sources, err := s.Store.ListDataSources(ctx, userID); err == nil {
+		for _, ds := range sources {
+			if name := strings.TrimSpace(ds.Name); name != "" {
+				out[ds.ID] = name
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) effectiveCloudSnapshotMTD(cs db.CloudSnapshot, mBase float64, syncedBySource map[string]float64) float64 {
+	if s.providerCaps(cs.Provider).MTDDedupsSyncedSubs {
 		return math.Max(0, mBase-syncedBySource[cs.SourceID])
-	default:
-		return mBase
 	}
+	return mBase
 }
 
-func domainSourceHasAutoRenew(provider string) bool {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "spaceship", "dynadot", "sav", "cloudflare", "tencent", "aws":
-		return true
-	default:
-		return false
-	}
+func (s *Server) domainSourceHasAutoRenew(provider string) bool {
+	return s.providerCaps(provider).DomainAutoRenew
 }
 
-func defaultDomainCurrency(provider, registrar, baseCur string) string {
-	p := strings.ToLower(strings.TrimSpace(provider))
-	switch p {
-	case "aliyun", "tencent":
+func (s *Server) defaultDomainCurrency(provider, registrar, baseCur string) string {
+	if cur := strings.ToUpper(strings.TrimSpace(s.providerCaps(provider).DefaultDomainCurrency)); cur != "" {
+		return cur
+	}
+	norm := collector.NormalizeVendor(registrar)
+	if norm == "aliyun" || norm == "tencent" {
 		return "CNY"
-	case "spaceship", "dynadot", "sav", "cloudflare", "aws":
-		return "USD"
+	}
+	if norm != "" {
+		if cur := strings.ToUpper(strings.TrimSpace(s.providerCaps(norm).DefaultDomainCurrency)); cur != "" {
+			return cur
+		}
 	}
 	r := strings.ToLower(strings.TrimSpace(registrar))
 	for _, kw := range []string{"dnspod", "alibaba", "aliyun", "hichina", "tencent", "west.cn", "xinnet"} {
@@ -650,6 +670,7 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 	if !ok {
 		return nil, fmt.Errorf("unknown provider %q", ds.Provider)
 	}
+	caps := col.Meta().Capabilities
 	secrets, err := s.Cipher.DecryptMap(ds.SecretsEnc)
 	if err != nil {
 		_ = s.Store.UpdateDataSourceSyncResult(ctx, userID, ds.ID, "error", "decrypt secrets: "+err.Error(), ds.ConsecutiveFailures+1)
@@ -696,12 +717,17 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 			if cat == "" {
 				cat = "cloud_fixed"
 			}
-			vendor := strings.TrimSpace(item.Vendor)
-			if vendor == "" {
+			var vendor string
+			if caps.IsMultiVendorPanel {
 				vendor = strings.TrimSpace(ds.Name)
-			}
-			if vendor == "" {
-				vendor = ds.Provider
+				if vendor == "" {
+					vendor = ds.Provider
+				}
+			} else {
+				vendor = collector.NormalizeVendor(item.Vendor)
+				if vendor == "" {
+					vendor = ds.Provider
+				}
 			}
 			cur := item.Currency
 			if cur == "" {
@@ -730,16 +756,12 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 			}
 		}
 	}
-	if (ds.Category == "vps_panel" || ds.Provider == "tencent" || ds.Provider == "aliyun" || len(res.Traffic) > 0) && !res.SkipTrafficReplace {
-		var panelAccount string
-		if ds.Category == "vps_panel" {
-			panelAccount = collector.CfgString(cfg, "vendor_label", "")
-			if panelAccount == "" {
-				panelAccount = strings.TrimSpace(ds.Name)
+	if (caps.HasTraffic || len(res.Traffic) > 0) && !res.SkipTrafficReplace {
+		panelAccount := ds.Provider
+		if caps.IsMultiVendorPanel {
+			if nm := strings.TrimSpace(ds.Name); nm != "" {
+				panelAccount = nm
 			}
-		}
-		if panelAccount == "" {
-			panelAccount = ds.Provider
 		}
 		items := make([]db.PanelTrafficSnapshot, 0, len(res.Traffic))
 		for _, tr := range res.Traffic {
@@ -770,19 +792,24 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 	}
 	if len(res.Domains) > 0 {
 		syncSubs := collector.CfgBool(cfg, "sync_subscriptions", true)
-		hasAR := domainSourceHasAutoRenew(ds.Provider)
+		hasAR := s.domainSourceHasAutoRenew(ds.Provider)
+		isRDAP := strings.EqualFold(ds.Category, "rdap")
 		baseCur := ""
 		if syncSubs {
 			baseCur = s.GetBaseCurrency(ctx, userID)
 		}
 		for _, dom := range res.Domains {
 			domName := strings.ToLower(strings.TrimSpace(dom.Domain))
+			registrar := collector.NormalizeVendor(dom.Registrar)
+			if registrar == "" && !isRDAP {
+				registrar = ds.Provider
+			}
 			stJSON, _ := json.Marshal(dom.Status)
 			if err := s.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
 				UserID:     userID,
 				SourceID:   ds.ID,
 				Domain:     domName,
-				Registrar:  dom.Registrar,
+				Registrar:  registrar,
 				ExpiresAt:  dom.ExpiresAt,
 				AutoRenew:  dom.AutoRenew,
 				StatusJSON: string(stJSON),
@@ -794,16 +821,13 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 			if !syncSubs || domName == "" {
 				continue
 			}
-			vendor := strings.TrimSpace(dom.Registrar)
-			if vendor == "" {
-				vendor = strings.TrimSpace(ds.Name)
-			}
+			vendor := registrar
 			if vendor == "" {
 				vendor = ds.Provider
 			}
 			cur := strings.ToUpper(strings.TrimSpace(dom.RenewalCurrency))
 			if cur == "" {
-				cur = defaultDomainCurrency(ds.Provider, vendor, baseCur)
+				cur = s.defaultDomainCurrency(ds.Provider, vendor, baseCur)
 			}
 			if err := s.Store.UpsertSyncedDomainSubscription(ctx, &db.Subscription{
 				UserID:          userID,
@@ -993,7 +1017,7 @@ func (s *Server) SyncRDAPDomains(ctx context.Context, userID string) (int, []str
 		_ = s.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
 			UserID:     userID,
 			Domain:     item.Domain,
-			Registrar:  item.Registrar,
+			Registrar:  collector.NormalizeVendor(item.Registrar),
 			ExpiresAt:  item.ExpiresAt,
 			StatusJSON: string(stJSON),
 			SourceType: "rdap",

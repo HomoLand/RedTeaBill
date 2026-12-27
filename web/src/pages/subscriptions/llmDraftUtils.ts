@@ -1,4 +1,5 @@
-import { fmtMoney, formatCloudVendor } from '../../lib/api'
+import { fmtMoney } from '../../lib/api'
+import { formatVendor, isSameVendor } from '../../lib/providers'
 import type { Lang } from '../../i18n'
 import {
   createEmptySubForm,
@@ -111,11 +112,11 @@ export function computeSubDiffs(
 
   const nextVendor = draft.vendor.trim()
   const prevVendor = (existing.vendor || '').trim()
-  if (nextVendor && nextVendor.toLowerCase() !== prevVendor.toLowerCase()) {
+  if (nextVendor && !isSameVendor(prevVendor, nextVendor)) {
     diffs.push({
       key: 'vendor',
-      from: prevVendor ? formatCloudVendor(prevVendor, lang) : '—',
-      to: formatCloudVendor(nextVendor, lang),
+      from: prevVendor ? formatVendor(prevVendor, lang) : '—',
+      to: formatVendor(nextVendor, lang),
     })
   }
 

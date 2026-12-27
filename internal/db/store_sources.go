@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -395,4 +396,38 @@ func (d *DB) ListPanelTrafficSnapshots(ctx context.Context, userID string) ([]Pa
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// SyncDataSourceRename propagates a DataSource rename to existing snapshots and (for multi-vendor panels)
+// synced subscriptions whose vendor still matches the old source name or generic panel slug.
+func (d *DB) SyncDataSourceRename(ctx context.Context, userID, sourceID, oldName, newName string, isMultiVendorPanel bool) error {
+	newName = strings.TrimSpace(newName)
+	oldName = strings.TrimSpace(oldName)
+	if sourceID == "" || newName == "" || newName == oldName {
+		return nil
+	}
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE cloud_snapshots SET account_name = ? WHERE user_id = ? AND source_id = ?`), newName, userID, sourceID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE ai_credit_snapshots SET account_name = ? WHERE user_id = ? AND source_id = ?`), newName, userID, sourceID); err != nil {
+		return err
+	}
+	if isMultiVendorPanel {
+		if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE panel_traffic_snapshots SET account_name = ? WHERE user_id = ? AND source_id = ?`), newName, userID, sourceID); err != nil {
+			return err
+		}
+		prefix := "source:" + sourceID + ":%"
+		if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE subscriptions SET vendor = ?, updated_at = ?
+			WHERE user_id = ? AND external_ref LIKE ?
+			AND (LOWER(TRIM(vendor)) IN ('', 'virtfusion', 'virtualizor') OR ( ? != '' AND LOWER(TRIM(vendor)) = LOWER(TRIM(?)) ))`),
+			newName, NowRFC3339(), userID, prefix, oldName, oldName); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

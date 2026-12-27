@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
@@ -23,6 +24,17 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
 	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx, uid)
 	doms, _ := s.Store.ListDomainRecords(ctx, uid)
+	sourceNames := s.sourceNameMap(ctx, uid)
+	for i := range cloudSnaps {
+		if nm := sourceNames[cloudSnaps[i].SourceID]; nm != "" {
+			cloudSnaps[i].AccountName = nm
+		}
+	}
+	for i := range aiSnaps {
+		if nm := sourceNames[aiSnaps[i].SourceID]; nm != "" {
+			aiSnaps[i].AccountName = nm
+		}
+	}
 
 	type expiringItem struct {
 		Kind          string  `json:"kind"` // subscription | domain
@@ -63,7 +75,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		mAmt := renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
 		fixedMonthly += mAmt
 		byCategory[sub.Category] += mAmt
-		vendor := strings.TrimSpace(sub.Vendor)
+		vendor := collector.NormalizeVendor(sub.Vendor)
 		if vendor == "" {
 			vendor = sub.Name
 		}
@@ -90,12 +102,12 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	var cloudMTD, cloudBalance float64
 	for _, cs := range cloudSnaps {
 		mBase := s.FX.Convert(cs.MTDSpend, cs.Currency, baseCur)
-		effMTD := effectiveCloudSnapshotMTD(cs, mBase, syncedBySource)
+		effMTD := s.effectiveCloudSnapshotMTD(cs, mBase, syncedBySource)
 		bBase := s.FX.Convert(cs.Balance, cs.Currency, baseCur)
 		cloudMTD += effMTD
 		cloudBalance += bBase
 		byCategory["cloud_usage"] += effMTD
-		byVendor[cs.AccountName] += effMTD
+		byVendor[collector.NormalizeVendor(cs.Provider)] += effMTD
 	}
 
 	var aiBalance float64
@@ -107,7 +119,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	elecKWh, elecCost := elecEst.KWh, elecEst.Cost
 	if elecCost > 0 {
 		byCategory["electricity"] += elecCost
-		byVendor["Homelab Power"] += elecCost
+		byVendor["homelab_power"] += elecCost
 	}
 
 	for _, dom := range doms {

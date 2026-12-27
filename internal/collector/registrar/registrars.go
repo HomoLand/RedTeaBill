@@ -32,6 +32,11 @@ func (s *Spaceship) Meta() collector.ProviderMeta {
 		Category:    "registrar",
 		Description: "Syncs domain list, auto-renew status & expiry dates",
 		DescZh:      "自动同步域名列表、续费状态与到期日",
+		Capabilities: collector.ProviderCapabilities{
+			SupportsDomains:       true,
+			DomainAutoRenew:       true,
+			DefaultDomainCurrency: "USD",
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_key", Label: "API Key", LabelZh: "API Key", Type: "password", Required: true, Secret: true, Section: "auth"},
 			{Key: "api_secret", Label: "API Secret", LabelZh: "API Secret", Type: "password", Required: true, Secret: true, Section: "auth"},
@@ -83,7 +88,7 @@ func (s *Spaceship) Collect(ctx context.Context, _ map[string]any, secrets map[s
 		for _, it := range parsed.Items {
 			domains = append(domains, collector.DomainItem{
 				Domain:    strings.ToLower(it.Name),
-				Registrar: "Spaceship",
+				Registrar: "spaceship",
 				ExpiresAt: it.ExpirationDate,
 				AutoRenew: it.AutoRenew,
 				Status:    nonEmptySlice(it.LifecycleStatus),
@@ -125,6 +130,11 @@ func (d *Dynadot) Meta() collector.ProviderMeta {
 		Category:    "registrar",
 		Description: "Syncs domain list & expiration timestamps",
 		DescZh:      "自动同步域名列表与到期时间",
+		Capabilities: collector.ProviderCapabilities{
+			SupportsDomains:       true,
+			DomainAutoRenew:       true,
+			DefaultDomainCurrency: "USD",
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_key", Label: "API Key", LabelZh: "API Key", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
 			{Key: "sync_subscriptions", Label: "Sync to Subscriptions", LabelZh: "自动同步到订阅计划", Type: "bool", Default: true, Help: "Creates domain subscription entries with expiry & auto-renew (enter renewal price manually).", HelpZh: "自动同步域名为订阅记录并带入到期日与自动续费状态（续费价格需手动补充）。", Section: "options", FullWidth: true},
@@ -181,7 +191,7 @@ func (d *Dynadot) Collect(ctx context.Context, _ map[string]any, secrets map[str
 		exp := parseDynadotExpiry(it.Expiration)
 		domains = append(domains, collector.DomainItem{
 			Domain:    strings.ToLower(it.Name),
-			Registrar: "Dynadot",
+			Registrar: "dynadot",
 			ExpiresAt: exp,
 			AutoRenew: strings.Contains(strings.ToLower(it.RenewOption), "auto"),
 		})
@@ -233,6 +243,11 @@ func (s *Sav) Meta() collector.ProviderMeta {
 		Category:    "registrar",
 		Description: "Syncs active domains, expiry, auto-renew & TLD renewal pricing",
 		DescZh:      "自动同步在用域名、到期日、自动续费状态及 TLD 续费价",
+		Capabilities: collector.ProviderCapabilities{
+			SupportsDomains:       true,
+			DomainAutoRenew:       true,
+			DefaultDomainCurrency: "USD",
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_key", Label: "API Key", LabelZh: "API Key", Type: "password", Required: true, Secret: true, Help: "Generate your API key and add this server's public IP under Sav Settings → API Access (Allowed IPs; an empty allow-list blocks access).", HelpZh: "在 Sav 后台「Settings → API Access」自助生成 API Key，并将出口 IP 加入 Allowed IPs 白名单（白名单为空会拦截请求）。", Section: "auth", FullWidth: true},
 			{Key: "sync_subscriptions", Label: "Sync to Subscriptions", LabelZh: "自动同步到订阅计划", Type: "bool", Default: true, Help: "Creates annual domain subscriptions with expiry, auto-renew, and TLD retail renewal price (USD).", HelpZh: "自动同步域名为年付订阅记录，带入到期日、自动续费状态及 TLD 续费价（USD）。", Section: "options", FullWidth: true},
@@ -313,7 +328,7 @@ func (s *Sav) Collect(ctx context.Context, _ map[string]any, secrets map[string]
 		}
 		domains = append(domains, collector.DomainItem{
 			Domain:          name,
-			Registrar:       "Sav",
+			Registrar:       "sav",
 			ExpiresAt:       exp,
 			AutoRenew:       strings.TrimSpace(it.AutoRenewEnabled) == "1",
 			Status:          nonEmptySlice(it.InternalStatus),

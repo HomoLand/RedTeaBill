@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Plus,
   RefreshCw,
@@ -15,6 +15,12 @@ import {
   AlertTriangle,
 } from 'lucide-react'
 import { api, fmtDateTime, fmtMoney } from '../../lib/api'
+import {
+  formatProviderBadge,
+  getProviderCategoryBadgeColor,
+  isMultiVendorPanel,
+  type ProviderMetaInfo,
+} from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import {
@@ -89,8 +95,15 @@ export const SourcesTab: React.FC<{
   onSourcesLoaded?: (items: any[]) => void
 }> = ({ lang, refreshTick, onChanged, onToast, onSourcesLoaded }) => {
   const { t, isZh, intlLocale } = createTranslator(lang)
-  const [providers, setProviders] = useState<any[]>([])
+  const [providers, setProviders] = useState<ProviderMetaInfo[]>([])
   const [sources, setSources] = useState<any[]>([])
+  const providerMap = useMemo(() => {
+    const map: Record<string, ProviderMetaInfo> = {}
+    for (const p of providers) {
+      if (p?.provider) map[String(p.provider).toLowerCase()] = p
+    }
+    return map
+  }, [providers])
   const [loading, setLoading] = useState(true)
   const [hydrated, setHydrated] = useState(false)
   const reqIdRef = useRef(0)
@@ -192,7 +205,7 @@ export const SourcesTab: React.FC<{
 
   const pickProvider = (p: any) => {
     setSelectedProvider(p)
-    setName(providerDisplayName(p, isZh))
+    setName(isMultiVendorPanel(p.provider, providerMap) ? '' : providerDisplayName(p, isZh))
     setTestResult(null)
     const defCfg: Record<string, any> = {}
     const defSec: Record<string, string> = {}
@@ -463,22 +476,20 @@ export const SourcesTab: React.FC<{
   ]
 
   const providerBadgeColor = (provider: string) => {
-    const p = providers.find((x) => x.provider === provider)
-    if (p?.category === 'ai') return 'violet' as const
-    if (p?.category === 'vps_panel') return 'success' as const
-    if (p?.category === 'registrar' || p?.category === 'rdap') {
-      return 'warning' as const
-    }
-    return 'info' as const
+    const p = providerMap[String(provider || '').toLowerCase()]
+    return getProviderCategoryBadgeColor(p?.category)
   }
 
   const enabledCount = sources.filter((s) => !!s.enabled).length
-  const getSourceGroup = (src: any): 'cloud' | 'vps_panel' | 'edge' | 'ai' => {
-    const cat = providers.find((x) => x.provider === src.provider)?.category
+  const getSourceGroup = (src: any): 'cloud' | 'vps_panel' | 'edge' | 'ai' | 'other' => {
+    const cat = String(
+      src.category || providerMap[String(src.provider || '').toLowerCase()]?.category || ''
+    ).toLowerCase()
     if (cat === 'ai') return 'ai'
     if (cat === 'vps_panel') return 'vps_panel'
     if (cat === 'registrar' || cat === 'rdap') return 'edge'
-    return 'cloud'
+    if (cat === 'cloud') return 'cloud'
+    return 'other'
   }
   const srcCounts = {
     all: sources.length,
@@ -635,9 +646,9 @@ export const SourcesTab: React.FC<{
                           <FluentBadge
                             appearance="tint"
                             color={providerBadgeColor(src.provider)}
-                            className="uppercase tracking-wide text-[10px] shrink-0"
+                            className="text-[10px] shrink-0"
                           >
-                            {src.provider}
+                            {formatProviderBadge(src.provider, lang, providerMap)}
                           </FluentBadge>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
@@ -913,18 +924,10 @@ export const SourcesTab: React.FC<{
                     </div>
                     <FluentBadge
                       appearance="outline"
-                      color={
-                        p.category === 'ai'
-                          ? 'violet'
-                          : p.category === 'vps_panel'
-                            ? 'success'
-                            : p.category === 'cloud'
-                              ? 'info'
-                              : 'warning'
-                      }
-                      className="uppercase text-[9px] shrink-0"
+                      color={getProviderCategoryBadgeColor(p.category)}
+                      className="text-[9px] shrink-0"
                     >
-                      {p.provider}
+                      {formatProviderBadge(p.provider, lang, providerMap)}
                     </FluentBadge>
                   </div>
                   <div className="text-xs text-[var(--text-muted)] mt-1.5 leading-relaxed">
@@ -938,6 +941,7 @@ export const SourcesTab: React.FC<{
           <SourceWizardForm
             lang={lang}
             provider={selectedProvider}
+            providerMap={providerMap}
             editingSource={editingSource}
             name={name}
             onNameChange={setName}

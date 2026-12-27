@@ -33,6 +33,9 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Category:    "cloud",
 		Description: "Free Cost Management monthly spend & service breakdown",
 		DescZh:      "免费 Cost Management 月度账单与分服务明细",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: false,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "tenant_id", Label: "Tenant ID", LabelZh: "租户 ID (Tenant ID)", Type: "text", Required: true, Section: "auth"},
 			{Key: "subscription_id", Label: "Subscription ID", LabelZh: "订阅 ID (Subscription ID)", Type: "text", Required: true, Section: "auth"},

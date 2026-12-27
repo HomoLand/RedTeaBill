@@ -13,7 +13,8 @@ import {
   ReferenceLine,
 } from 'recharts'
 import { TrendingUp, PieChart as PieChartIcon, Coffee } from 'lucide-react'
-import { fmtMoney, fmtCurrencyUnit, formatCloudVendor } from '../../lib/api'
+import { fmtMoney, fmtCurrencyUnit } from '../../lib/api'
+import { formatVendor, normalizeVendorKey } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { EmptyState } from '../../components/FluentUI'
 import { SegmentedControl } from '../../components/PagePrimitives'
@@ -224,17 +225,24 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     [categoryShare, lang],
   )
 
-  const vendorData = useMemo(
-    () =>
-      topVendors.slice(0, 10).map((v: any) => {
-        const displayName =
-          String(v.name || '') === 'Homelab Power'
-            ? t('dashboard.analytics.power')
-            : formatCloudVendor(v.name, lang)
-        return { ...v, name: displayName, value: Number(v.value) || 0 }
-      }),
-    [topVendors, lang],
-  )
+  const vendorData = useMemo(() => {
+    const merged = new Map<string, { name: string; value: number }>()
+    for (const v of topVendors) {
+      const val = Number(v.value) || 0
+      const canonical = normalizeVendorKey(v.name)
+      const bucketKey = canonical.toLowerCase() || '__unknown__'
+      const displayName = formatVendor(canonical || v.name, lang)
+      const prev = merged.get(bucketKey)
+      if (prev) {
+        prev.value += val
+      } else {
+        merged.set(bucketKey, { name: displayName, value: val })
+      }
+    }
+    return [...merged.values()]
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 10)
+  }, [topVendors, lang])
 
   const catTotal = useMemo(() => catData.reduce((sum, c) => sum + c.value, 0), [catData])
   const vendorTotal = useMemo(() => vendorData.reduce((sum, v) => sum + v.value, 0), [vendorData])

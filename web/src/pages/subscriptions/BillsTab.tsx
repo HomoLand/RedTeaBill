@@ -11,7 +11,8 @@ import {
   Tag,
   Receipt,
 } from 'lucide-react'
-import { fmtFXRate, fmtMoney, formatCloudVendor, localMonthISO, toRedTeaBottles } from '../../lib/api'
+import { fmtFXRate, fmtMoney, localMonthISO, toRedTeaBottles } from '../../lib/api'
+import { formatVendor } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { FluentBadge, FluentSelect, EmptyState } from '../../components/FluentUI'
 import { KpiCard } from '../../components/PagePrimitives'
@@ -88,7 +89,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
       const hay = [
         b.title,
         b.vendor,
-        formatCloudVendor(b.vendor, lang),
+        formatVendor(b.vendor, lang),
         b.category,
         t(`cat_${b.category}`),
         b.promo_note,
@@ -373,7 +374,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                             {t(`cat_${b.category}`)}
                           </FluentBadge>
                         )}
-                        {b.vendor && <span className="truncate">{formatCloudVendor(b.vendor, lang)}</span>}
+                        {b.vendor && <span className="truncate">{formatVendor(b.vendor, lang)}</span>}
                       </div>
                     </div>
                     <div className="text-right tabular-nums shrink-0">
@@ -480,7 +481,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                 filteredBills.map((b) => {
                   const hasDisc = Number(b.discount_amount) > 0
                   const billMeta = [
-                    formatCloudVendor(b.vendor, lang),
+                    formatVendor(b.vendor, lang),
                     b.category ? t(`cat_${b.category}`) : '',
                   ]
                     .filter(Boolean)

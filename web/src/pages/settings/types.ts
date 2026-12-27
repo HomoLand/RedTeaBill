@@ -1,4 +1,5 @@
 import type { ToastFn } from '../../components/FluentUI'
+export type { ProviderMetaInfo, ProviderCapabilities, LLMPresetMeta } from '../../lib/providers'
 
 export type NotifyFn = (
   text: string,

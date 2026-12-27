@@ -4,13 +4,17 @@ import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { InfraSection, PageKey, SettingsSection } from '../../components/Layout'
 import { fmtDateTime, fmtMoney, safeJsonParse } from '../../lib/api'
+import {
+  formatProviderBadge,
+  isPostPaidCloud,
+  type ProviderMetaInfo,
+} from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
-
-const POST_PAID_PROVIDERS = new Set(['aws', 'gcp', 'azure', 'hetzner', 'cloudflare', 'ctyun'])
 
 interface CloudAccountsTabProps {
   lang: Lang
   cloudAccounts: any[]
+  providerMap?: Record<string, ProviderMetaInfo>
   busy: boolean
   onSync: () => void
   onNavigate: (p: PageKey, subTab?: SettingsSection | InfraSection) => void
@@ -19,6 +23,7 @@ interface CloudAccountsTabProps {
 export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
   lang,
   cloudAccounts,
+  providerMap,
   busy,
   onSync,
   onNavigate,
@@ -70,14 +75,13 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-stretch">
           {cloudAccounts.map((acc: any) => {
-            const provider = String(acc.provider || '').toLowerCase()
             const cur = acc.currency || 'USD'
             const balance = Number(acc.balance) || 0
             const cash = Number(acc.cash_balance) || 0
             const credit = Number(acc.credit_balance) || 0
             const creditsApplied = Number(acc.credits_applied) || 0
             const mtd = Number(acc.mtd_spend) || 0
-            const isPostPaidZero = POST_PAID_PROVIDERS.has(provider) && balance <= 0
+            const isPostPaidZero = isPostPaidCloud(acc.provider, providerMap) && balance <= 0
             const showCashCreditSplit = cash > 0 && credit > 0
 
             const rawServices = safeJsonParse<any[]>(acc.services_json, [])
@@ -112,9 +116,9 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                   <FluentBadge
                     appearance="tint"
                     color="info"
-                    className="uppercase text-[10px] shrink-0"
+                    className="text-[10px] shrink-0"
                   >
-                    {acc.provider}
+                    {formatProviderBadge(acc.provider, lang, providerMap)}
                   </FluentBadge>
                 </div>
 

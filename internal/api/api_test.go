@@ -3001,7 +3001,7 @@ func TestDomainSyncToSubscriptionsAndDedup(t *testing.T) {
 	}
 	var homoSub db.Subscription
 	for _, s := range subs {
-		if s.Category != "domain" || s.BillingCycle != "annual" || s.Vendor != "Spaceship" || s.Currency != "USD" || !s.AutoRenew {
+		if s.Category != "domain" || s.BillingCycle != "annual" || s.Vendor != "spaceship" || s.Currency != "USD" || !s.AutoRenew {
 			t.Fatalf("unexpected synced domain sub: %+v", s)
 		}
 		if !strings.HasPrefix(s.ExternalRef, "domain:") {
@@ -3049,12 +3049,12 @@ func TestDomainSyncToSubscriptionsAndDedup(t *testing.T) {
 	if gotHomo == nil || gotHomo.Name != "Main Domain" || math.Abs(gotHomo.Amount-10.18) > 1e-6 || gotHomo.Notes != "keep" || !gotHomo.AutoRenew || gotHomo.NextRenewalDate != "2028-06-12" {
 		t.Fatalf("RDAP clobbered or failed to refresh homo.land: %+v", gotHomo)
 	}
-	if gotRano == nil || gotRano.Currency != "CNY" || gotRano.BillingCycle != "annual" || gotRano.Vendor != "DNSPod, Inc." {
+	if gotRano == nil || gotRano.Currency != "CNY" || gotRano.BillingCycle != "annual" || gotRano.Vendor != "tencent" {
 		t.Fatalf("unexpected rano.ltd sub: %+v", gotRano)
 	}
 	domsAfter, _ := srv.Store.ListDomainRecords(ctx, admin.ID)
 	for _, d := range domsAfter {
-		if d.Domain == "homo.land" && (d.Registrar != "Spaceship" || d.SourceType != "spaceship" || !d.AutoRenew) {
+		if d.Domain == "homo.land" && (d.Registrar != "spaceship" || d.SourceType != "spaceship" || !d.AutoRenew) {
 			t.Fatalf("RDAP clobbered homo.land domain_record metadata: %+v", d)
 		}
 	}
@@ -3188,11 +3188,124 @@ func TestSavSyncToDomainAndSubscription(t *testing.T) {
 	}
 
 	doms, _ := srv.Store.ListDomainRecords(ctx, admin.ID)
-	if len(doms) != 1 || doms[0].Domain != "sav-demo.com" || doms[0].Registrar != "Sav" || doms[0].SourceType != "sav" || !doms[0].AutoRenew {
+	if len(doms) != 1 || doms[0].Domain != "sav-demo.com" || doms[0].Registrar != "sav" || doms[0].SourceType != "sav" || !doms[0].AutoRenew {
 		t.Fatalf("unexpected sav domain_records: %+v", doms)
 	}
 	subs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
-	if len(subs) != 1 || subs[0].Category != "domain" || subs[0].Vendor != "Sav" || subs[0].Currency != "USD" || subs[0].BillingCycle != "annual" || !subs[0].AutoRenew || subs[0].ExternalRef != "domain:sav-demo.com" || math.Abs(subs[0].Amount-12.00) > 1e-6 {
+	if len(subs) != 1 || subs[0].Category != "domain" || subs[0].Vendor != "sav" || subs[0].Currency != "USD" || subs[0].BillingCycle != "annual" || !subs[0].AutoRenew || subs[0].ExternalRef != "domain:sav-demo.com" || math.Abs(subs[0].Amount-12.00) > 1e-6 {
 		t.Fatalf("unexpected sav synced subscription: %+v", subs)
+	}
+}
+
+func TestUnifiedVendorNoSourceNameLeakAndPanelRename(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	// 1. Single-vendor Hetzner source with custom nickname must NOT leak ds.Name into subscriptions.vendor or top_vendors
+	mockHZ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"servers":[{"id":7,"name":"eu-node","created":"2026-01-12T10:00:00+00:00","datacenter":{"location":{"name":"fsn1"}},"server_type":{"name":"cpx11","prices":[{"location":"fsn1","price_monthly":{"gross":"5.00"}}]}} ]}`))
+	}))
+	defer mockHZ.Close()
+	srv.Registry.Register(&cloud_extras.Hetzner{Client: mockHZ.Client(), BaseURL: mockHZ.URL})
+	hzEnc, _ := srv.Cipher.EncryptMap(map[string]string{"api_token": "tok"})
+	hzDS := &db.DataSource{
+		UserID: admin.ID, Name: "我的欧洲备用账号", Provider: "hetzner", Category: "cloud",
+		Enabled: true, SyncIntervalMinutes: 60, ConfigJSON: `{"sync_instances":true}`, SecretsEnc: hzEnc,
+	}
+	_ = srv.Store.CreateDataSource(ctx, hzDS)
+	if _, err := srv.SyncDataSource(ctx, admin.ID, hzDS.ID); err != nil {
+		t.Fatalf("sync hetzner: %v", err)
+	}
+	// Cloud snapshot MTD from a separate AWS account nickname should aggregate under "aws", not nickname
+	awsDS := &db.DataSource{UserID: admin.ID, Name: "公司AWS主账", Provider: "aws", Category: "cloud", Enabled: true}
+	_ = srv.Store.CreateDataSource(ctx, awsDS)
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: admin.ID, SourceID: awsDS.ID, Provider: "aws", AccountName: awsDS.Name, MTDSpend: 10, Currency: "USD",
+	})
+
+	subs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
+	if len(subs) != 1 || subs[0].Vendor != "hetzner" {
+		t.Fatalf("expected canonical vendor 'hetzner' without ds.Name leak, got %+v", subs)
+	}
+
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var ov struct {
+		TopVendors []struct {
+			Name  string  `json:"name"`
+			Value float64 `json:"value"`
+		} `json:"top_vendors"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &ov)
+	seenVendors := map[string]bool{}
+	for _, v := range ov.TopVendors {
+		seenVendors[v.Name] = true
+		if v.Name == "我的欧洲备用账号" || v.Name == "公司AWS主账" {
+			t.Fatalf("source nickname %q leaked into top_vendors: %+v", v.Name, ov.TopVendors)
+		}
+	}
+	if !seenVendors["hetzner"] || !seenVendors["aws"] {
+		t.Fatalf("expected canonical 'hetzner' and 'aws' in top_vendors, got %+v", ov.TopVendors)
+	}
+
+	// 2. Multi-vendor panel (VirtFusion) uses ds.Name as vendor and propagates renames via handleUpdateSource
+	mockVF := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/server":
+			_, _ = w.Write([]byte(`{"data":[{"id":301,"name":"vf-box","hostname":"vf-hk"}]}`))
+		case "/api/server/301":
+			_, _ = w.Write([]byte(`{"data":{"id":301,"name":"vf-box","hostname":"vf-hk","network":{"primary":{"limit":"1000 GB"}},"state":{"network":{"primary":{"traffic":{"rx":1000000000,"tx":1000000000,"total":2000000000}}}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockVF.Close()
+	vfEnc, _ := srv.Cipher.EncryptMap(map[string]string{"api_token": "tok"})
+	vfDS := &db.DataSource{
+		UserID: admin.ID, Name: "OldHost", Provider: "virtfusion", Category: "vps_panel",
+		Enabled: true, SyncIntervalMinutes: 60,
+		ConfigJSON: `{"panel_url":"` + mockVF.URL + `","sync_instances":true}`, SecretsEnc: vfEnc,
+	}
+	_ = srv.Store.CreateDataSource(ctx, vfDS)
+	if _, err := srv.SyncDataSource(ctx, admin.ID, vfDS.ID); err != nil {
+		t.Fatalf("sync vf: %v", err)
+	}
+
+	// Rename VirtFusion source via PUT /api/v1/sources/{id}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/sources/"+vfDS.ID, bytes.NewBufferString(`{"name":"NewHost"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rename vf source failed: %d %s", w.Code, w.Body.String())
+	}
+
+	if pts, _ := srv.Store.ListPanelTrafficSnapshots(ctx, admin.ID); len(pts) != 1 || pts[0].AccountName != "NewHost" {
+		t.Fatalf("expected panel traffic AccountName updated to NewHost, got %+v", pts)
+	}
+	allSubs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
+	foundVF := false
+	for _, sub := range allSubs {
+		if sub.ExternalRef == "source:"+vfDS.ID+":vf:301" {
+			foundVF = true
+			if sub.Vendor != "NewHost" {
+				t.Fatalf("expected renamed panel sub vendor 'NewHost', got %q", sub.Vendor)
+			}
+		}
+	}
+	if !foundVF {
+		t.Fatalf("expected synced VirtFusion subscription not found: %+v", allSubs)
 	}
 }

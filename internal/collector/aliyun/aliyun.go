@@ -42,6 +42,12 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Category:      "cloud",
 		Description:   "Balance, vouchers & spend · SWAS/ECS traffic, domains & instances",
 		DescZh:        "余额、代金券与月账单 · 支持轻量/ECS 流量、域名与实例同步",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance:            true,
+			HasTraffic:            true,
+			SupportsDomains:       true,
+			DefaultDomainCurrency: "CNY",
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "access_key_id", Label: "AccessKey ID", LabelZh: "AccessKey ID", Type: "password", Required: true, Secret: true, Placeholder: "LTAI5t...", Section: "auth"},
 			{Key: "access_key_secret", Label: "AccessKey Secret", LabelZh: "AccessKey Secret", Type: "password", Required: true, Secret: true, Section: "auth"},
@@ -287,7 +293,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					}
 					domains = append(domains, collector.DomainItem{
 						Domain:    strings.ToLower(d.DomainName),
-						Registrar: "Alibaba Cloud",
+						Registrar: "aliyun",
 						ExpiresAt: exp,
 					})
 				}

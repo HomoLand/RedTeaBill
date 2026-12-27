@@ -15,11 +15,13 @@ import {
   FluentToggle,
 } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
+import { isMultiVendorPanel, type ProviderMetaInfo } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 
 export interface SourceWizardFormProps {
   lang: Lang
   provider: any
+  providerMap?: Record<string, ProviderMetaInfo>
   editingSource: any
   name: string
   onNameChange: (val: string) => void
@@ -80,6 +82,7 @@ function hasCustomAdvancedValue(
 export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
   lang,
   provider,
+  providerMap,
   editingSource,
   name,
   onNameChange,
@@ -121,6 +124,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
 
   const allInputOptionsDependent =
     inputOptions.length > 0 && inputOptions.every((f) => Boolean(f.depends_on))
+  const isPanelVendor = isMultiVendorPanel(provider?.provider, providerMap)
 
   const renderField = (f: any, spanFull: boolean) => {
     const label = isZh ? f.label_zh || f.label : f.label
@@ -329,12 +333,20 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
         <FormField
           className="sm:col-span-6"
-          label={t('settings.wizard.accountName')}
+          label={
+            isPanelVendor
+              ? t('settings.wizard.panelVendorName')
+              : t('settings.wizard.accountName')
+          }
+          hint={isPanelVendor ? t('settings.wizard.panelVendorHint') : undefined}
           required
         >
           <input
             className="input !h-9 !min-h-0"
             required
+            placeholder={
+              isPanelVendor ? t('settings.wizard.panelVendorPlaceholder') : undefined
+            }
             value={name}
             onChange={(e) => onNameChange(e.target.value)}
           />

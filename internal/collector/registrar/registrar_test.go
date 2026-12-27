@@ -131,7 +131,7 @@ func TestSavCollectAndErrorRedaction(t *testing.T) {
 		t.Fatalf("expected 2 domains and 0 warnings, got %#v warnings=%v", res.Domains, res.Warnings)
 	}
 	d0, d1 := res.Domains[0], res.Domains[1]
-	if d0.Domain != "example.com" || d0.Registrar != "Sav" || !d0.AutoRenew || d0.ExpiresAt != "2027-01-01T00:00:00Z" || d0.RenewalPrice != 12.00 || d0.RenewalCurrency != "USD" {
+	if d0.Domain != "example.com" || d0.Registrar != "sav" || !d0.AutoRenew || d0.ExpiresAt != "2027-01-01T00:00:00Z" || d0.RenewalPrice != 12.00 || d0.RenewalCurrency != "USD" {
 		t.Fatalf("unexpected domain[0]: %#v", d0)
 	}
 	if len(d0.Status) != 1 || d0.Status[0] != "in_account" {

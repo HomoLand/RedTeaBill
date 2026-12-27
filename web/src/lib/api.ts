@@ -1,4 +1,7 @@
 import { getIntlLocale, translate, type Lang } from '../i18n'
+import { formatVendor } from './providers'
+
+export { formatVendor }
 
 export class APIError extends Error {
   status: number
@@ -98,22 +101,7 @@ export function localMonthISO(d: Date = new Date()): string {
 }
 
 export function formatCloudVendor(vendor?: string, lang: Lang = 'zh'): string {
-  const key = String(vendor || '').toLowerCase()
-  if (key === 'aliyun') return translate(lang, 'vendor.aliyun')
-  if (key === 'tencent') return translate(lang, 'vendor.tencent')
-  if (key === 'huawei') return translate(lang, 'vendor.huawei')
-  if (key === 'ctyun') return translate(lang, 'vendor.ctyun')
-  if (key === 'aws') return translate(lang, 'vendor.aws')
-  if (key === 'gcp') return translate(lang, 'vendor.gcp')
-  if (key === 'azure') return 'Azure'
-  if (key === 'cloudflare') return 'Cloudflare'
-  if (key === 'digitalocean') return 'DigitalOcean'
-  if (key === 'vultr') return 'Vultr'
-  if (key === 'linode') return 'Linode'
-  if (key === 'hetzner') return 'Hetzner'
-  if (key === 'virtfusion') return 'VirtFusion'
-  if (key === 'virtualizor') return 'Virtualizor'
-  return vendor || ''
+  return formatVendor(vendor, lang)
 }
 
 export function safeJsonParse<T>(raw: string | undefined | null, fallback: T): T {

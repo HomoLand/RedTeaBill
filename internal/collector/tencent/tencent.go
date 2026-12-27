@@ -38,6 +38,13 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Category:    "cloud",
 		Description: "Balance, vouchers & spend · Lighthouse, domains & instances",
 		DescZh:      "余额、代金券与月账单 · 支持轻量流量、域名与实例同步",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance:            true,
+			HasTraffic:            true,
+			SupportsDomains:       true,
+			DomainAutoRenew:       true,
+			DefaultDomainCurrency: "CNY",
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "secret_id", Label: "SecretId", LabelZh: "SecretId", Type: "password", Required: true, Secret: true, Placeholder: "AKID...", Section: "auth"},
 			{Key: "secret_key", Label: "SecretKey", LabelZh: "SecretKey", Type: "password", Required: true, Secret: true, Section: "auth"},
@@ -401,7 +408,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					}
 					domains = append(domains, collector.DomainItem{
 						Domain:    strings.ToLower(d.DomainName),
-						Registrar: "Tencent Cloud",
+						Registrar: "tencent",
 						ExpiresAt: exp,
 						AutoRenew: d.AutoRenewFlag == 1,
 					})

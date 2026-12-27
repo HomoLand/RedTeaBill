@@ -337,8 +337,9 @@ func (d *DB) UpsertSyncedSubscription(ctx context.Context, s *Subscription) erro
 		cycle = s.BillingCycle
 	}
 	vendor := existingVendor
-	if isGenericPanelVendor(existingVendor) && strings.TrimSpace(s.Vendor) != "" {
-		vendor = strings.TrimSpace(s.Vendor)
+	normIncoming := NormalizeVendor(s.Vendor)
+	if (isGenericPanelVendor(existingVendor) || (normIncoming != "" && IsSameVendor(existingVendor, normIncoming) && existingVendor != normIncoming)) && normIncoming != "" {
+		vendor = normIncoming
 	}
 	linked := existingLinked
 	if strings.TrimSpace(existingLinked) == "" && strings.TrimSpace(s.LinkedEntity) != "" {
@@ -410,8 +411,9 @@ func (d *DB) UpsertSyncedDomainSubscription(ctx context.Context, s *Subscription
 		autoRenew = boolToInt(s.AutoRenew)
 	}
 	vendor := existingVendor
-	if strings.TrimSpace(existingVendor) == "" && strings.TrimSpace(s.Vendor) != "" {
-		vendor = strings.TrimSpace(s.Vendor)
+	normIncomingDom := NormalizeVendor(s.Vendor)
+	if (strings.TrimSpace(existingVendor) == "" || (normIncomingDom != "" && IsSameVendor(existingVendor, normIncomingDom) && existingVendor != normIncomingDom)) && normIncomingDom != "" {
+		vendor = normIncomingDom
 	}
 	linked := existingLinked
 	if strings.TrimSpace(existingLinked) == "" {

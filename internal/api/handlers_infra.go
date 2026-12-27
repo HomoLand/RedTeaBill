@@ -38,8 +38,12 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 	subs, _ := s.Store.ListSubscriptions(ctx, userID)
 	trafficCfg := s.GetTrafficSourceConfig(ctx, userID)
 	sourceTrafficModeByID := map[string]string{}
+	sourceNames := map[string]string{}
 	if sources, err := s.Store.ListDataSources(ctx, userID); err == nil {
 		for _, ds := range sources {
+			if nm := strings.TrimSpace(ds.Name); nm != "" {
+				sourceNames[ds.ID] = nm
+			}
 			cfg := collector.ParseJSONConfig(ds.ConfigJSON)
 			tm := strings.ToLower(strings.TrimSpace(collector.CfgString(cfg, "traffic_mode", "")))
 			if tm == "both" || tm == "tx" || tm == "rx" || tm == "max" {
@@ -60,6 +64,11 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 	if trafficCfg.Mode == "provider_first" || trafficCfg.Mode == "provider_only" {
 		if panelSnaps, err := s.Store.ListPanelTrafficSnapshots(ctx, userID); err == nil {
 			for _, pt := range panelSnaps {
+				if s.providerCaps(pt.Provider).IsMultiVendorPanel {
+					if nm := sourceNames[pt.SourceID]; nm != "" {
+						pt.AccountName = nm
+					}
+				}
 				panelSourceIDs[pt.SourceID] = true
 				for _, raw := range []string{pt.Hostname, pt.ServerName} {
 					if key := strings.ToLower(strings.TrimSpace(raw)); key != "" {
@@ -118,9 +127,13 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 				used := math.Max(0, cs.TrafficTotalGB-cs.TrafficRemainingGB)
 				pct := round2((used / cs.TrafficTotalGB) * 100.0)
 				cloudSharedSourceIDs[cs.SourceID] = true
+				name := cs.AccountName
+				if nm := sourceNames[cs.SourceID]; nm != "" {
+					name = nm
+				}
 				vpsList = append(vpsList, vpsTrafficView{
 					SubscriptionID: "cloud:" + cs.SourceID,
-					Name:           cs.AccountName,
+					Name:           name,
 					Vendor:         cs.Provider,
 					QuotaGB:        cs.TrafficTotalGB,
 					UsedGB:         round2(used),
@@ -195,6 +208,17 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
 	doms, _ := s.Store.ListDomainRecords(ctx, uid)
 	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx, uid)
+	sourceNames := s.sourceNameMap(ctx, uid)
+	for i := range cloudSnaps {
+		if nm := sourceNames[cloudSnaps[i].SourceID]; nm != "" {
+			cloudSnaps[i].AccountName = nm
+		}
+	}
+	for i := range aiSnaps {
+		if nm := sourceNames[aiSnaps[i].SourceID]; nm != "" {
+			aiSnaps[i].AccountName = nm
+		}
+	}
 	allBills, _ := s.Store.ListBills(ctx, uid, "")
 	elecBills := []db.Bill{}
 	for _, b := range allBills {

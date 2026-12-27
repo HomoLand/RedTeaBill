@@ -42,6 +42,12 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Category:    "cloud",
 		Description: "Monthly spend (free CloudWatch) · Optional credits & Route 53",
 		DescZh:      "月度账单（默认免费） · 可选赠金与 Route 53 域名",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance:            false,
+			SupportsDomains:       true,
+			DomainAutoRenew:       true,
+			DefaultDomainCurrency: "USD",
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "access_key_id", Label: "Access Key ID", LabelZh: "Access Key ID", Type: "password", Required: true, Secret: true, Placeholder: "AKIA...", Section: "auth"},
 			{Key: "secret_access_key", Label: "Secret Access Key", LabelZh: "Secret Access Key", Type: "password", Required: true, Secret: true, Section: "auth"},
@@ -305,7 +311,7 @@ func (c *Collector) fetchRoute53Domains(ctx context.Context, ak, sk, tok string,
 		}
 		out = append(out, collector.DomainItem{
 			Domain:    strings.ToLower(d.DomainName),
-			Registrar: "AWS Route 53",
+			Registrar: "aws",
 			ExpiresAt: exp,
 			AutoRenew: d.AutoRenew,
 		})

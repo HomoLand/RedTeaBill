@@ -331,7 +331,7 @@ func TestStoreTransactionsDomainRDAPAndSystemMetricsStats(t *testing.T) {
 		t.Fatalf("expected 1 deduped domain sub, got %d", len(subsAfter))
 	}
 	got := subsAfter[0]
-	if got.Name != "Primary Dev Domain" || got.Amount != 10.18 || got.Currency != "EUR" || got.BillingCycle != "biennial" || got.Status != "paused" || got.Notes != "keep note" || !got.AutoRenew || got.NextRenewalDate != "2028-06-01" || got.Vendor != "Spaceship" {
+	if got.Name != "Primary Dev Domain" || got.Amount != 10.18 || got.Currency != "EUR" || got.BillingCycle != "biennial" || got.Status != "paused" || got.Notes != "keep note" || !got.AutoRenew || got.NextRenewalDate != "2028-06-01" || got.Vendor != "spaceship" {
 		t.Fatalf("re-sync clobbered user-edited domain sub: %+v", got)
 	}
 	// Dedup against an existing manual domain subscription
@@ -595,5 +595,126 @@ func TestPanelSubscriptionMatchingAndVendorUpgrade(t *testing.T) {
 	gotAli2, _ := d.GetSubscription(ctx, u.ID, aliPlaceholder.ID)
 	if gotAli2.Name != "我的主力轻量" {
 		t.Fatalf("expected user-renamed name preserved, got %q", gotAli2.Name)
+	}
+}
+
+func TestNormalizeVendorAndAutoHeal(t *testing.T) {
+	cases := map[string]string{
+		"Alibaba Cloud":         "aliyun",
+		"阿里云":                   "aliyun",
+		"HiChina (China)":       "aliyun",
+		"Tencent Cloud":         "tencent",
+		"DNSPod, Inc.":          "tencent",
+		"Huawei Cloud":          "huawei",
+		"AWS Route 53":          "aws",
+		"Amazon Registrar, Inc.": "aws",
+		"Google Cloud":          "gcp",
+		"Cloudflare Registrar":  "cloudflare",
+		"Cloudflare, Inc.":      "cloudflare",
+		"Spaceship, Inc.":       "spaceship",
+		"Dynadot LLC":           "dynadot",
+		"Sav.com, LLC":          "sav",
+		"Homelab Power":         "homelab_power",
+		"机房电费":                  "homelab_power",
+		"SiliconFlow":           "siliconflow",
+		"硅基流动":                  "siliconflow",
+		// Must NOT corrupt custom vendors or unrelated words
+		"SavingClub":    "SavingClub",
+		"China Telecom": "China Telecom",
+		"GreenCloudVPS": "GreenCloudVPS",
+		"Porkbun LLC":   "Porkbun LLC",
+		"Wawo":          "Wawo",
+		"":              "",
+	}
+	for in, want := range cases {
+		if got := NormalizeVendor(in); got != want {
+			t.Errorf("NormalizeVendor(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if !IsSameVendor("Alibaba Cloud", "aliyun") || !IsSameVendor("Spaceship, Inc.", "spaceship") || IsSameVendor("SavingClub", "sav") {
+		t.Fatalf("IsSameVendor mismatch")
+	}
+
+	ctx := context.Background()
+	d, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "vendor_heal.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+	u := &User{Username: "heal-user", Role: "admin", Enabled: true}
+	_ = d.CreateUser(ctx, u)
+
+	// Legacy alias vendor auto-heals on UpsertSyncedSubscription & UpsertSyncedDomainSubscription
+	sub := &Subscription{
+		UserID: u.ID, Name: "ECS-1", Category: "cloud_fixed", Vendor: "Alibaba Cloud",
+		Currency: "CNY", Amount: 100, BillingCycle: "monthly", ExternalRef: "source:s-ali:inst:i-1",
+	}
+	_ = d.UpsertSyncedSubscription(ctx, sub)
+	_ = d.UpsertSyncedSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "ECS-1", Category: "cloud_fixed", Vendor: "aliyun",
+		Currency: "CNY", Amount: 100, BillingCycle: "monthly", ExternalRef: "source:s-ali:inst:i-1",
+	})
+	if got, _ := d.GetSubscription(ctx, u.ID, sub.ID); got.Vendor != "aliyun" {
+		t.Fatalf("expected auto-healed vendor 'aliyun', got %q", got.Vendor)
+	}
+
+	dom := &Subscription{
+		UserID: u.ID, Name: "example.org", Category: "domain", Vendor: "Spaceship, Inc.",
+		Currency: "USD", Amount: 10, BillingCycle: "annual", LinkedEntity: "example.org",
+	}
+	_ = d.UpsertSyncedDomainSubscription(ctx, dom, true)
+	_ = d.UpsertSyncedDomainSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "example.org", Category: "domain", Vendor: "spaceship",
+		Currency: "USD", Amount: 10, BillingCycle: "annual", LinkedEntity: "example.org",
+	}, true)
+	if got, _ := d.GetSubscription(ctx, u.ID, dom.ID); got.Vendor != "spaceship" {
+		t.Fatalf("expected auto-healed domain vendor 'spaceship', got %q", got.Vendor)
+	}
+
+	// Custom vendor edit MUST NOT be overwritten
+	custom := &Subscription{
+		UserID: u.ID, Name: "custom.net", Category: "domain", Vendor: "My Reseller",
+		Currency: "USD", Amount: 12, BillingCycle: "annual", LinkedEntity: "custom.net",
+	}
+	_ = d.UpsertSyncedDomainSubscription(ctx, custom, true)
+	_ = d.UpsertSyncedDomainSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "custom.net", Category: "domain", Vendor: "cloudflare",
+		Currency: "USD", Amount: 12, BillingCycle: "annual", LinkedEntity: "custom.net",
+	}, true)
+	if got, _ := d.GetSubscription(ctx, u.ID, custom.ID); got.Vendor != "My Reseller" {
+		t.Fatalf("expected custom vendor preserved, got %q", got.Vendor)
+	}
+
+	// SyncDataSourceRename updates snapshots and multi-vendor panel subscriptions
+	_ = d.InsertCloudSnapshot(ctx, &CloudSnapshot{UserID: u.ID, SourceID: "src-vf", Provider: "virtfusion", AccountName: "OldPanel"})
+	_ = d.InsertAICreditSnapshot(ctx, &AICreditSnapshot{UserID: u.ID, SourceID: "src-vf", Provider: "virtfusion", AccountName: "OldPanel"})
+	_ = d.ReplacePanelTrafficSnapshots(ctx, u.ID, "src-vf", []PanelTrafficSnapshot{
+		{SourceID: "src-vf", Provider: "virtfusion", AccountName: "OldPanel", ServerID: "1", ServerName: "s1", UsedGB: 1, QuotaGB: 10, PercentUsed: 10},
+	})
+	panelSub := &Subscription{
+		UserID: u.ID, Name: "s1", Category: "vps", Vendor: "OldPanel",
+		Currency: "USD", Amount: 5, BillingCycle: "monthly", ExternalRef: "source:src-vf:vf:1",
+	}
+	_ = d.CreateSubscription(ctx, panelSub)
+	customPanelSub := &Subscription{
+		UserID: u.ID, Name: "s2", Category: "vps", Vendor: "CustomBrand",
+		Currency: "USD", Amount: 5, BillingCycle: "monthly", ExternalRef: "source:src-vf:vf:2",
+	}
+	_ = d.CreateSubscription(ctx, customPanelSub)
+
+	if err := d.SyncDataSourceRename(ctx, u.ID, "src-vf", "OldPanel", "NewPanel", true); err != nil {
+		t.Fatalf("SyncDataSourceRename: %v", err)
+	}
+	if cs, _ := d.ListLatestCloudSnapshots(ctx, u.ID); len(cs) != 1 || cs[0].AccountName != "NewPanel" {
+		t.Fatalf("expected cloud snapshot renamed, got %+v", cs)
+	}
+	if pts, _ := d.ListPanelTrafficSnapshots(ctx, u.ID); len(pts) != 1 || pts[0].AccountName != "NewPanel" {
+		t.Fatalf("expected panel traffic renamed, got %+v", pts)
+	}
+	if got, _ := d.GetSubscription(ctx, u.ID, panelSub.ID); got.Vendor != "NewPanel" {
+		t.Fatalf("expected panel sub vendor renamed to NewPanel, got %q", got.Vendor)
+	}
+	if got, _ := d.GetSubscription(ctx, u.ID, customPanelSub.ID); got.Vendor != "CustomBrand" {
+		t.Fatalf("expected custom panel sub vendor preserved, got %q", got.Vendor)
 	}
 }

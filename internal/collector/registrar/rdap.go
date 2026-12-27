@@ -56,6 +56,9 @@ func (r *RDAP) Meta() collector.ProviderMeta {
 		Category:    "rdap",
 		Description: "Zero-key domain expiry & registrar lookup for any TLD",
 		DescZh:      "免密钥查询任意注册商域名到期日与注册商",
+		Capabilities: collector.ProviderCapabilities{
+			SupportsDomains: true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "domains", Label: "Domains (comma or newline separated)", LabelZh: "域名列表（逗号或换行分隔）", Type: "textarea", Required: true, Placeholder: "example.com\nhomelab.dev", Section: "auth", FullWidth: true},
 			{Key: "sync_subscriptions", Label: "Sync to Subscriptions", LabelZh: "自动同步到订阅计划", Type: "bool", Default: true, Help: "Creates domain subscription entries with expiry date (enter renewal price manually).", HelpZh: "自动同步域名为订阅记录并带入到期日（续费价格需手动补充）。", Section: "options", FullWidth: true},

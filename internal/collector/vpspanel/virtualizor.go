@@ -32,6 +32,10 @@ func (v *Virtualizor) Meta() collector.ProviderMeta {
 		Category:    "vps_panel",
 		Description: "Per-VPS bandwidth usage & quota via Enduser API · Optional sync",
 		DescZh:      "通过 Enduser API 拉取各 VPS 流量消耗与配额 · 可选同步实例",
+		Capabilities: collector.ProviderCapabilities{
+			HasTraffic:         true,
+			IsMultiVendorPanel: true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "panel_url", Label: "Panel URL", LabelZh: "面板地址", Type: "text", Required: true, Placeholder: "https://panel.example.com:4083", Section: "auth", FullWidth: true},
 			{Key: "api_key", Label: "API Key", LabelZh: "API Key", Type: "password", Required: true, Secret: true, Section: "auth"},
@@ -45,7 +49,6 @@ func (v *Virtualizor) Meta() collector.ProviderMeta {
 				{Value: "max", Label: "Max Single-Side (TX/RX)", LabelZh: "单边最大值 (MAX)"},
 			}},
 			{Key: "insecure_skip_verify", Label: "Skip TLS Verification", LabelZh: "跳过 TLS 证书校验", Type: "bool", Default: false, Help: "Enable only for self-signed panel certificates.", HelpZh: "仅在面板使用自签证书时开启。", Section: "advanced"},
-			{Key: "vendor_label", Label: "Vendor Label (Optional)", LabelZh: "商家名称（可选）", Type: "text", Placeholder: "MyVPSHost", Help: "Optional; defaults to the data source name.", HelpZh: "可选；留空默认使用数据源名称。", Section: "advanced"},
 		},
 	}
 }
@@ -61,7 +64,6 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 	if err != nil {
 		return nil, fmt.Errorf("virtualizor panel_url: %w", err)
 	}
-	vendor := collector.CfgString(cfg, "vendor_label", "")
 	syncInst := collector.CfgBool(cfg, "sync_instances", false)
 	skipTLS := collector.CfgBool(cfg, "insecure_skip_verify", false)
 	modeOverride := strings.ToLower(collector.CfgString(cfg, "traffic_mode", "auto"))
@@ -155,7 +157,6 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 				ExternalKey:     "vz:" + s.id,
 				Name:            s.name,
 				Category:        "vps",
-				Vendor:          vendor,
 				Currency:        "USD",
 				BillingCycle:    "",
 				LinkedEntity:    linked,

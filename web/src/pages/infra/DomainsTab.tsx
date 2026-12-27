@@ -2,11 +2,17 @@ import React from 'react'
 import { Globe, RefreshCw } from 'lucide-react'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
+import {
+  formatProviderBadge,
+  formatVendor,
+  type ProviderMetaInfo,
+} from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 
 interface DomainsTabProps {
   lang: Lang
   domains: any[]
+  providerMap?: Record<string, ProviderMetaInfo>
   busy: boolean
   onSync: () => void
 }
@@ -14,6 +20,7 @@ interface DomainsTabProps {
 export const DomainsTab: React.FC<DomainsTabProps> = ({
   lang,
   domains,
+  providerMap,
   busy,
   onSync,
 }) => {
@@ -69,13 +76,15 @@ export const DomainsTab: React.FC<DomainsTabProps> = ({
                     )}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)]">
-                    <span className="truncate min-w-0">{d.registrar || '-'}</span>
+                    <span className="truncate min-w-0">
+                      {formatVendor(d.registrar, lang) || '-'}
+                    </span>
                     <FluentBadge
                       appearance="outline"
                       color="neutral"
-                      className="uppercase text-[10px] whitespace-nowrap shrink-0"
+                      className="text-[10px] whitespace-nowrap shrink-0"
                     >
-                      {d.source_type}
+                      {formatProviderBadge(d.source_type, lang, providerMap)}
                     </FluentBadge>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] tabular-nums">
@@ -137,7 +146,7 @@ export const DomainsTab: React.FC<DomainsTabProps> = ({
                         {d.domain}
                       </td>
                       <td className="px-3 py-2.5 text-[var(--text-muted)] whitespace-nowrap">
-                        {d.registrar || '-'}
+                        {formatVendor(d.registrar, lang) || '-'}
                       </td>
                       <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
                         {d.expires_at ? d.expires_at.slice(0, 10) : '-'}
@@ -172,9 +181,9 @@ export const DomainsTab: React.FC<DomainsTabProps> = ({
                         <FluentBadge
                           appearance="outline"
                           color="neutral"
-                          className="uppercase text-[10px] whitespace-nowrap"
+                          className="text-[10px] whitespace-nowrap"
                         >
-                          {d.source_type}
+                          {formatProviderBadge(d.source_type, lang, providerMap)}
                         </FluentBadge>
                       </td>
                     </tr>

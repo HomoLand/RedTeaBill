@@ -1,6 +1,7 @@
 import React from 'react'
 import { Server, Zap, AlertTriangle, ArrowUpRight } from 'lucide-react'
-import { fmtMoney, formatCloudVendor } from '../../lib/api'
+import { fmtMoney } from '../../lib/api'
+import { formatVendor, formatProviderBadge, isMultiVendorPanel } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { PageKey, SettingsSection, InfraSection } from '../../components/Layout'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
@@ -34,13 +35,15 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
     label: string
     color: 'success' | 'info' | 'violet'
   } => {
-    const prov = String(v?.provider || '').toLowerCase()
-    if (prov === 'virtfusion') return { label: 'VirtFusion', color: 'success' }
-    if (prov === 'virtualizor') return { label: 'Virtualizor', color: 'success' }
-    if (v?.source === 'provider') {
-      return { label: t('dashboard.usage.providerApi'), color: 'info' }
+    const isProm = String(v?.source || '').toLowerCase() === 'prometheus' || String(v?.provider || '').toLowerCase() === 'prometheus'
+    if (isProm) return { label: formatProviderBadge('prometheus', lang), color: 'violet' }
+    if (isMultiVendorPanel(v?.provider)) {
+      return { label: formatProviderBadge(v?.provider, lang), color: 'success' }
     }
-    return { label: 'Prometheus', color: 'violet' }
+    return {
+      label: formatProviderBadge(v?.provider, lang) || t('dashboard.usage.providerApi'),
+      color: 'info',
+    }
   }
 
   const powerTitle = (() => {
@@ -123,11 +126,14 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             const mid = !unlimited && !high && pct >= 60
             const badge = getSourceBadge(v)
             const isSharedPack = String(v?.subscription_id || '').startsWith('cloud:')
+            const formattedVendor = formatVendor(v?.vendor, lang)
+            const distinctVendor =
+              formattedVendor && formattedVendor.toLowerCase() !== badge.label.toLowerCase()
+                ? formattedVendor
+                : ''
             const subText = isSharedPack
-              ? [formatCloudVendor(v?.vendor, lang), t('dashboard.usage.sharedPack')]
-                  .filter(Boolean)
-                  .join(' · ')
-              : formatCloudVendor(v?.vendor, lang)
+              ? [distinctVendor, t('dashboard.usage.sharedPack')].filter(Boolean).join(' · ')
+              : distinctVendor
 
             return (
               <div

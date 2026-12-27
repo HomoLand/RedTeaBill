@@ -16,7 +16,8 @@ import {
   CalendarClock,
   Layers,
 } from 'lucide-react'
-import { fmtMoney, fmtCurrencyUnit, formatCloudVendor } from '../../lib/api'
+import { fmtMoney, fmtCurrencyUnit } from '../../lib/api'
+import { formatVendor } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { FluentBadge, FluentSelect, EmptyState } from '../../components/FluentUI'
 import { KpiCard, SegmentedControl } from '../../components/PagePrimitives'
@@ -114,7 +115,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
       const hay = [
         it.name,
         it.vendor,
-        formatCloudVendor(it.vendor, lang),
+        formatVendor(it.vendor, lang),
         it.linked_entity,
         it.notes,
         it.category,
@@ -408,7 +409,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                         <FluentBadge color="info" appearance="tint" className="!text-[10px] !px-1.5 !py-0">
                           {t(`cat_${it.category}`)}
                         </FluentBadge>
-                        {it.vendor && <span className="truncate">{formatCloudVendor(it.vendor, lang)}</span>}
+                        {it.vendor && <span className="truncate">{formatVendor(it.vendor, lang)}</span>}
                       </div>
                     </div>
                     <div className="text-right tabular-nums shrink-0">
@@ -579,7 +580,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
                   const urgent = it.days_until !== null && it.days_until <= 7
                   const warn = it.days_until !== null && it.days_until > 7 && it.days_until <= 30
                   const metaLine = [
-                    formatCloudVendor(it.vendor, lang),
+                    formatVendor(it.vendor, lang),
                     Array.isArray(it.tags) && it.tags.length > 0
                       ? it.tags.map((tag) => `#${tag}`).join(' ')
                       : '',

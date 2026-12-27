@@ -3,36 +3,37 @@ import { Sparkles, Link2 } from 'lucide-react'
 import { FluentToggle, FluentSelect, FluentInfoBar } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api, safeJsonParse } from '../../lib/api'
+import { formatProviderBadge, type ProviderMetaInfo } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import type { AISourceOption, LLMSettings, NotifyFn } from './types'
 
-const PROVIDER_PRESETS: Record<
+const FALLBACK_PROVIDER_PRESETS: Record<
   string,
-  { base_url: string; model: string; supports_vision: boolean }
+  { base_url: string; default_model: string; supports_vision: boolean }
 > = {
   openai: {
     base_url: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
+    default_model: 'gpt-4o-mini',
     supports_vision: true,
   },
   openrouter: {
     base_url: 'https://openrouter.ai/api/v1',
-    model: 'openai/gpt-4o-mini',
+    default_model: 'openai/gpt-4o-mini',
     supports_vision: true,
   },
   deepseek: {
     base_url: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
+    default_model: 'deepseek-chat',
     supports_vision: false,
   },
   siliconflow: {
     base_url: 'https://api.siliconflow.cn/v1',
-    model: 'Qwen/Qwen2.5-VL-72B-Instruct',
+    default_model: 'Qwen/Qwen2.5-VL-72B-Instruct',
     supports_vision: true,
   },
   moonshot: {
     base_url: 'https://api.moonshot.cn/v1',
-    model: 'moonshot-v1-8k-vision-preview',
+    default_model: 'moonshot-v1-8k-vision-preview',
     supports_vision: true,
   },
 }
@@ -54,6 +55,7 @@ interface LLMTabProps {
   llmCfg: LLMSettings
   setLlmCfg: React.Dispatch<React.SetStateAction<LLMSettings>>
   aiSources: AISourceOption[]
+  providerMap?: Record<string, ProviderMetaInfo>
   notify: NotifyFn
 }
 
@@ -62,6 +64,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
   llmCfg,
   setLlmCfg,
   aiSources,
+  providerMap,
   notify,
 }) => {
   const { t } = createTranslator(lang)
@@ -82,35 +85,30 @@ export const LLMTab: React.FC<LLMTabProps> = ({
     const src = aiSources.find((s) => s.id === val)
     if (!src) return
     const key = String(src.provider || '').toLowerCase()
-    const preset = PROVIDER_PRESETS[key]
-    if (preset) {
+    const metaPreset = providerMap?.[key]?.capabilities?.llm_preset
+    const fallbackPreset = FALLBACK_PROVIDER_PRESETS[key]
+    const preset = metaPreset?.base_url ? metaPreset : fallbackPreset
+    if (preset?.base_url) {
       setLlmCfg({
         ...llmCfg,
         source_id: src.id,
-        provider: 'openai',
+        provider: metaPreset?.protocol || 'openai',
         api_key: '',
         base_url: preset.base_url,
-        model: preset.model,
-        supports_vision: preset.supports_vision,
+        ...(preset.default_model ? { model: preset.default_model } : {}),
+        ...(preset.supports_vision !== undefined
+          ? { supports_vision: preset.supports_vision }
+          : {}),
       })
       return
     }
-    if (key === 'custom_ai') {
-      const derived = deriveCustomBaseURL(src.config_json)
-      setLlmCfg({
-        ...llmCfg,
-        source_id: src.id,
-        provider: 'openai',
-        api_key: '',
-        ...(derived ? { base_url: derived } : {}),
-      })
-      return
-    }
+    const derived = deriveCustomBaseURL(src.config_json)
     setLlmCfg({
       ...llmCfg,
       source_id: src.id,
-      provider: 'openai',
+      provider: metaPreset?.protocol || 'openai',
       api_key: '',
+      ...(derived ? { base_url: derived } : {}),
     })
   }
 
@@ -151,15 +149,22 @@ export const LLMTab: React.FC<LLMTabProps> = ({
     { value: 'manual', label: t('settings.llm.manualOpt') },
     ...aiSources.map((s) => ({
       value: s.id,
-      label: t('settings.llm.reuseOpt', { name: s.name, provider: s.provider }),
+      label: t('settings.llm.reuseOpt', {
+        name: s.name,
+        provider: formatProviderBadge(s.provider, lang, providerMap),
+      }),
     })),
   ]
 
   const maskedKeyHint =
     llmCfg.api_key || boundSource?.masked_secrets?.api_key || '****'
+  const boundKey = String(boundSource?.provider || '').toLowerCase()
+  const boundMeta = boundKey ? providerMap?.[boundKey] : undefined
+  const keyIncompatible = boundMeta
+    ? Boolean(boundMeta.capabilities?.llm_preset?.key_incompatible)
+    : boundKey === 'openai'
   const openaiMissingStdKey =
-    boundSource?.provider?.toLowerCase() === 'openai' &&
-    !boundSource?.masked_secrets?.api_key
+    keyIncompatible && !boundSource?.masked_secrets?.api_key
 
   return (
     <SectionCard

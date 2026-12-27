@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Zap, Cpu, Globe, Server, Cloud } from 'lucide-react'
 import { api, safeJsonParse } from '../lib/api'
+import type { ProviderMetaInfo } from '../lib/providers'
 import { Lang, createTranslator } from '../i18n'
 import { FluentPivot, FluentInfoBar, type ToastFn } from '../components/FluentUI'
 import type { InfraSection, PageKey, SettingsSection } from '../components/Layout'
@@ -38,6 +39,7 @@ export const InfrastructurePage: React.FC<{
   }
   const [data, setData] = useState<any>(null)
   const [rates, setRates] = useState<any[]>([])
+  const [providerMap, setProviderMap] = useState<Record<string, ProviderMetaInfo>>({})
   const [lowRule, setLowRule] = useState<{ enabled: boolean; threshold: number }>({
     enabled: true,
     threshold: 30,
@@ -57,10 +59,11 @@ export const InfrastructurePage: React.FC<{
     setLoading(true)
     setLoadError('')
     try {
-      const [overviewRes, ratesRes, rulesRes] = await Promise.allSettled([
+      const [overviewRes, ratesRes, rulesRes, providersRes] = await Promise.allSettled([
         api('/api/v1/infrastructure/overview'),
         api('/api/v1/currency/rates'),
         api('/api/v1/alerts/rules'),
+        api('/api/v1/sources/providers'),
       ])
       if (overviewRes.status === 'rejected') {
         throw overviewRes.reason
@@ -68,6 +71,13 @@ export const InfrastructurePage: React.FC<{
       setData(overviewRes.value)
       if (ratesRes.status === 'fulfilled') {
         setRates(ratesRes.value?.items || [])
+      }
+      if (providersRes.status === 'fulfilled') {
+        const map: Record<string, ProviderMetaInfo> = {}
+        for (const p of providersRes.value?.providers || []) {
+          if (p?.provider) map[String(p.provider).toLowerCase()] = p
+        }
+        setProviderMap(map)
       }
       if (rulesRes.status === 'fulfilled') {
         const aiRule = (rulesRes.value?.items || []).find(
@@ -199,6 +209,7 @@ export const InfrastructurePage: React.FC<{
             <CloudAccountsTab
               lang={lang}
               cloudAccounts={cloudAccounts}
+              providerMap={providerMap}
               busy={busy}
               onSync={() => syncScope('cloud')}
               onNavigate={onNavigate}
@@ -208,6 +219,7 @@ export const InfrastructurePage: React.FC<{
             <AICreditsTab
               lang={lang}
               aiCredits={aiCredits}
+              providerMap={providerMap}
               baseCurrency={cur}
               rates={rates}
               lowBalanceEnabled={lowRule.enabled}
@@ -221,6 +233,7 @@ export const InfrastructurePage: React.FC<{
             <VPSTrafficTab
               lang={lang}
               vpsList={vpsList}
+              providerMap={providerMap}
               trafficSource={data?.traffic_source}
               busy={busy}
               onSync={() => syncScope('vps')}
@@ -244,6 +257,7 @@ export const InfrastructurePage: React.FC<{
             <DomainsTab
               lang={lang}
               domains={domains}
+              providerMap={providerMap}
               busy={busy}
               onSync={() => syncScope('domains')}
             />

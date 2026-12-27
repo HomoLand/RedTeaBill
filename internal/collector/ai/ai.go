@@ -32,6 +32,15 @@ func (o *OpenAI) Meta() collector.ProviderMeta {
 		Provider: "openai", DisplayName: "OpenAI", Category: "ai",
 		Description: "Monthly org spend (USD) · Optional budget & Smart Entry key",
 		DescZh:      "当月组织消耗（USD） · 可选预付预算与智能录入复用",
+		Capabilities: collector.ProviderCapabilities{
+			LLMPreset: &collector.LLMPreset{
+				Protocol:        "openai",
+				BaseURL:         "https://api.openai.com/v1",
+				DefaultModel:    "gpt-4o-mini",
+				SupportsVision:  true,
+				KeyIncompatible: true,
+			},
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "admin_api_key", Label: "Admin API Key", LabelZh: "Admin API Key", Type: "password", Required: true, Secret: true, Placeholder: "sk-admin-...", Help: "Required for /v1/organization/costs billing read.", HelpZh: "用于读取 /v1/organization/costs 账单消耗。", Section: "auth", FullWidth: true},
 			{Key: "credit_budget", Label: "Prepaid Credit Budget (USD, Optional)", LabelZh: "预充额度预算 (USD，可选)", Type: "number", Default: 0, Help: "If > 0, remaining balance = budget - MTD cost.", HelpZh: "大于 0 时自动计算剩余预算；为 0 时仅展示本月用量。", Section: "options"},
@@ -135,6 +144,15 @@ func (o *OpenRouter) Meta() collector.ProviderMeta {
 		Provider: "openrouter", DisplayName: "OpenRouter", Category: "ai",
 		Description: "Remaining credits & cumulative usage (USD)",
 		DescZh:      "剩余额度与累计消耗（USD）",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: true,
+			LLMPreset: &collector.LLMPreset{
+				Protocol:       "openai",
+				BaseURL:        "https://openrouter.ai/api/v1",
+				DefaultModel:   "openai/gpt-4o-mini",
+				SupportsVision: true,
+			},
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_key", Label: "API Key", LabelZh: "API Key", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
 		},
@@ -188,6 +206,15 @@ func (d *DeepSeek) Meta() collector.ProviderMeta {
 		Provider: "deepseek", DisplayName: "DeepSeek", Category: "ai",
 		Description: "API account balance",
 		DescZh:      "API 账户可用余额",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: true,
+			LLMPreset: &collector.LLMPreset{
+				Protocol:       "openai",
+				BaseURL:        "https://api.deepseek.com/v1",
+				DefaultModel:   "deepseek-chat",
+				SupportsVision: false,
+			},
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_key", Label: "API Key", LabelZh: "API Key", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
 		},
@@ -249,6 +276,15 @@ func (s *SiliconFlow) Meta() collector.ProviderMeta {
 		Provider: "siliconflow", DisplayName: "SiliconFlow", DisplayNameZh: "硅基流动 (SiliconFlow)", Category: "ai",
 		Description: "API account balance (CNY)",
 		DescZh:      "API 账户可用余额（CNY）",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: true,
+			LLMPreset: &collector.LLMPreset{
+				Protocol:       "openai",
+				BaseURL:        "https://api.siliconflow.cn/v1",
+				DefaultModel:   "Qwen/Qwen2.5-7B-Instruct",
+				SupportsVision: false,
+			},
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_key", Label: "API Key", LabelZh: "API Key", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
 		},
@@ -302,6 +338,15 @@ func (m *Moonshot) Meta() collector.ProviderMeta {
 		Provider: "moonshot", DisplayName: "Moonshot / Kimi", Category: "ai",
 		Description: "Available cash & voucher balance (CNY)",
 		DescZh:      "现金与代金券可用余额（CNY）",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: true,
+			LLMPreset: &collector.LLMPreset{
+				Protocol:       "openai",
+				BaseURL:        "https://api.moonshot.cn/v1",
+				DefaultModel:   "moonshot-v1-8k",
+				SupportsVision: false,
+			},
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_key", Label: "API Key", LabelZh: "API Key", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
 		},
@@ -353,6 +398,9 @@ func (c *CustomAI) Meta() collector.ProviderMeta {
 		Provider: "custom_ai", DisplayName: "Custom AI API", Category: "ai",
 		Description: "Custom balance URL, auth header & JSON dot-path",
 		DescZh:      "自定义余额 URL、鉴权头与 JSON 字段路径",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "endpoint_url", Label: "Balance API URL", LabelZh: "余额接口 URL", Type: "text", Required: true, Placeholder: "https://api.example.com/v1/balance", Section: "auth"},
 			{Key: "api_key", Label: "API Key / Token", LabelZh: "API Key / Token", Type: "password", Required: true, Secret: true, Section: "auth"},

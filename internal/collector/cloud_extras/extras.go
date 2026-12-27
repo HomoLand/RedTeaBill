@@ -30,6 +30,10 @@ func (d *DigitalOcean) Meta() collector.ProviderMeta {
 		Provider: "digitalocean", DisplayName: "DigitalOcean", Category: "cloud",
 		Description: "Balance & MTD spend · Optional Droplet sync",
 		DescZh:      "账户余额与当月消耗 · 可选同步 Droplet 实例",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance:          true,
+			MTDDedupsSyncedSubs: true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_token", Label: "Personal Access Token", LabelZh: "API Token", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
 			{Key: "sync_instances", Label: "Sync Droplets", LabelZh: "自动同步云主机", Type: "bool", Default: false, Section: "options"},
@@ -121,6 +125,9 @@ func (v *Vultr) Meta() collector.ProviderMeta {
 		Provider: "vultr", DisplayName: "Vultr", Category: "cloud",
 		Description: "Balance & pending spend · Optional instance sync",
 		DescZh:      "账户余额与待出账消耗 · 可选同步云主机实例",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_key", Label: "API Key", LabelZh: "API Key", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
 			{Key: "sync_instances", Label: "Sync Instances", LabelZh: "自动同步云主机", Type: "bool", Default: false, Section: "options"},
@@ -211,6 +218,9 @@ func (l *Linode) Meta() collector.ProviderMeta {
 		Provider: "linode", DisplayName: "Linode / Akamai", Category: "cloud",
 		Description: "Balance & uninvoiced spend · Optional instance sync",
 		DescZh:      "账户余额与未出账消耗 · 可选同步云主机实例",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_token", Label: "API Token", LabelZh: "API Token", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
 			{Key: "sync_instances", Label: "Sync Linodes", LabelZh: "自动同步云主机", Type: "bool", Default: false, Section: "options"},
@@ -299,6 +309,10 @@ func (h *Hetzner) Meta() collector.ProviderMeta {
 		Provider: "hetzner", DisplayName: "Hetzner", Category: "cloud",
 		Description: "Estimated monthly EUR spend · Active server cycle sync",
 		DescZh:      "按在用服务器估算月费 · 自动同步实例账期",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance:          false,
+			MTDDedupsSyncedSubs: true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "api_token", Label: "Project API Token (Read-Only)", LabelZh: "项目只读 API Token", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
 			{Key: "sync_instances", Label: "Sync Active Servers", LabelZh: "自动同步在用服务器", Type: "bool", Default: true, Section: "options"},

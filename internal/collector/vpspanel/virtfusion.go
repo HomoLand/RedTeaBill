@@ -31,6 +31,10 @@ func (v *VirtFusion) Meta() collector.ProviderMeta {
 		Category:    "vps_panel",
 		Description: "Per-server monthly traffic usage & quota · Optional VPS sync",
 		DescZh:      "按实例拉取月流量消耗与配额 · 可选自动同步 VPS 列表",
+		Capabilities: collector.ProviderCapabilities{
+			HasTraffic:         true,
+			IsMultiVendorPanel: true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "panel_url", Label: "Panel URL", LabelZh: "面板地址", Type: "text", Required: true, Placeholder: "https://control.example.com", Section: "auth", FullWidth: true},
 			{Key: "api_token", Label: "API Token", LabelZh: "API Token", Type: "password", Required: true, Secret: true, Section: "auth", FullWidth: true},
@@ -47,7 +51,6 @@ func (v *VirtFusion) Meta() collector.ProviderMeta {
 				{Value: "admin", Label: "Admin (/api/v1)", LabelZh: "管理员 (/api/v1)"},
 			}},
 			{Key: "user_id", Label: "User ID (Optional)", LabelZh: "用户 ID（可选）", Type: "text", Help: "Admin token filter: queries /api/v1/servers/user/{id}.", HelpZh: "管理员 Token 可指定用户 ID 仅拉取该用户的实例。", Section: "advanced"},
-			{Key: "vendor_label", Label: "Vendor Label (Optional)", LabelZh: "商家名称（可选）", Type: "text", Placeholder: "Crunchbits", Help: "Optional; defaults to the data source name.", HelpZh: "可选；留空默认使用数据源名称。", Section: "advanced"},
 		},
 	}
 }
@@ -63,7 +66,6 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 		return nil, fmt.Errorf("virtfusion panel_url: %w", err)
 	}
 	userID := collector.CfgString(cfg, "user_id", "")
-	vendor := collector.CfgString(cfg, "vendor_label", "")
 	syncInst := collector.CfgBool(cfg, "sync_instances", false)
 	modeOverride := strings.ToLower(collector.CfgString(cfg, "traffic_mode", "auto"))
 
@@ -118,7 +120,7 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 				PeriodEnd:   pEnd,
 			})
 			if syncInst {
-				subs = append(subs, buildVFSub(s, vendor, quotaGB, pStart))
+				subs = append(subs, buildVFSub(s, quotaGB, pStart))
 			}
 		}
 	} else {
@@ -190,7 +192,7 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 				PeriodEnd:   pEnd,
 			})
 			if syncInst {
-				subs = append(subs, buildVFSub(s, vendor, quotaGB, pStart))
+				subs = append(subs, buildVFSub(s, quotaGB, pStart))
 			}
 		}
 	}
@@ -217,7 +219,7 @@ func parseResetDay(periodStart string) int {
 	return 0
 }
 
-func buildVFSub(s vfServer, vendor string, quotaGB float64, periodStart string) collector.SyncedSubscription {
+func buildVFSub(s vfServer, quotaGB float64, periodStart string) collector.SyncedSubscription {
 	linked := s.hostname
 	if linked == "" {
 		linked = s.id
@@ -226,7 +228,6 @@ func buildVFSub(s vfServer, vendor string, quotaGB float64, periodStart string) 
 		ExternalKey:     "vf:" + s.id,
 		Name:            s.name,
 		Category:        "vps",
-		Vendor:          vendor,
 		Currency:        "USD",
 		BillingCycle:    "",
 		LinkedEntity:    linked,

@@ -35,6 +35,9 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Category:    "cloud",
 		Description: "Balance, vouchers & spend · CN/Intl sites & instances",
 		DescZh:      "余额、代金券与月账单 · 支持国内/国际站与实例同步",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: true,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "access_key", Label: "Access Key (AK)", LabelZh: "Access Key (AK)", Type: "password", Required: true, Secret: true, Section: "auth"},
 			{Key: "secret_key", Label: "Secret Key (SK)", LabelZh: "Secret Key (SK)", Type: "password", Required: true, Secret: true, Section: "auth"},

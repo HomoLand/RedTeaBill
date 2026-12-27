@@ -202,6 +202,7 @@ func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 		writeJSONDecodeError(w, err)
 		return
 	}
+	oldName := existing.Name
 	if strings.TrimSpace(req.Name) != "" {
 		existing.Name = strings.TrimSpace(req.Name)
 	}
@@ -235,6 +236,11 @@ func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.UpdateDataSource(ctx, existing); err != nil {
 		writeInternalError(w, "update data source failed", err)
 		return
+	}
+	if existing.Name != oldName {
+		if err := s.Store.SyncDataSourceRename(ctx, uid, existing.ID, oldName, existing.Name, s.providerCaps(existing.Provider).IsMultiVendorPanel); err != nil {
+			slog.Warn("sync data source rename failed", "source_id", existing.ID, "err", err)
+		}
 	}
 	writeJSON(w, http.StatusOK, s.maskSource(*existing))
 }
@@ -399,15 +405,16 @@ func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
 			}
 		case "vps":
 			if trafficMode == "provider_first" || trafficMode == "provider_only" {
-				if ds.Category == "vps_panel" || (ds.Category == "cloud" && (ds.Provider == "tencent" || ds.Provider == "aliyun")) {
+				if s.providerCaps(ds.Provider).HasTraffic {
 					targets = append(targets, ds)
 				}
 			}
 		case "domains":
-			if ds.Category == "registrar" || ds.Category == "rdap" || ds.Provider == "cloudflare" ||
-				((ds.Provider == "aliyun" || ds.Provider == "tencent" || ds.Provider == "aws") &&
-					collector.CfgBool(collector.ParseJSONConfig(ds.ConfigJSON), "sync_domains", true)) {
-				targets = append(targets, ds)
+			if caps := s.providerCaps(ds.Provider); caps.SupportsDomains {
+				if ds.Category == "registrar" || ds.Category == "rdap" ||
+					collector.CfgBool(collector.ParseJSONConfig(ds.ConfigJSON), "sync_domains", true) {
+					targets = append(targets, ds)
+				}
 			}
 		}
 	}

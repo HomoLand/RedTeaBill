@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/llm"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
@@ -117,6 +118,7 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
 		return
 	}
+	sub.Vendor = collector.NormalizeVendor(sub.Vendor)
 	sub.Currency = strings.ToUpper(strings.TrimSpace(sub.Currency))
 	if err := s.Store.CreateSubscription(ctx, &sub); err != nil {
 		writeInternalError(w, "create subscription failed", err)
@@ -149,6 +151,7 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 	if strings.TrimSpace(sub.ExternalRef) == "" {
 		sub.ExternalRef = existing.ExternalRef
 	}
+	sub.Vendor = collector.NormalizeVendor(sub.Vendor)
 	sub.Currency = strings.ToUpper(strings.TrimSpace(sub.Currency))
 	if err := s.Store.UpdateSubscription(ctx, &sub); err != nil {
 		writeInternalError(w, "update subscription failed", err)

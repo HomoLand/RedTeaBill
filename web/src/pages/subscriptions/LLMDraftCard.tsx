@@ -7,7 +7,8 @@ import {
   ArrowRight,
   ExternalLink,
 } from 'lucide-react'
-import { fmtMoney, formatCloudVendor } from '../../lib/api'
+import { fmtMoney } from '../../lib/api'
+import { formatVendor } from '../../lib/providers'
 import { getCurrencyOptions } from '../../lib/currencies'
 import { Lang, createTranslator } from '../../i18n'
 import { FluentBadge, FluentSelect, FluentToggle } from '../../components/FluentUI'
@@ -147,7 +148,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
               </span>
               {draft.vendor && (
                 <span className="text-[11px] text-[var(--text-muted)] truncate">
-                  · {formatCloudVendor(draft.vendor, lang)}
+                  · {formatVendor(draft.vendor, lang)}
                 </span>
               )}
               <FluentBadge color={actionColor} appearance="tint" className="!text-[10px] shrink-0">

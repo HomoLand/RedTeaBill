@@ -4,6 +4,7 @@ import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
 import { fmtMoney, safeJsonParse } from '../../lib/api'
+import { formatProviderBadge, type ProviderMetaInfo } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 
 interface FXRateLite {
@@ -35,6 +36,7 @@ function toBaseCurrency(
 interface AICreditsTabProps {
   lang: Lang
   aiCredits: any[]
+  providerMap?: Record<string, ProviderMetaInfo>
   baseCurrency?: string
   rates?: FXRateLite[]
   lowBalanceEnabled?: boolean
@@ -47,6 +49,7 @@ interface AICreditsTabProps {
 export const AICreditsTab: React.FC<AICreditsTabProps> = ({
   lang,
   aiCredits,
+  providerMap,
   baseCurrency = 'CNY',
   rates = [],
   lowBalanceEnabled = true,
@@ -129,9 +132,9 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
                   <FluentBadge
                     appearance="tint"
                     color="violet"
-                    className="uppercase text-[10px] shrink-0"
+                    className="text-[10px] shrink-0"
                   >
-                    {a.provider}
+                    {formatProviderBadge(a.provider, lang, providerMap)}
                   </FluentBadge>
                 </div>
                 {usageOnly ? (

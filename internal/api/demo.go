@@ -64,13 +64,13 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 			Tags: []string{"eu", "backup"}, Notes: "Offsite BorgBackup & monitoring",
 		},
 		{
-			Name: "redteabill.dev", Category: "domain", Vendor: "Cloudflare Registrar",
+			Name: "redteabill.dev", Category: "domain", Vendor: "cloudflare",
 			BillingType: "fixed", Currency: "USD", Amount: 12.18, BillingCycle: "annual",
 			NextRenewalDate: day(6), AutoRenew: true, Status: "active",
 			LinkedEntity: "redteabill.dev", Tags: []string{"domain", "prod"}, Notes: "Primary demo domain",
 		},
 		{
-			Name: "homelab.org", Category: "domain", Vendor: "Spaceship",
+			Name: "homelab.org", Category: "domain", Vendor: "spaceship",
 			BillingType: "fixed", Currency: "USD", Amount: 9.88, BillingCycle: "annual",
 			NextRenewalDate: day(24), AutoRenew: true, Status: "active",
 			LinkedEntity: "homelab.org", Tags: []string{"domain", "internal"},
@@ -133,7 +133,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 			BaseAmount: 144.80, BaseCurrency: "CNY", FXRate: 7.24, FXSource: "auto", Notes: "自动扣款实付 (Demo)",
 		},
 		{
-			SubscriptionID: subs[3].ID, Title: "redteabill.dev 年付续费", Vendor: "Cloudflare Registrar", Category: "domain",
+			SubscriptionID: subs[3].ID, Title: "redteabill.dev 年付续费", Vendor: "cloudflare", Category: "domain",
 			PaidDate: day(-5), PeriodStart: now.AddDate(-1, 0, 6).Format("2006-01-02"), PeriodEnd: subs[3].NextRenewalDate,
 			ListAmount: 12.18, DiscountAmount: 0, PaidAmount: 12.18, Currency: "USD",
 			BaseAmount: 88.43, BaseCurrency: "CNY", FXRate: 7.26, FXSource: "auto", Notes: "Cloudflare 成本价续费 (Demo)",
@@ -276,9 +276,9 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 
 	// 5. Domain Records (RDAP & Registrar)
 	domains := []*db.DomainRecord{
-		{UserID: uid, SourceID: cfID, Domain: "redteabill.dev", Registrar: "Cloudflare Registrar", ExpiresAt: day(6) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "cloudflare", SyncedAt: nowStr},
-		{UserID: uid, SourceID: "", Domain: "homelab.org", Registrar: "Spaceship", ExpiresAt: day(24) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "spaceship", SyncedAt: nowStr},
-		{UserID: uid, SourceID: "", Domain: "my-nas.xyz", Registrar: "Dynadot", ExpiresAt: day(118) + "T00:00:00Z", AutoRenew: false, StatusJSON: `["ok"]`, SourceType: "dynadot", SyncedAt: nowStr},
+		{UserID: uid, SourceID: cfID, Domain: "redteabill.dev", Registrar: "cloudflare", ExpiresAt: day(6) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "cloudflare", SyncedAt: nowStr},
+		{UserID: uid, SourceID: "", Domain: "homelab.org", Registrar: "spaceship", ExpiresAt: day(24) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "spaceship", SyncedAt: nowStr},
+		{UserID: uid, SourceID: "", Domain: "my-nas.xyz", Registrar: "dynadot", ExpiresAt: day(118) + "T00:00:00Z", AutoRenew: false, StatusJSON: `["ok"]`, SourceType: "dynadot", SyncedAt: nowStr},
 		{UserID: uid, SourceID: "", Domain: "edge-cdn.net", Registrar: "Porkbun LLC", ExpiresAt: day(245) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "rdap", SyncedAt: nowStr},
 	}
 	for _, dom := range domains {

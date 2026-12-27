@@ -3,12 +3,19 @@ import { Server, RefreshCw, AlertTriangle, Settings2 } from 'lucide-react'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
-import { fmtDateTime, formatCloudVendor } from '../../lib/api'
+import { fmtDateTime } from '../../lib/api'
+import {
+  formatProviderBadge,
+  formatVendor,
+  isMultiVendorPanel,
+  type ProviderMetaInfo,
+} from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 
 interface VPSTrafficTabProps {
   lang: Lang
   vpsList: any[]
+  providerMap?: Record<string, ProviderMetaInfo>
   trafficSource?: any
   busy: boolean
   onSync: () => void
@@ -18,6 +25,7 @@ interface VPSTrafficTabProps {
 export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
   lang,
   vpsList,
+  providerMap,
   trafficSource,
   busy,
   onSync,
@@ -88,31 +96,28 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
             const unlimited = Number(v.quota_gb) <= 0
             const high = !unlimited && v.percent_used >= 85
             const mid = !unlimited && !high && v.percent_used >= 60
-            const prov = String(v.provider || '').toLowerCase()
-            const isPanel = prov === 'virtfusion' || prov === 'virtualizor'
+            const isProm = v.source === 'prometheus'
+            const isPanel = !isProm && isMultiVendorPanel(v.provider, providerMap)
             const isSharedPack = String(v.subscription_id || '').startsWith('cloud:')
-            const isCloudPkg = v.source === 'provider' && !isPanel
 
+            const badgeKey = isProm ? 'prometheus' : v.provider
             const sourceBadgeLabel =
-              prov === 'virtfusion'
-                ? 'VirtFusion'
-                : prov === 'virtualizor'
-                  ? 'Virtualizor'
-                  : isCloudPkg
-                    ? t('infra.vps.providerApi')
-                    : 'Prometheus'
-            const sourceBadgeColor = isPanel
-              ? ('success' as const)
-              : isCloudPkg
-                ? ('info' as const)
-                : ('violet' as const)
+              formatProviderBadge(badgeKey, lang, providerMap) ||
+              (isProm ? 'Prometheus' : t('infra.vps.providerApi'))
+            const sourceBadgeColor = isProm
+              ? ('violet' as const)
+              : isPanel
+                ? ('success' as const)
+                : ('info' as const)
 
             const dir = localizeTrafficDirection(v.traffic_mode)
             const used = Number(v.used_gb || 0)
-            const vendorLabel = formatCloudVendor(v.vendor, lang)
+            const rawVendorLabel = formatVendor(v.vendor, lang)
+            const distinctVendorLabel =
+              rawVendorLabel && rawVendorLabel !== sourceBadgeLabel ? rawVendorLabel : ''
             const subtitleText = isSharedPack
-              ? [vendorLabel, t('infra.vps.sharedPack')].filter(Boolean).join(' · ')
-              : vendorLabel
+              ? [distinctVendorLabel, t('infra.vps.sharedPack')].filter(Boolean).join(' · ')
+              : distinctVendorLabel
 
             return (
               <div

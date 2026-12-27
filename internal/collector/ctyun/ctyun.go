@@ -49,6 +49,9 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Category:      "cloud",
 		Description:   "Monthly spend, coupons & service breakdown · Optional ECS expiry sync",
 		DescZh:        "月度账单、代金券抵扣与分服务明细 · 可选同步云主机到期",
+		Capabilities: collector.ProviderCapabilities{
+			HasBalance: false,
+		},
 		Fields: []collector.FieldSchema{
 			{Key: "access_key", Label: "Access Key (AK)", LabelZh: "Access Key (AK)", Type: "password", Required: true, Secret: true, Section: "auth"},
 			{Key: "secret_key", Label: "Secret Key (SK)", LabelZh: "Secret Key (SK)", Type: "password", Required: true, Secret: true, Section: "auth"},
