@@ -730,7 +730,7 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 			}
 		}
 	}
-	if (ds.Category == "vps_panel" || ds.Provider == "tencent" || len(res.Traffic) > 0) && !res.SkipTrafficReplace {
+	if (ds.Category == "vps_panel" || ds.Provider == "tencent" || ds.Provider == "aliyun" || len(res.Traffic) > 0) && !res.SkipTrafficReplace {
 		var panelAccount string
 		if ds.Category == "vps_panel" {
 			panelAccount = collector.CfgString(cfg, "vendor_label", "")

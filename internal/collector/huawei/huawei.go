@@ -168,13 +168,18 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				Data []struct {
 					ResourceID      string `json:"resource_id"`
 					ResourceName    string `json:"resource_name"`
+					ServiceTypeCode string `json:"service_type_code"`
 					ServiceTypeName string `json:"service_type_name"`
+					Status          int    `json:"status"`
 					ExpiredTime     string `json:"expired_time"`
 				} `json:"data"`
 			}
 			if json.Unmarshal(instRaw, &instResp) == nil {
 				for _, d := range instResp.Data {
 					if d.ResourceID == "" {
+						continue
+					}
+					if d.Status == 6 || collector.IsExpiredBeyondGrace(d.ExpiredTime, now, 30) {
 						continue
 					}
 					name := d.ResourceName
@@ -191,7 +196,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					syncedSubs = append(syncedSubs, collector.SyncedSubscription{
 						ExternalKey:     "res:" + d.ResourceID,
 						Name:            name,
-						Category:        "cloud_fixed",
+						Category:        classifyHuaweiCategory(d.ServiceTypeCode, d.ServiceTypeName),
 						Vendor:          "huawei",
 						Currency:        res.Currency,
 						BillingCycle:    "",
@@ -212,6 +217,17 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		Subscriptions: syncedSubs,
 		Warnings:      warnings,
 	}, nil
+}
+
+func classifyHuaweiCategory(serviceTypeCode, serviceTypeName string) string {
+	code := strings.ToLower(strings.TrimSpace(serviceTypeCode))
+	name := strings.ToLower(strings.TrimSpace(serviceTypeName))
+	for _, kw := range []string{"ec2", "ecs", "hecs", "flexus", "bms", "云服务器", "云耀"} {
+		if strings.Contains(code, kw) || strings.Contains(name, kw) {
+			return "vps"
+		}
+	}
+	return "cloud_fixed"
 }
 
 func (c *Collector) signedGet(ctx context.Context, rawURL, ak, sk string, now time.Time) ([]byte, error) {

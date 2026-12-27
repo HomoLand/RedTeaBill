@@ -44,8 +44,8 @@ func (c *Collector) Meta() collector.ProviderMeta {
 			{Key: "include_credits", Label: "Include Vouchers", LabelZh: "包含代金券", Type: "bool", Default: true, Section: "options"},
 			{Key: "sync_domains", Label: "Sync Domains (Expiry & Plans)", LabelZh: "自动同步域名（到期与订阅）", Type: "bool", Default: true, Section: "options"},
 			{Key: "sync_instances", Label: "Sync Expiring Instances", LabelZh: "自动同步包年包月实例", Type: "bool", Default: true, Section: "options"},
-			{Key: "enable_lighthouse", Label: "Include Lighthouse Traffic Packages", LabelZh: "查询轻量应用服务器流量包", Type: "bool", Default: false, Section: "options"},
-			{Key: "lighthouse_regions", Label: "Lighthouse Regions (CSV)", LabelZh: "轻量服务器地域（逗号分隔）", Type: "text", Default: "ap-shanghai,ap-hongkong,ap-singapore", Section: "options", DependsOn: "enable_lighthouse", FullWidth: true},
+			{Key: "enable_lighthouse", Label: "Include Lighthouse Traffic Packages", LabelZh: "查询轻量应用服务器流量包", Type: "bool", Default: true, Section: "options"},
+			{Key: "lighthouse_regions", Label: "Lighthouse Regions (CSV, auto-detect if empty)", LabelZh: "轻量服务器地域（逗号分隔，留空自动发现）", Type: "text", Default: "", Placeholder: "ap-shanghai,ap-hongkong,ap-singapore", Section: "options", DependsOn: "enable_lighthouse", FullWidth: true},
 		},
 	}
 }
@@ -184,28 +184,43 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		}
 	}
 
-	// 3. Optional Renew Instances Sync (run before Lighthouse traffic so names can be attached)
+	// 3. Optional Renew Instances Sync (run before Lighthouse traffic so names & regions can be attached)
+	syncDomains := collector.CfgBool(cfg, "sync_domains", true)
 	instNameByID := map[string]string{}
 	instSubIdx := map[string]int{}
+	lhRegionSet := map[string]bool{}
 	if collector.CfgBool(cfg, "sync_instances", true) {
 		if rRaw, err := c.callTC3(ctx, billingURL, "billing", "2018-07-09", "DescribeRenewInstances", "", sid, skey, `{"MaxResults":100}`, now); err == nil {
 			var rResp struct {
 				Response struct {
 					InstanceList []struct {
-						InstanceId   string  `json:"InstanceId"`
-						InstanceName string  `json:"InstanceName"`
-						ProductName  string  `json:"ProductName"`
-						ExpireTime   string  `json:"ExpireTime"`
-						RenewFlag    string  `json:"RenewFlag"`
-						Fee          float64 `json:"Fee"`
-						TimeSpan     int     `json:"TimeSpan"`
-						TimeUnit     string  `json:"TimeUnit"`
+						InstanceId      string  `json:"InstanceId"`
+						InstanceName    string  `json:"InstanceName"`
+						ProductCode     string  `json:"ProductCode"`
+						SubProductCode  string  `json:"SubProductCode"`
+						ProductName     string  `json:"ProductName"`
+						RegionCode      string  `json:"RegionCode"`
+						Status          string  `json:"Status"`
+						ExpireTime      string  `json:"ExpireTime"`
+						RenewFlag       string  `json:"RenewFlag"`
+						Fee             float64 `json:"Fee"`
+						TimeSpan        int     `json:"TimeSpan"`
+						TimeUnit        string  `json:"TimeUnit"`
+						RenewPeriod     int     `json:"RenewPeriod"`
+						RenewPeriodUnit string  `json:"RenewPeriodUnit"`
 					} `json:"InstanceList"`
 				} `json:"Response"`
 			}
 			if json.Unmarshal(rRaw, &rResp) == nil {
 				for _, inst := range rResp.Response.InstanceList {
 					if inst.InstanceId == "" {
+						continue
+					}
+					if collector.IsTerminalInstanceStatus(inst.Status) || collector.IsExpiredBeyondGrace(inst.ExpireTime, now, 30) {
+						continue
+					}
+					cat := classifyTencentCategory(inst.ProductCode, inst.SubProductCode, inst.ProductName, inst.InstanceId)
+					if cat == "domain" && syncDomains {
 						continue
 					}
 					name := inst.InstanceName
@@ -216,19 +231,28 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 						name = inst.InstanceId
 					}
 					instNameByID[inst.InstanceId] = name
+					if reg := strings.TrimSpace(inst.RegionCode); reg != "" && isTencentLighthouse(inst.ProductCode, inst.SubProductCode, inst.ProductName, inst.InstanceId) {
+						lhRegionSet[reg] = true
+					}
 					expDate := ""
 					if len(inst.ExpireTime) >= 10 {
 						expDate = inst.ExpireTime[:10]
+					}
+					cycleSpan := inst.RenewPeriod
+					cycleUnit := inst.RenewPeriodUnit
+					if cycleSpan <= 0 || strings.TrimSpace(cycleUnit) == "" {
+						cycleSpan = inst.TimeSpan
+						cycleUnit = inst.TimeUnit
 					}
 					instSubIdx[inst.InstanceId] = len(syncedSubs)
 					syncedSubs = append(syncedSubs, collector.SyncedSubscription{
 						ExternalKey:     "inst:" + inst.InstanceId,
 						Name:            name,
-						Category:        "cloud_fixed",
+						Category:        cat,
 						Vendor:          "tencent",
 						Currency:        "CNY",
 						Amount:          inst.Fee,
-						BillingCycle:    mapTencentCycle(inst.TimeSpan, inst.TimeUnit),
+						BillingCycle:    mapTencentCycle(cycleSpan, cycleUnit),
 						NextRenewalDate: expDate,
 						AutoRenew:       strings.EqualFold(inst.RenewFlag, "NOTIFY_AND_AUTO_RENEW"),
 						LinkedEntity:    inst.InstanceId,
@@ -242,22 +266,29 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 
 	// 4. Optional Lighthouse Traffic Packages (account rollup + per-instance TrafficQuotaItem)
 	var traffic []collector.TrafficQuotaItem
-	skipTrafficReplace := false
-	if collector.CfgBool(cfg, "enable_lighthouse", false) {
+	enableLH := collector.CfgBool(cfg, "enable_lighthouse", true)
+	skipTrafficReplace := !enableLH
+	if enableLH {
 		lhURL := c.LighthouseEndpoint
 		if lhURL == "" {
 			lhURL = "https://lighthouse.tencentcloudapi.com/"
 		}
-		regions := collector.CfgString(cfg, "lighthouse_regions", "ap-shanghai,ap-hongkong,ap-singapore")
+		for _, r := range strings.Split(collector.CfgString(cfg, "lighthouse_regions", ""), ",") {
+			if r = strings.TrimSpace(r); r != "" {
+				lhRegionSet[r] = true
+			}
+		}
+		regions := make([]string, 0, len(lhRegionSet))
+		for r := range lhRegionSet {
+			regions = append(regions, r)
+		}
+		sort.Strings(regions)
+
 		const gib = 1024.0 * 1024.0 * 1024.0
 		seenRegion := map[string]bool{}
 		seenInst := map[string]bool{}
 		lhSuccessRegions := 0
-		for _, reg := range strings.Split(regions, ",") {
-			reg = strings.TrimSpace(reg)
-			if reg == "" {
-				continue
-			}
+		for _, reg := range regions {
 			regKey := strings.ToLower(reg)
 			if seenRegion[regKey] {
 				continue
@@ -318,15 +349,19 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					if sName == "" {
 						sName = instID
 					}
+					roundedQuota := math.Round(instTotal*100) / 100
 					traffic = append(traffic, collector.TrafficQuotaItem{
 						ServerID:    instID,
 						ServerName:  sName,
 						UsedGB:      math.Round(instUsed*100) / 100,
-						QuotaGB:     math.Round(instTotal*100) / 100,
+						QuotaGB:     roundedQuota,
+						TrafficMode: "both",
 						PeriodStart: pStart,
 						PeriodEnd:   pEnd,
 					})
 					if idx, ok := instSubIdx[instID]; ok {
+						syncedSubs[idx].Category = "vps"
+						syncedSubs[idx].TrafficQuotaGB = roundedQuota
 						if rd := parseResetDay(pStart); rd > 0 {
 							syncedSubs[idx].TrafficResetDay = rd
 						}
@@ -340,7 +375,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 	}
 
 	// 5. Optional Domain List Sync
-	if collector.CfgBool(cfg, "sync_domains", true) {
+	if syncDomains {
 		domURL := c.DomainEndpoint
 		if domURL == "" {
 			domURL = "https://domain.tencentcloudapi.com/"
@@ -399,6 +434,35 @@ func parseResetDay(periodStart string) int {
 		}
 	}
 	return 0
+}
+
+func isTencentLighthouse(productCode, subProductCode, productName, instanceID string) bool {
+	code := strings.ToLower(strings.TrimSpace(productCode))
+	sub := strings.ToLower(strings.TrimSpace(subProductCode))
+	name := strings.ToLower(strings.TrimSpace(productName))
+	id := strings.ToLower(strings.TrimSpace(instanceID))
+	return strings.Contains(code, "lighthouse") ||
+		strings.Contains(sub, "lighthouse") ||
+		strings.HasPrefix(id, "lhins-") ||
+		strings.Contains(name, "轻量")
+}
+
+func classifyTencentCategory(productCode, subProductCode, productName, instanceID string) string {
+	code := strings.ToLower(strings.TrimSpace(productCode))
+	sub := strings.ToLower(strings.TrimSpace(subProductCode))
+	name := strings.ToLower(strings.TrimSpace(productName))
+	id := strings.ToLower(strings.TrimSpace(instanceID))
+	switch {
+	case isTencentLighthouse(code, sub, name, id) ||
+		code == "p_cvm" || code == "cvm" || sub == "p_cvm" || sub == "cvm" ||
+		strings.HasPrefix(id, "ins-") || strings.Contains(name, "云服务器"):
+		return "vps"
+	case code == "p_domain" || strings.Contains(code, "domain") || strings.Contains(code, "dnspod") ||
+		strings.Contains(sub, "domain") || strings.Contains(sub, "dnspod") || strings.Contains(name, "域名"):
+		return "domain"
+	default:
+		return "cloud_fixed"
+	}
 }
 
 func mapTencentCycle(span int, unit string) string {

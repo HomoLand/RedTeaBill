@@ -6,7 +6,7 @@ import type { InfraSection, PageKey, SettingsSection } from '../../components/La
 import { fmtDateTime, fmtMoney, safeJsonParse } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 
-const POST_PAID_PROVIDERS = new Set(['aws', 'gcp', 'azure', 'hetzner', 'cloudflare'])
+const POST_PAID_PROVIDERS = new Set(['aws', 'gcp', 'azure', 'hetzner', 'cloudflare', 'ctyun'])
 
 interface CloudAccountsTabProps {
   lang: Lang

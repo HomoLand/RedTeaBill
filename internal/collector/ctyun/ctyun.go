@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -21,6 +22,12 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/notify"
+)
+
+const (
+	defaultBillingEndpoint     = "https://acct-global.ctapi.ctyun.cn"
+	legacyWrongBillingEndpoint = "https://ctbilling-global.ctapi.ctyun.cn"
+	defaultECSEndpoint         = "https://ctecs-global.ctapi.ctyun.cn"
 )
 
 var cstZone = time.FixedZone("CST", 8*3600)
@@ -36,23 +43,29 @@ func New() *Collector {
 
 func (c *Collector) Meta() collector.ProviderMeta {
 	return collector.ProviderMeta{
-		Provider:    "ctyun",
+		Provider:      "ctyun",
 		DisplayName:   "CTYun",
 		DisplayNameZh: "天翼云 (CTYun)",
-		Category:    "cloud",
-		Description: "Balance, vouchers & spend · Optional ECS expiry sync",
-		DescZh:      "余额、代金券与月账单 · 可选同步云主机到期",
+		Category:      "cloud",
+		Description:   "Monthly spend, coupons & service breakdown · Optional ECS expiry sync",
+		DescZh:        "月度账单、代金券抵扣与分服务明细 · 可选同步云主机到期",
 		Fields: []collector.FieldSchema{
 			{Key: "access_key", Label: "Access Key (AK)", LabelZh: "Access Key (AK)", Type: "password", Required: true, Secret: true, Section: "auth"},
 			{Key: "secret_key", Label: "Secret Key (SK)", LabelZh: "Secret Key (SK)", Type: "password", Required: true, Secret: true, Section: "auth"},
-			{Key: "include_credits", Label: "Include Vouchers / Credits", LabelZh: "包含代金券 / 赠金", Type: "bool", Default: true, Section: "options"},
 			{Key: "sync_instances", Label: "Sync ECS Expiring Instances", LabelZh: "自动同步云主机到期", Type: "bool", Default: true, Section: "options"},
 			{Key: "region_ids", Label: "ECS Region IDs (CSV, Optional)", LabelZh: "云主机地域 ID（逗号分隔，可选）", Type: "text", Placeholder: "bb9fdb42056f11eda1610242ac110002", Section: "options", DependsOn: "sync_instances", FullWidth: true},
-			{Key: "billing_endpoint", Label: "Billing Endpoint", LabelZh: "账单 API Endpoint", Type: "text", Default: "https://ctbilling-global.ctapi.ctyun.cn", Section: "advanced", FullWidth: true},
-			{Key: "balance_path", Label: "Balance API Path", LabelZh: "余额接口路径", Type: "text", Default: "/v4/billing/query-account-balance", Section: "advanced"},
-			{Key: "bill_path", Label: "Bill Summary API Path", LabelZh: "月账单接口路径", Type: "text", Default: "/v4/billing/query-bill-summary", Section: "advanced"},
+			{Key: "billing_endpoint", Label: "Billing Endpoint", LabelZh: "账单 API Endpoint", Type: "text", Default: defaultBillingEndpoint, Section: "advanced", FullWidth: true},
+			{Key: "contract_id", Label: "Contract ID (Optional)", LabelZh: "合同号（可选）", Type: "text", Section: "advanced", FullWidth: true},
 		},
 	}
+}
+
+func normalizeBillingEndpoint(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if s == "" || strings.EqualFold(s, legacyWrongBillingEndpoint) {
+		return defaultBillingEndpoint
+	}
+	return s
 }
 
 func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map[string]string) (*collector.CollectResult, error) {
@@ -62,88 +75,43 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		return nil, fmt.Errorf("ctyun access_key and secret_key are required")
 	}
 
-	billingBase := strings.TrimRight(collector.CfgString(cfg, "billing_endpoint", "https://ctbilling-global.ctapi.ctyun.cn"), "/")
+	billingBase := normalizeBillingEndpoint(collector.CfgString(cfg, "billing_endpoint", defaultBillingEndpoint))
 	if err := notify.ValidateHTTPURL(billingBase); err != nil {
 		return nil, fmt.Errorf("invalid ctyun billing_endpoint: %w", err)
 	}
-	balancePath := collector.CfgString(cfg, "balance_path", "/v4/billing/query-account-balance")
-	billPath := collector.CfgString(cfg, "bill_path", "/v4/billing/query-bill-summary")
-	includeCredits := collector.CfgBool(cfg, "include_credits", true)
+	contractID := collector.CfgString(cfg, "contract_id", "")
 	syncInstances := collector.CfgBool(cfg, "sync_instances", true)
 	regionCSV := collector.CfgString(cfg, "region_ids", "")
 	now := time.Now().UTC()
+	cycle := now.In(cstZone).Format("200601")
 
 	res := &collector.CloudResult{
 		Currency: "CNY",
-		Extra:    map[string]any{},
+		Extra: map[string]any{
+			"balance_supported": false,
+			"billing_cycle":     cycle,
+		},
 	}
-	var warnings []string
 	var syncedSubs []collector.SyncedSubscription
 
-	// 1. Account Balance (required)
-	balURL := joinURL(billingBase, balancePath)
-	balRaw, err := c.signedRequest(ctx, http.MethodGet, balURL, nil, ak, sk, now)
+	// 1. Monthly Billing (2026-07-01 unified API in yuan, fallback to 2022-03-08 APIs in fen)
+	// Note: CTYun OpenAPI (eop.ctyun.cn) does not expose a public account balance or voucher balance API.
+	mtdSpend, creditsApplied, services, apiVersion, warnings, err := c.collectBilling(ctx, billingBase, cycle, contractID, ak, sk, now)
 	if err != nil {
-		return nil, fmt.Errorf("ctyun balance: %w", err)
+		return nil, fmt.Errorf("ctyun billing: %w", err)
 	}
-	balObj, err := unwrapReturnObj(balRaw)
-	if err != nil {
-		return nil, fmt.Errorf("ctyun balance parse: %w", err)
-	}
-	if cur := firstString(balObj, "currency", "currencyCode"); cur != "" {
-		res.Currency = strings.ToUpper(cur)
-	}
-	cash, hasCash := firstFloat(balObj, "cashBalance", "availableCashBalance", "cashAmount")
-	credit, _ := firstFloat(balObj, "voucherBalance", "couponBalance", "creditBalance", "giftBalance", "availableCouponAmount", "voucherAmount")
-	totalBal, hasTotal := firstFloat(balObj, "availableBalance", "totalBalance", "balance", "amount", "availableAmount")
+	res.MTDSpend = mtdSpend
+	res.CreditsApplied = creditsApplied
+	res.Services = services
+	res.Extra["billing_api"] = apiVersion
 
-	if hasCash {
-		res.CashBalance = cash
-	} else if hasTotal && credit > 0 && totalBal >= credit {
-		res.CashBalance = totalBal - credit
-	} else if hasTotal {
-		res.CashBalance = totalBal
-	}
-	if includeCredits {
-		res.CreditBalance = credit
-		res.Balance = res.CashBalance + res.CreditBalance
-	} else {
-		res.Balance = res.CashBalance
-	}
-	if !hasCash && credit == 0 && hasTotal {
-		res.Balance = totalBal
-	}
-
-	// 2. Monthly Bill Summary (optional, graceful warn)
-	cycle := now.In(cstZone).Format("200601")
-	billURL := joinURL(billingBase, billPath) + "?billCycle=" + url.QueryEscape(cycle)
-	if billRaw, err := c.signedRequest(ctx, http.MethodGet, billURL, nil, ak, sk, now); err == nil {
-		if billObj, err := unwrapReturnObj(billRaw); err == nil {
-			if amt, ok := firstFloat(billObj, "cashAmount", "payableAmount", "mtdSpend", "actualAmount", "realAmount", "totalAmount", "billAmount", "amount"); ok {
-				res.MTDSpend = amt
-			}
-			if applied, ok := firstFloat(billObj, "voucherAmount", "couponAmount", "creditsApplied", "voucherDeduct", "deductAmount", "cashCouponAmount"); ok {
-				res.CreditsApplied = applied
-			}
-			if cur := firstString(billObj, "currency", "currencyCode"); cur != "" {
-				res.Currency = strings.ToUpper(cur)
-			}
-			res.Services = extractServices(billObj, res.Currency)
-			sort.Slice(res.Services, func(i, j int) bool { return res.Services[i].Amount > res.Services[j].Amount })
-		} else {
-			warnings = append(warnings, "bill_summary: "+err.Error())
-		}
-	} else {
-		warnings = append(warnings, "bill_summary: "+err.Error())
-	}
-
-	// 3. Optional ECS Instance Expiry Sync
+	// 2. Optional ECS Instance Expiry Sync (official /v4/ecs/list-instances + /v4/ecs/get-auto-renew-config)
 	if syncInstances && regionCSV != "" {
-		ecsBase := c.ECSEndpoint
+		ecsBase := strings.TrimRight(c.ECSEndpoint, "/")
 		if ecsBase == "" {
-			ecsBase = "https://ctecs-global.ctapi.ctyun.cn"
+			ecsBase = defaultECSEndpoint
 		}
-		ecsURL := joinURL(strings.TrimRight(ecsBase, "/"), "/v4/ecs/list")
+		ecsURL := joinURL(ecsBase, "/v4/ecs/list-instances")
 		for _, regionID := range strings.Split(regionCSV, ",") {
 			regionID = strings.TrimSpace(regionID)
 			if regionID == "" {
@@ -159,10 +127,13 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				warnings = append(warnings, fmt.Sprintf("ecs(%s): %v", regionID, err))
 				continue
 			}
-			items, err := parseECSInstances(raw, res.Currency)
+			items, err := parseECSInstances(raw, res.Currency, now)
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("ecs(%s): %v", regionID, err))
 				continue
+			}
+			for i := range items {
+				c.enrichECSAutoRenew(ctx, ecsBase, regionID, &items[i], ak, sk, now)
 			}
 			syncedSubs = append(syncedSubs, items...)
 		}
@@ -170,11 +141,266 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 
 	return &collector.CollectResult{
 		Category:      "cloud",
-		Summary:       fmt.Sprintf("CTYun balance %.2f %s (cash %.2f, voucher %.2f), MTD %.2f %s, %d instances", res.Balance, res.Currency, res.CashBalance, res.CreditBalance, res.MTDSpend, res.Currency, len(syncedSubs)),
+		Summary:       fmt.Sprintf("CTYun MTD %.2f %s (coupons %.2f), %d instances", res.MTDSpend, res.Currency, res.CreditsApplied, len(syncedSubs)),
 		Cloud:         res,
 		Subscriptions: syncedSubs,
 		Warnings:      warnings,
 	}, nil
+}
+
+func (c *Collector) collectBilling(ctx context.Context, billingBase, cycle, contractID, ak, sk string, now time.Time) (float64, float64, []db.CloudServiceCost, string, []string, error) {
+	bySvc := map[string]float64{}
+	var warnings []string
+
+	// Primary: 2026-07-01 unified API (/acct/acct-openapi/queryProductCycleBill, amounts in yuan).
+	mtdSpend, creditsApplied, apiVersion, fallback, err := c.collectUnifiedBilling(ctx, billingBase, cycle, contractID, ak, sk, now, bySvc)
+	if err != nil && !fallback {
+		return 0, 0, nil, "", warnings, err
+	}
+	if fallback {
+		mtdSpend, creditsApplied, apiVersion, warnings, err = c.collectLegacyV2022Billing(ctx, billingBase, cycle, contractID, ak, sk, now, bySvc)
+		if err != nil {
+			return 0, 0, nil, "", warnings, err
+		}
+	}
+
+	if mtdSpend < 0 {
+		mtdSpend = 0
+	}
+	if creditsApplied < 0 {
+		creditsApplied = 0
+	}
+	mtdSpend = round2(mtdSpend)
+	creditsApplied = round2(creditsApplied)
+
+	var services []db.CloudServiceCost
+	for svc, amt := range bySvc {
+		r := round2(amt)
+		if r > 0 {
+			services = append(services, db.CloudServiceCost{Service: svc, Amount: r, Currency: "CNY"})
+		}
+	}
+	sort.Slice(services, func(i, j int) bool { return services[i].Amount > services[j].Amount })
+	return mtdSpend, creditsApplied, services, apiVersion, warnings, nil
+}
+
+func (c *Collector) collectUnifiedBilling(ctx context.Context, billingBase, cycle, contractID, ak, sk string, now time.Time, bySvc map[string]float64) (float64, float64, string, bool, error) {
+	const pageSize = 100
+	const maxPages = 10
+	endpoint := joinURL(billingBase, "/acct/acct-openapi/queryProductCycleBill")
+
+	var totalSpend, totalCoupon float64
+	for page := 1; page <= maxPages; page++ {
+		bodyMap := map[string]any{
+			"billingCycleId": cycle,
+			"pageNo":         page,
+			"pageSize":       pageSize,
+		}
+		if contractID != "" {
+			bodyMap["contractId"] = contractID
+		}
+		payload, _ := json.Marshal(bodyMap)
+		raw, err := c.signedRequest(ctx, http.MethodPost, endpoint, payload, ak, sk, now)
+		if err != nil {
+			if page == 1 && shouldFallbackLegacyBilling(err) {
+				return 0, 0, "", true, err
+			}
+			return 0, 0, "", false, err
+		}
+		rows, totalCount, err := unwrapBillingPage(raw)
+		if err != nil {
+			if page == 1 && shouldFallbackLegacyBilling(err) {
+				return 0, 0, "", true, err
+			}
+			return 0, 0, "", false, err
+		}
+		spend, coupon, _ := accumulateBillingRows(rows, 1.0, bySvc)
+		totalSpend += spend
+		totalCoupon += coupon
+		if len(rows) < pageSize || (totalCount > 0 && page*pageSize >= totalCount) {
+			break
+		}
+	}
+	return totalSpend, totalCoupon, "queryProductCycleBill", false, nil
+}
+
+func (c *Collector) collectLegacyV2022Billing(ctx context.Context, billingBase, cycle, contractID, ak, sk string, now time.Time, bySvc map[string]float64) (float64, float64, string, []string, error) {
+	var warnings []string
+	// 1. Summary by bill type (amounts in fen -> divide by 100).
+	sumBody := map[string]any{"billingCycleId": cycle}
+	if contractID != "" {
+		sumBody["contractId"] = contractID
+	}
+	sumPayload, _ := json.Marshal(sumBody)
+	sumRaw, err := c.signedRequest(ctx, http.MethodPost, joinURL(billingBase, "/monthly_bill_summary_billType"), sumPayload, ak, sk, now)
+	if err != nil {
+		return 0, 0, "", warnings, err
+	}
+	sumObj, err := unwrapReturnObj(sumRaw)
+	if err != nil {
+		return 0, 0, "", warnings, err
+	}
+	summarySpend, ok := firstFloat(sumObj, "totalAmount")
+	if !ok {
+		summarySpend, _ = firstFloat(sumObj, "totalCashAmount")
+	}
+	summarySpend *= 0.01
+	summaryCoupon, _ := firstFloat(sumObj, "totalCouponAmount")
+	summaryCoupon *= 0.01
+
+	// 2. Gracefully fetch on-demand and subscription product breakdowns (amounts in fen -> divide by 100).
+	var detailSpend, detailCoupon float64
+	var detailRows int
+
+	onDemandBody := map[string]any{
+		"billingCycleId": cycle,
+		"pageNo":         1,
+		"pageSize":       100,
+		"hasTotal":       false,
+	}
+	if contractID != "" {
+		onDemandBody["contractId"] = contractID
+	}
+	odPayload, _ := json.Marshal(onDemandBody)
+	if odRaw, err := c.signedRequest(ctx, http.MethodPost, joinURL(billingBase, "/qryOnDemandBillDetail_Prod_CycleId"), odPayload, ak, sk, now); err == nil {
+		if rows, _, err := unwrapBillingPage(odRaw); err == nil {
+			s, cp, n := accumulateBillingRows(rows, 0.01, bySvc)
+			detailSpend += s
+			detailCoupon += cp
+			detailRows += n
+		} else {
+			warnings = append(warnings, "ondemand_bill: "+err.Error())
+		}
+	} else {
+		warnings = append(warnings, "ondemand_bill: "+err.Error())
+	}
+
+	cycleBody := map[string]any{
+		"billingCycleId": cycle,
+		"pageNo":         1,
+		"pageSize":       100,
+	}
+	if contractID != "" {
+		cycleBody["contractId"] = contractID
+	}
+	cyPayload, _ := json.Marshal(cycleBody)
+	if cyRaw, err := c.signedRequest(ctx, http.MethodPost, joinURL(billingBase, "/qryCycleBillDetail_Prod_CycleId"), cyPayload, ak, sk, now); err == nil {
+		if rows, _, err := unwrapBillingPage(cyRaw); err == nil {
+			s, cp, n := accumulateBillingRows(rows, 0.01, bySvc)
+			detailSpend += s
+			detailCoupon += cp
+			detailRows += n
+		} else {
+			warnings = append(warnings, "cycle_bill: "+err.Error())
+		}
+	} else {
+		warnings = append(warnings, "cycle_bill: "+err.Error())
+	}
+
+	finalSpend := summarySpend
+	finalCoupon := summaryCoupon
+	if detailRows > 0 {
+		if detailSpend != 0 || summarySpend == 0 {
+			finalSpend = detailSpend
+		}
+		if detailCoupon != 0 || summaryCoupon == 0 {
+			finalCoupon = detailCoupon
+		}
+	}
+	return finalSpend, finalCoupon, "v2022-03-08", warnings, nil
+}
+
+func shouldFallbackLegacyBilling(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "http 404") ||
+		strings.Contains(s, "ctapi_10000") ||
+		strings.Contains(s, "api not found") ||
+		strings.Contains(s, "ctyun status 900")
+}
+
+func accumulateBillingRows(rows []any, scale float64, bySvc map[string]float64) (float64, float64, int) {
+	var totalSpend, totalCoupon float64
+	count := 0
+	for _, el := range rows {
+		m, ok := el.(map[string]any)
+		if !ok {
+			continue
+		}
+		count++
+		payable, hasPayable := firstFloat(m, "payableAmount")
+		cashAmt, _ := firstFloat(m, "amount")
+		couponAmt, _ := firstFloat(m, "coupon")
+		rowSpend := cashAmt
+		if hasPayable && payable != 0 {
+			rowSpend = payable
+		}
+		rowSpend *= scale
+		couponAmt *= scale
+		totalSpend += rowSpend
+		if couponAmt > 0 {
+			totalCoupon += couponAmt
+		}
+		if name := firstString(m, "productName", "productCode", "resourceType"); name != "" {
+			bySvc[name] += rowSpend
+		}
+	}
+	return totalSpend, totalCoupon, count
+}
+
+func unwrapBillingPage(raw []byte) ([]any, int, error) {
+	var env map[string]any
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, 0, err
+	}
+	if code, ok := env["statusCode"]; ok {
+		if f, err := toFloat(code); err == nil && f != 800 && f != 200 && f != 0 {
+			msg := firstString(env, "msg", "message", "description", "errorMessage")
+			return nil, 0, fmt.Errorf("ctyun status %.0f: %s", f, msg)
+		}
+	}
+	var container map[string]any
+	if ro, ok := env["returnObj"].(map[string]any); ok {
+		container = ro
+	} else if rs, ok := env["result"].(map[string]any); ok {
+		container = rs
+	} else if arr, ok := env["result"].([]any); ok {
+		return arr, len(arr), nil
+	} else {
+		return nil, 0, nil
+	}
+	var rows []any
+	if arr, ok := container["result"].([]any); ok {
+		rows = arr
+	}
+	totalCount := 0
+	if tc, ok := firstFloat(container, "totalCount"); ok {
+		totalCount = int(tc)
+	}
+	return rows, totalCount, nil
+}
+
+func (c *Collector) enrichECSAutoRenew(ctx context.Context, ecsBase, regionID string, sub *collector.SyncedSubscription, ak, sk string, now time.Time) {
+	q := url.Values{}
+	q.Set("regionID", regionID)
+	q.Set("instanceID", sub.LinkedEntity)
+	arURL := joinURL(ecsBase, "/v4/ecs/get-auto-renew-config") + "?" + q.Encode()
+	raw, err := c.signedRequest(ctx, http.MethodGet, arURL, nil, ak, sk, now)
+	if err != nil {
+		return
+	}
+	obj, err := unwrapReturnObj(raw)
+	if err != nil {
+		return
+	}
+	if st, ok := firstFloat(obj, "autoRenewStatus"); ok {
+		sub.AutoRenew = int(st) == 1
+	}
+	if cycle := mapCTYunAutoRenewCycle(firstString(obj, "autoRenewCycleType"), firstInt(obj, "autoRenewCycleCount")); cycle != "" {
+		sub.BillingCycle = cycle
+	}
 }
 
 // SignEOP signs a CTYun EOP OpenAPI request using HMAC-SHA256 key chaining.
@@ -210,7 +436,7 @@ func (c *Collector) signedRequest(ctx context.Context, method, rawURL string, bo
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > 0 {
+	if method == http.MethodPost || len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json;charset=UTF-8")
 	}
 	SignEOP(req, body, ak, sk, uuid.NewString(), now)
@@ -234,7 +460,7 @@ func unwrapReturnObj(raw []byte) (map[string]any, error) {
 	}
 	if code, ok := env["statusCode"]; ok {
 		if f, err := toFloat(code); err == nil && f != 800 && f != 200 && f != 0 {
-			msg := firstString(env, "message", "description", "errorMessage")
+			msg := firstString(env, "msg", "message", "description", "errorMessage")
 			return nil, fmt.Errorf("ctyun status %.0f: %s", f, msg)
 		}
 	}
@@ -247,32 +473,7 @@ func unwrapReturnObj(raw []byte) (map[string]any, error) {
 	return env, nil
 }
 
-func extractServices(obj map[string]any, currency string) []db.CloudServiceCost {
-	for _, listKey := range []string{"items", "details", "productBills", "results", "list"} {
-		arr, ok := obj[listKey].([]any)
-		if !ok {
-			continue
-		}
-		var out []db.CloudServiceCost
-		for _, el := range arr {
-			m, ok := el.(map[string]any)
-			if !ok {
-				continue
-			}
-			name := firstString(m, "productName", "serviceName", "prodName", "name", "productCode")
-			amt, ok := firstFloat(m, "cashAmount", "payableAmount", "actualAmount", "amount", "totalAmount")
-			if name != "" && ok && amt > 0 {
-				out = append(out, db.CloudServiceCost{Service: name, Amount: amt, Currency: currency})
-			}
-		}
-		if len(out) > 0 {
-			return out
-		}
-	}
-	return nil
-}
-
-func parseECSInstances(raw []byte, currency string) ([]collector.SyncedSubscription, error) {
+func parseECSInstances(raw []byte, currency string, now time.Time) ([]collector.SyncedSubscription, error) {
 	ro, err := unwrapReturnObj(raw)
 	if err != nil {
 		return nil, err
@@ -294,6 +495,12 @@ func parseECSInstances(raw []byte, currency string) ([]collector.SyncedSubscript
 		if id == "" {
 			continue
 		}
+		if onDemand, ok := m["onDemand"].(bool); ok && onDemand {
+			continue
+		}
+		if collector.IsTerminalInstanceStatus(firstString(m, "instanceStatus", "status")) {
+			continue
+		}
 		name := firstString(m, "displayName", "instanceName", "name")
 		if name == "" {
 			name = id
@@ -302,7 +509,7 @@ func parseECSInstances(raw []byte, currency string) ([]collector.SyncedSubscript
 		if expDate == "" {
 			expDate = normalizeExpiryDate(m["expireTime"])
 		}
-		if expDate == "" {
+		if expDate == "" || collector.IsExpiredBeyondGrace(expDate, now, 30) {
 			continue
 		}
 		amt, _ := firstFloat(m, "price", "monthlyPrice", "amount")
@@ -314,7 +521,7 @@ func parseECSInstances(raw []byte, currency string) ([]collector.SyncedSubscript
 		out = append(out, collector.SyncedSubscription{
 			ExternalKey:     "ecs:" + id,
 			Name:            name,
-			Category:        "cloud_fixed",
+			Category:        "vps",
 			Vendor:          "ctyun",
 			Currency:        currency,
 			Amount:          amt,
@@ -325,6 +532,47 @@ func parseECSInstances(raw []byte, currency string) ([]collector.SyncedSubscript
 		})
 	}
 	return out, nil
+}
+
+func mapCTYunAutoRenewCycle(cycleType string, count int) string {
+	switch strings.ToUpper(strings.TrimSpace(cycleType)) {
+	case "YEAR":
+		switch count {
+		case 1:
+			return "annual"
+		case 2:
+			return "biennial"
+		case 3:
+			return "triennial"
+		}
+	case "MONTH":
+		switch count {
+		case 1:
+			return "monthly"
+		case 3:
+			return "quarterly"
+		case 6:
+			return "semiannual"
+		case 12:
+			return "annual"
+		case 24:
+			return "biennial"
+		case 36:
+			return "triennial"
+		}
+	}
+	return ""
+}
+
+func firstInt(m map[string]any, keys ...string) int {
+	if f, ok := firstFloat(m, keys...); ok {
+		return int(f)
+	}
+	return 0
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
 }
 
 func mapCTYunCycle(raw string) string {

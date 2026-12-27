@@ -266,18 +266,43 @@ func ResolvePanelDisplay(pt PanelTrafficSnapshot, sub *Subscription) (name, vend
 	return name, vendor, nodeName
 }
 
+// isPlaceholderSubName reports whether name is empty, equal to linkedEntity, or in the
+// raw auto-generated "<CODE> (<linkedEntity>)" format (e.g. "ACE_EWEB (b8b544...)" or "ECS (i-bp1...)").
+func isPlaceholderSubName(name, linkedEntity string) bool {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return true
+	}
+	le := strings.TrimSpace(linkedEntity)
+	if le == "" {
+		return false
+	}
+	if strings.EqualFold(n, le) {
+		return true
+	}
+	suffix := " (" + le + ")"
+	if len(n) > len(suffix) && strings.HasSuffix(strings.ToLower(n), strings.ToLower(suffix)) {
+		prefix := strings.TrimSpace(n[:len(n)-len(suffix)])
+		if prefix != "" && !strings.ContainsAny(prefix, " \t\n") {
+			return true
+		}
+	}
+	return false
+}
+
 // UpsertSyncedSubscription inserts or refreshes a subscription synced from a cloud data source.
 // When updating an existing record matched by (user_id, external_ref), user-editable fields (name,
-// customized vendor, linked_entity, tags, notes, status) are preserved.
+// customized vendor, linked_entity, tags, notes, status) are preserved, while placeholder names,
+// generic cloud_fixed categories, and unset $0 billing cycles can be upgraded from richer sync data.
 func (d *DB) UpsertSyncedSubscription(ctx context.Context, s *Subscription) error {
 	if s.ExternalRef == "" {
 		return fmt.Errorf("external_ref is required for synced subscription")
 	}
-	var existingID, existingRenewal, existingCur, existingCycle, existingVendor, existingLinked string
+	var existingID, existingName, existingCategory, existingRenewal, existingCur, existingCycle, existingVendor, existingLinked string
 	var existingAmt, existingQuota float64
 	var existingResetDay int
-	err := d.QueryRow(ctx, `SELECT id, next_renewal_date, amount, currency, billing_cycle, vendor, linked_entity, traffic_quota_gb, traffic_reset_day FROM subscriptions WHERE user_id = ? AND external_ref = ? LIMIT 1`, s.UserID, s.ExternalRef).
-		Scan(&existingID, &existingRenewal, &existingAmt, &existingCur, &existingCycle, &existingVendor, &existingLinked, &existingQuota, &existingResetDay)
+	err := d.QueryRow(ctx, `SELECT id, name, category, next_renewal_date, amount, currency, billing_cycle, vendor, linked_entity, traffic_quota_gb, traffic_reset_day FROM subscriptions WHERE user_id = ? AND external_ref = ? LIMIT 1`, s.UserID, s.ExternalRef).
+		Scan(&existingID, &existingName, &existingCategory, &existingRenewal, &existingAmt, &existingCur, &existingCycle, &existingVendor, &existingLinked, &existingQuota, &existingResetDay)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d.CreateSubscription(ctx, s)
 	}
@@ -285,6 +310,14 @@ func (d *DB) UpsertSyncedSubscription(ctx context.Context, s *Subscription) erro
 		return err
 	}
 	s.ID = existingID
+	name := existingName
+	if isPlaceholderSubName(existingName, existingLinked) && strings.TrimSpace(s.Name) != "" {
+		name = strings.TrimSpace(s.Name)
+	}
+	category := existingCategory
+	if (existingCategory == "" || existingCategory == "cloud_fixed") && s.Category != "" && s.Category != "cloud_fixed" {
+		category = s.Category
+	}
 	nextRenewal := existingRenewal
 	if s.NextRenewalDate != "" {
 		nextRenewal = s.NextRenewalDate
@@ -300,6 +333,8 @@ func (d *DB) UpsertSyncedSubscription(ctx context.Context, s *Subscription) erro
 		if s.BillingCycle != "" {
 			cycle = s.BillingCycle
 		}
+	} else if existingAmt == 0 && (existingCycle == "" || existingCycle == "monthly") && s.BillingCycle != "" {
+		cycle = s.BillingCycle
 	}
 	vendor := existingVendor
 	if isGenericPanelVendor(existingVendor) && strings.TrimSpace(s.Vendor) != "" {
@@ -319,9 +354,9 @@ func (d *DB) UpsertSyncedSubscription(ctx context.Context, s *Subscription) erro
 	}
 	s.UpdatedAt = NowRFC3339()
 	_, err = d.Exec(ctx, `UPDATE subscriptions SET
-		next_renewal_date = ?, auto_renew = ?, amount = ?, currency = ?, billing_cycle = ?, vendor = ?, linked_entity = ?, traffic_quota_gb = ?, traffic_reset_day = ?, updated_at = ?
+		name = ?, category = ?, next_renewal_date = ?, auto_renew = ?, amount = ?, currency = ?, billing_cycle = ?, vendor = ?, linked_entity = ?, traffic_quota_gb = ?, traffic_reset_day = ?, updated_at = ?
 		WHERE id = ? AND user_id = ?`,
-		nextRenewal, boolToInt(s.AutoRenew), amt, cur, cycle, vendor, linked, quota, resetDay, s.UpdatedAt, existingID, s.UserID)
+		name, category, nextRenewal, boolToInt(s.AutoRenew), amt, cur, cycle, vendor, linked, quota, resetDay, s.UpdatedAt, existingID, s.UserID)
 	return err
 }
 

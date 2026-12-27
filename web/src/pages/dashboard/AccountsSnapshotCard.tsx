@@ -127,7 +127,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
             if (kind === 'cloud') {
               const hasTraffic = acc.traffic_total_gb > 0
               const isPostpaidNoBalance =
-                ['aws', 'gcp', 'azure', 'hetzner'].includes(String(acc.provider).toLowerCase()) &&
+                ['aws', 'gcp', 'azure', 'hetzner', 'cloudflare', 'ctyun'].includes(String(acc.provider).toLowerCase()) &&
                 Number(acc.balance) === 0
               const trafficPct = hasTraffic
                 ? Math.min(

@@ -25,7 +25,11 @@ func TestHuaweiSignAndCollect(t *testing.T) {
 		case strings.Contains(r.URL.Path, "coupons"):
 			_, _ = w.Write([]byte(`{"quota_list":[{"balance":100}]}`))
 		case strings.Contains(r.URL.Path, "subscriptions/resources/query"):
-			_, _ = w.Write([]byte(`{"data":[{"resource_id":"hw-res-1","resource_name":"ecs-hw","expired_time":"2027-06-15T00:00:00Z"}]}`))
+			_, _ = w.Write([]byte(`{"data":[
+				{"resource_id":"hw-res-1","resource_name":"ecs-hw","status":2,"expired_time":"2027-06-15T00:00:00Z"},
+				{"resource_id":"hw-exp-2025","resource_name":"old-pkg","status":2,"expired_time":"2025-03-10T00:00:00Z"},
+				{"resource_id":"hw-released","resource_name":"del-ecs","status":6,"expired_time":"2027-06-15T00:00:00Z"}
+			]}`))
 		default:
 			_, _ = w.Write([]byte(`{"consume_amount":95.25,"currency":"CNY"}`))
 		}
@@ -40,7 +44,19 @@ func TestHuaweiSignAndCollect(t *testing.T) {
 	if math.Abs(res.Cloud.CashBalance-320.5) > 1e-6 || math.Abs(res.Cloud.CreditBalance-150.0) > 1e-6 || math.Abs(res.Cloud.Balance-470.5) > 1e-6 || math.Abs(res.Cloud.MTDSpend-95.25) > 1e-6 {
 		t.Fatalf("unexpected huawei result: %#v", res.Cloud)
 	}
-	if len(res.Subscriptions) != 1 || res.Subscriptions[0].ExternalKey != "res:hw-res-1" {
+	if len(res.Subscriptions) != 1 || res.Subscriptions[0].ExternalKey != "res:hw-res-1" || res.Subscriptions[0].Category != "cloud_fixed" {
 		t.Fatalf("unexpected huawei instances: %#v", res.Subscriptions)
+	}
+}
+
+func TestHuaweiCategoryClassification(t *testing.T) {
+	if got := classifyHuaweiCategory("hws.service.type.ec2", ""); got != "vps" {
+		t.Fatalf("expected ec2 -> vps, got %q", got)
+	}
+	if got := classifyHuaweiCategory("", "云耀云服务器HECS"); got != "vps" {
+		t.Fatalf("expected HECS -> vps, got %q", got)
+	}
+	if got := classifyHuaweiCategory("hws.service.type.obs", "对象存储服务"); got != "cloud_fixed" {
+		t.Fatalf("expected obs -> cloud_fixed, got %q", got)
 	}
 }

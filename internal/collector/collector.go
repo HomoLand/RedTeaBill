@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/HomoLand/RedTeaBill/internal/db"
 )
@@ -239,4 +240,36 @@ func ParseJSONConfig(raw string) map[string]any {
 	}
 	_ = json.Unmarshal([]byte(raw), &out)
 	return out
+}
+
+// IsExpiredBeyondGrace reports whether raw represents a timestamp strictly older than
+// now minus graceDays. Empty or unparseable timestamps return false.
+func IsExpiredBeyondGrace(raw string, now time.Time, graceDays int) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	cutoff := now.UTC().AddDate(0, 0, -graceDays)
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC().Before(cutoff)
+		}
+	}
+	if len(s) >= 10 {
+		if t, err := time.Parse("2006-01-02", s[:10]); err == nil {
+			return t.UTC().Before(cutoff)
+		}
+	}
+	return false
+}
+
+// IsTerminalInstanceStatus reports whether a cloud provider instance status indicates
+// the resource has already been released, deleted, unsubscribed, closed, or isolated.
+func IsTerminalInstanceStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "released", "deleted", "destroyed", "unsubscribed", "cancelled", "canceled", "closed", "terminated", "isolated":
+		return true
+	default:
+		return false
+	}
 }

@@ -558,4 +558,42 @@ func TestPanelSubscriptionMatchingAndVendorUpgrade(t *testing.T) {
 	if rnode2 != "b0833298-uuid" {
 		t.Fatalf("expected fallback to LinkedEntity when ServerName == name, got %q", rnode2)
 	}
+
+	// Placeholder name, cloud_fixed category, and $0 default monthly cycle upgrade cleanly on richer sync
+	aliPlaceholder := &Subscription{
+		UserID: u.ID, Name: "ACE_EWEB (b8b54402ff2e4a81a1)", Category: "cloud_fixed", Vendor: "aliyun",
+		Currency: "CNY", Amount: 0, BillingCycle: "monthly", Status: "active",
+		LinkedEntity: "b8b54402ff2e4a81a1", ExternalRef: "source:src-ali:inst:b8b54402ff2e4a81a1",
+	}
+	if err := d.UpsertSyncedSubscription(ctx, aliPlaceholder); err != nil {
+		t.Fatalf("insert aliPlaceholder: %v", err)
+	}
+	if err := d.UpsertSyncedSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "hz-swas-web", Category: "vps", Vendor: "aliyun",
+		Currency: "CNY", Amount: 0, BillingCycle: "annual", Status: "active",
+		LinkedEntity: "b8b54402ff2e4a81a1", ExternalRef: "source:src-ali:inst:b8b54402ff2e4a81a1",
+		TrafficQuotaGB: 1024, TrafficResetDay: 10,
+	}); err != nil {
+		t.Fatalf("upgrade aliPlaceholder: %v", err)
+	}
+	gotAli, _ := d.GetSubscription(ctx, u.ID, aliPlaceholder.ID)
+	if gotAli.Name != "hz-swas-web" || gotAli.Category != "vps" || gotAli.BillingCycle != "annual" || gotAli.TrafficQuotaGB != 1024 || gotAli.TrafficResetDay != 10 {
+		t.Fatalf("expected placeholder upgraded, got %+v", gotAli)
+	}
+	// User-renamed title must be preserved on subsequent sync
+	gotAli.Name = "我的主力轻量"
+	if err := d.UpdateSubscription(ctx, gotAli); err != nil {
+		t.Fatalf("rename ali sub: %v", err)
+	}
+	if err := d.UpsertSyncedSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "hz-swas-web-renamed-remote", Category: "vps", Vendor: "aliyun",
+		Currency: "CNY", Amount: 0, BillingCycle: "monthly", Status: "active",
+		LinkedEntity: "b8b54402ff2e4a81a1", ExternalRef: "source:src-ali:inst:b8b54402ff2e4a81a1",
+	}); err != nil {
+		t.Fatalf("resync renamed ali sub: %v", err)
+	}
+	gotAli2, _ := d.GetSubscription(ctx, u.ID, aliPlaceholder.ID)
+	if gotAli2.Name != "我的主力轻量" {
+		t.Fatalf("expected user-renamed name preserved, got %q", gotAli2.Name)
+	}
 }
