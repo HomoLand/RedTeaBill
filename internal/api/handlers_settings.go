@@ -269,7 +269,8 @@ func (s *Server) handleTestPowerSourceSettings(w http.ResponseWriter, r *http.Re
 	estCost := 0.0
 	if found && val > 0 {
 		tariff := s.GetElectricityTariff(ctx, uid)
-		costNative, _ := promcol.CalculateElectricityCost(val, tariff)
+		priorYTD, _ := s.ResolvePriorYTDKWh(ctx, uid, val, tariff, time.Now().UTC())
+		costNative, _ := promcol.CalculateElectricityCostWithOffset(val, priorYTD, tariff)
 		estCost = round2(s.FX.Convert(costNative, tariff.Currency, baseCur))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -337,6 +338,30 @@ func (s *Server) handleUpdateElectricitySettings(w http.ResponseWriter, r *http.
 	}
 	if t.Mode != "flat" && t.Mode != "tiered" {
 		t.Mode = "tiered"
+	}
+	if strings.EqualFold(t.TierCycle, "annual") {
+		t.TierCycle = "annual"
+		if t.YTDBaseKWh < 0 {
+			t.YTDBaseKWh = 0
+		}
+		if t.YTDBaseKWh > 0 {
+			if t.YTDBaseYear <= 0 {
+				t.YTDBaseYear = time.Now().UTC().Year()
+			}
+			if t.YTDBaseMonth < 0 {
+				t.YTDBaseMonth = 0
+			} else if t.YTDBaseMonth > 12 {
+				t.YTDBaseMonth = 12
+			}
+		} else {
+			t.YTDBaseYear = 0
+			t.YTDBaseMonth = 0
+		}
+	} else {
+		t.TierCycle = "monthly"
+		if t.YTDBaseKWh < 0 {
+			t.YTDBaseKWh = 0
+		}
 	}
 	if t.Currency == "" {
 		t.Currency = s.GetBaseCurrency(ctx, uid)

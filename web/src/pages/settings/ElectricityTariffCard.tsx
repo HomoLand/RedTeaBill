@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Plus, Trash2, Calculator, SlidersHorizontal } from 'lucide-react'
 import { FluentBadge, FluentSelect } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
@@ -11,7 +11,8 @@ type TierCalcRow = { label: string; kwh: number; rate: number; amount: number }
 export function calcLocalTariff(
   kwh: number,
   tariff: ElectricityTariff | null | undefined,
-  lang: Lang
+  lang: Lang,
+  priorKWh = 0
 ): { total: number; rows: TierCalcRow[] } {
   if (!Number.isFinite(kwh) || kwh <= 0 || !tariff) return { total: 0, rows: [] }
   const { t } = createTranslator(lang)
@@ -25,37 +26,62 @@ export function calcLocalTariff(
       rows: [{ label: t('settings.tariff.flatLabel'), kwh, rate, amount: amt }],
     }
   }
+
+  const bounded = tiers
+    .filter((tier) => (Number(tier.up_to_kwh) || 0) > 0)
+    .sort((a, b) => (Number(a.up_to_kwh) || 0) - (Number(b.up_to_kwh) || 0))
+  const unbounded = tiers.filter((tier) => (Number(tier.up_to_kwh) || 0) <= 0)
+  const ordered = [...bounded, ...unbounded]
+
+  const isAnnual = String(tariff.tier_cycle || 'monthly').toLowerCase() === 'annual'
+  const prior = isAnnual && Number.isFinite(priorKWh) && priorKWh > 0 ? priorKWh : 0
+
+  let pos = prior
   let remaining = kwh
   let prevCap = 0
   let total = 0
   const rows: TierCalcRow[] = []
-  for (let idx = 0; idx < tiers.length; idx++) {
+  for (let idx = 0; idx < ordered.length; idx++) {
     if (remaining <= 0) break
-    const tier = tiers[idx]
+    const tier = ordered[idx]
     const upTo = Number(tier.up_to_kwh) || 0
     const rate = Math.max(0, Number(tier.rate) || 0)
-    let slice: number
-    let label: string
     if (upTo <= 0 || upTo <= prevCap) {
-      slice = remaining
-      label = t('settings.tariff.tierGt', { n: idx + 1, cap: prevCap.toFixed(0) })
-    } else {
-      const band = upTo - prevCap
-      slice = Math.min(remaining, band)
-      label = t('settings.tariff.tierRange', {
-        n: idx + 1,
-        from: prevCap.toFixed(0),
-        to: upTo.toFixed(0),
+      const amount = remaining * rate
+      total += amount
+      rows.push({
+        label: t('settings.tariff.tierGt', { n: idx + 1, cap: prevCap.toFixed(0) }),
+        kwh: remaining,
+        rate,
+        amount,
       })
-      prevCap = upTo
+      remaining = 0
+      break
     }
+    if (pos >= upTo) {
+      prevCap = upTo
+      continue
+    }
+    const avail = upTo - pos
+    const slice = Math.min(remaining, avail)
     const amount = slice * rate
     total += amount
     remaining -= slice
-    rows.push({ label, kwh: slice, rate, amount })
+    pos += slice
+    rows.push({
+      label: t('settings.tariff.tierRange', {
+        n: idx + 1,
+        from: prevCap.toFixed(0),
+        to: upTo.toFixed(0),
+      }),
+      kwh: slice,
+      rate,
+      amount,
+    })
+    prevCap = upTo
   }
-  if (remaining > 0 && tiers.length > 0) {
-    const lastRate = Math.max(0, Number(tiers[tiers.length - 1].rate) || 0)
+  if (remaining > 0 && ordered.length > 0) {
+    const lastRate = Math.max(0, Number(ordered[ordered.length - 1].rate) || 0)
     const amount = remaining * lastRate
     total += amount
     rows.push({
@@ -86,13 +112,53 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
   notify,
 }) => {
   const { t } = createTranslator(lang)
+  const isAnnual = String(tariff.tier_cycle || 'monthly').toLowerCase() === 'annual'
   const [simKWh, setSimKWh] = useState('320')
+  const [simPriorKWh, setSimPriorKWh] = useState(() =>
+    String(Math.max(0, Number(tariff.ytd_base_kwh) || 0))
+  )
   const [saving, setSaving] = useState(false)
 
+  useEffect(() => {
+    setSimPriorKWh(String(Math.max(0, Number(tariff.ytd_base_kwh) || 0)))
+  }, [tariff.ytd_base_kwh])
+
+  const parsedSimKWh = Math.max(0, Number(simKWh) || 0)
+  const parsedSimPrior = isAnnual ? Math.max(0, Number(simPriorKWh) || 0) : 0
+
   const simResult = useMemo(
-    () => calcLocalTariff(Number(simKWh), tariff, lang),
-    [simKWh, tariff, lang]
+    () => calcLocalTariff(parsedSimKWh, tariff, lang, parsedSimPrior),
+    [parsedSimKWh, tariff, lang, parsedSimPrior]
   )
+
+  const monthOptions = useMemo(
+    () => [
+      { value: '0', label: t('settings.tariff.ytdBaseMonthStart') },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        value: String(i + 1),
+        label: t('settings.tariff.ytdBaseMonthItem', { m: i + 1 }),
+      })),
+    ],
+    [t]
+  )
+
+  const handleCycleChange = (nextCycle: string) => {
+    if (nextCycle === 'annual') {
+      const now = new Date()
+      const defaultMonth = now.getMonth() // 0..11 (last completed month)
+      setTariff({
+        ...tariff,
+        tier_cycle: 'annual',
+        ytd_base_year: tariff.ytd_base_year || now.getFullYear(),
+        ytd_base_month:
+          tariff.ytd_base_month && tariff.ytd_base_month > 0
+            ? tariff.ytd_base_month
+            : defaultMonth,
+      })
+    } else {
+      setTariff({ ...tariff, tier_cycle: 'monthly' })
+    }
+  }
 
   const saveTariff = async () => {
     setSaving(true)
@@ -151,59 +217,120 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
               />
             </FormField>
           ) : (
-            <div className="space-y-2">
-              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 text-[11px] text-[var(--text-muted)] px-0.5">
-                <span className="truncate">{t('settings.tariff.colUpTo')}</span>
-                <span className="truncate">{t('settings.tariff.colRate', { cur })}</span>
-                <span className="w-9" />
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                  {t('settings.tariff.cycleLabel')}
+                </span>
+                <FluentSelect
+                  size="sm"
+                  className="w-44 max-w-full"
+                  value={isAnnual ? 'annual' : 'monthly'}
+                  onChange={handleCycleChange}
+                  options={[
+                    { value: 'monthly', label: t('settings.tariff.cycleMonthly') },
+                    { value: 'annual', label: t('settings.tariff.cycleAnnual') },
+                  ]}
+                />
               </div>
-              {(tariff.tiers || []).map((tier, idx) => (
-                <div
-                  key={idx}
-                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 items-center text-xs"
-                >
-                  <input
-                    className="input !h-9 !min-h-0 min-w-0 tabular-nums"
-                    type="number"
-                    step="1"
-                    min="0"
-                    placeholder={t('settings.tariff.unlimitedPlaceholder')}
-                    value={tier.up_to_kwh}
-                    onChange={(e) => {
-                      const next = [...tariff.tiers]
-                      next[idx] = { ...tier, up_to_kwh: Number(e.target.value) }
-                      setTariff({ ...tariff, tiers: next })
-                    }}
-                  />
-                  <input
-                    className="input !h-9 !min-h-0 min-w-0 tabular-nums"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    placeholder={t('settings.tariff.ratePlaceholder')}
-                    value={tier.rate}
-                    onChange={(e) => {
-                      const next = [...tariff.tiers]
-                      next[idx] = { ...tier, rate: Number(e.target.value) }
-                      setTariff({ ...tariff, tiers: next })
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setTariff({
-                        ...tariff,
-                        tiers: tariff.tiers.filter((_, i) => i !== idx),
-                      })
-                    }
-                    className="btn-secondary !h-9 !w-9 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10"
-                    title={t('delete')}
-                    aria-label={t('delete')}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+
+              <div className="space-y-2">
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 text-[11px] text-[var(--text-muted)] px-0.5">
+                  <span className="truncate">
+                    {isAnnual
+                      ? t('settings.tariff.colUpToAnnual')
+                      : t('settings.tariff.colUpToMonthly')}
+                  </span>
+                  <span className="truncate">{t('settings.tariff.colRate', { cur })}</span>
+                  <span className="w-9" />
                 </div>
-              ))}
+                {(tariff.tiers || []).map((tier, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 items-center text-xs"
+                  >
+                    <input
+                      className="input !h-9 !min-h-0 min-w-0 tabular-nums"
+                      type="number"
+                      step="1"
+                      min="0"
+                      placeholder={t('settings.tariff.unlimitedPlaceholder')}
+                      value={tier.up_to_kwh}
+                      onChange={(e) => {
+                        const next = [...tariff.tiers]
+                        next[idx] = { ...tier, up_to_kwh: Number(e.target.value) }
+                        setTariff({ ...tariff, tiers: next })
+                      }}
+                    />
+                    <input
+                      className="input !h-9 !min-h-0 min-w-0 tabular-nums"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder={t('settings.tariff.ratePlaceholder')}
+                      value={tier.rate}
+                      onChange={(e) => {
+                        const next = [...tariff.tiers]
+                        next[idx] = { ...tier, rate: Number(e.target.value) }
+                        setTariff({ ...tariff, tiers: next })
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTariff({
+                          ...tariff,
+                          tiers: tariff.tiers.filter((_, i) => i !== idx),
+                        })
+                      }
+                      className="btn-secondary !h-9 !w-9 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10"
+                      title={t('delete')}
+                      aria-label={t('delete')}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {isAnnual && (
+                <div className="pt-2 border-t border-[var(--border)]/70 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <FormField label={t('settings.tariff.ytdBaseLabel')}>
+                      <input
+                        className="input !h-9 !min-h-0 tabular-nums"
+                        type="number"
+                        step="1"
+                        min="0"
+                        value={tariff.ytd_base_kwh ?? 0}
+                        onChange={(e) =>
+                          setTariff({
+                            ...tariff,
+                            ytd_base_kwh: Math.max(0, Number(e.target.value) || 0),
+                            ytd_base_year: tariff.ytd_base_year || new Date().getFullYear(),
+                          })
+                        }
+                      />
+                    </FormField>
+                    <FormField label={t('settings.tariff.ytdBaseMonthLabel')}>
+                      <FluentSelect
+                        value={String(tariff.ytd_base_month ?? 0)}
+                        onChange={(val) =>
+                          setTariff({
+                            ...tariff,
+                            ytd_base_month: Number(val) || 0,
+                            ytd_base_year: tariff.ytd_base_year || new Date().getFullYear(),
+                          })
+                        }
+                        options={monthOptions}
+                      />
+                    </FormField>
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)] leading-snug">
+                    {t('settings.tariff.ytdBaseHint')}
+                  </div>
+                </div>
+              )}
             </div>
           )}
           <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -243,18 +370,65 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
               {t('settings.tariff.calcLive')}
             </FluentBadge>
           </div>
-          <div className="flex items-center gap-2">
-            <input
-              className="input !h-9 !min-h-0 min-w-0 tabular-nums text-sm font-semibold"
-              type="number"
-              min="0"
-              step="1"
-              value={simKWh}
-              onChange={(e) => setSimKWh(e.target.value)}
-              placeholder="320"
-            />
-            <span className="text-xs text-[var(--text-muted)] shrink-0">kWh</span>
-          </div>
+          {isAnnual && tariff.mode !== 'flat' ? (
+            <div className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {t('settings.tariff.calcPriorLabel')}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      className="input !h-9 !min-h-0 min-w-0 tabular-nums text-sm font-semibold"
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={simPriorKWh}
+                      onChange={(e) => setSimPriorKWh(e.target.value)}
+                      placeholder="4500"
+                    />
+                    <span className="text-xs text-[var(--text-muted)] shrink-0">kWh</span>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {t('settings.tariff.calcPeriodLabel')}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      className="input !h-9 !min-h-0 min-w-0 tabular-nums text-sm font-semibold"
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={simKWh}
+                      onChange={(e) => setSimKWh(e.target.value)}
+                      placeholder="320"
+                    />
+                    <span className="text-xs text-[var(--text-muted)] shrink-0">kWh</span>
+                  </div>
+                </div>
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                {t('settings.tariff.calcRange', {
+                  from: parsedSimPrior.toFixed(0),
+                  to: (parsedSimPrior + parsedSimKWh).toFixed(0),
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <input
+                className="input !h-9 !min-h-0 min-w-0 tabular-nums text-sm font-semibold"
+                type="number"
+                min="0"
+                step="1"
+                value={simKWh}
+                onChange={(e) => setSimKWh(e.target.value)}
+                placeholder="320"
+              />
+              <span className="text-xs text-[var(--text-muted)] shrink-0">kWh</span>
+            </div>
+          )}
           <div className="space-y-1.5 text-xs">
             {simResult.rows.length === 0 ? (
               <div className="text-[var(--text-muted)] text-[11px]">

@@ -40,6 +40,43 @@ func TestTieredElectricityTariff(t *testing.T) {
 	}
 }
 
+func TestAnnualTieredElectricityTariff(t *testing.T) {
+	// User's example: 0-2000 @ 0.60, 2001-5000 @ 0.65, 5001+ @ 0.90
+	tariff := ElectricityTariff{
+		Mode:      "tiered",
+		TierCycle: "annual",
+		Currency:  "CNY",
+		Tiers: []TariffTier{
+			{UpToKWh: 0, Rate: 0.90},    // intentionally unsorted to test ordering
+			{UpToKWh: 5000, Rate: 0.65},
+			{UpToKWh: 2000, Rate: 0.60},
+		},
+	}
+
+	// prior 4500, period 300 -> stays inside Tier 2: 300 * 0.65 = 195
+	if cost, bd := CalculateElectricityCostWithOffset(300, 4500, tariff); math.Abs(cost-195) > 1e-6 || len(bd) != 1 {
+		t.Fatalf("prior 4500 + 300 want 195 (1 tier), got %f (%d: %+v)", cost, len(bd), bd)
+	}
+	// prior 4500, period 800 -> 500 * 0.65 + 300 * 0.90 = 325 + 270 = 595
+	if cost, bd := CalculateElectricityCostWithOffset(800, 4500, tariff); math.Abs(cost-595) > 1e-6 || len(bd) != 2 {
+		t.Fatalf("prior 4500 + 800 want 595 (2 tiers), got %f (%d: %+v)", cost, len(bd), bd)
+	}
+	// prior 5200, period 300 -> entirely Tier 3: 300 * 0.90 = 270
+	if cost, bd := CalculateElectricityCostWithOffset(300, 5200, tariff); math.Abs(cost-270) > 1e-6 || len(bd) != 1 {
+		t.Fatalf("prior 5200 + 300 want 270 (1 tier), got %f (%d: %+v)", cost, len(bd), bd)
+	}
+	// prior 1800, period 3500 -> 200*0.60 + 3000*0.65 + 300*0.90 = 120 + 1950 + 270 = 2340
+	if cost, bd := CalculateElectricityCostWithOffset(3500, 1800, tariff); math.Abs(cost-2340) > 1e-6 || len(bd) != 3 {
+		t.Fatalf("prior 1800 + 3500 want 2340 (3 tiers), got %f (%d: %+v)", cost, len(bd), bd)
+	}
+	// Monthly mode ignores priorKWh
+	monthly := tariff
+	monthly.TierCycle = "monthly"
+	if cost, bd := CalculateElectricityCostWithOffset(300, 4500, monthly); math.Abs(cost-180) > 1e-6 || len(bd) != 1 {
+		t.Fatalf("monthly mode should ignore prior offset: want 180 (300*0.60), got %f (%+v)", cost, bd)
+	}
+}
+
 func TestBillingCycleWindowAndPromQuery(t *testing.T) {
 	// Before reset day in Feb (non-leap): reset 31 -> Jan 31
 	now := time.Date(2025, 2, 10, 12, 0, 0, 0, time.UTC)

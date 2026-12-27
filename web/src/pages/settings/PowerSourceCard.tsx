@@ -52,9 +52,11 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
 
   const staticWatts = Math.max(0, Number(powerCfg.static_watts) || 0)
   const staticKWh = staticWatts * 0.72
+  const staticPriorYTD =
+    tariff?.tier_cycle === 'annual' ? Math.max(0, Number(tariff?.ytd_base_kwh) || 0) : 0
   const staticPreview = useMemo(
-    () => calcLocalTariff(staticKWh, tariff, lang),
-    [staticKWh, tariff, lang]
+    () => calcLocalTariff(staticKWh, tariff, lang, staticPriorYTD),
+    [staticKWh, tariff, lang, staticPriorYTD]
   )
 
   const modeOptions = [
@@ -219,6 +221,20 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
               </button>
             ))}
           </div>
+
+          <FormField
+            label={t('settings.power.ytdExprLabel')}
+            hint={t('settings.power.ytdExprHint')}
+          >
+            <input
+              className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px]"
+              value={powerCfg.ytd_promql_expr || ''}
+              placeholder={t('settings.power.ytdExprPlaceholder')}
+              onChange={(e) =>
+                setPowerCfg({ ...powerCfg, ytd_promql_expr: e.target.value })
+              }
+            />
+          </FormField>
 
           {testRes && (
             <FluentInfoBar

@@ -47,8 +47,30 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
       return t('infra.power.tariffFlat', { rate: rate.toFixed(2), cur })
     }
     const tierCount = Array.isArray(tariff.tiers) ? tariff.tiers.length : 0
-    return t('infra.power.tariffTiered', { count: tierCount })
+    if (String(tariff.tier_cycle || 'monthly').toLowerCase() === 'annual') {
+      return t('infra.power.tariffTieredAnnual', { count: tierCount })
+    }
+    return t('infra.power.tariffTieredMonthly', { count: tierCount })
   }
+
+  const isAnnualTiered =
+    String(elec?.tariff?.mode || 'tiered').toLowerCase() === 'tiered' &&
+    String(elec?.tariff?.tier_cycle || 'monthly').toLowerCase() === 'annual'
+
+  const priorYtdSourceLabel = (() => {
+    switch (String(elec?.prior_ytd_source || '')) {
+      case 'prometheus_ytd':
+        return t('infra.power.priorSrcProm')
+      case 'baseline':
+        return t('infra.power.priorSrcBase')
+      case 'bills':
+        return t('infra.power.priorSrcBills')
+      case 'baseline_and_bills':
+        return t('infra.power.priorSrcMixed')
+      default:
+        return t('infra.power.priorSrcNone')
+    }
+  })()
 
   const tariffSummary = summarizeTariff(elec?.tariff)
   const powerMode = String(elec?.power_source?.mode || 'prometheus_fallback')
@@ -187,6 +209,14 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
                   {tariffSummary}
                 </FluentBadge>
               </div>
+            )}
+            {isAnnualTiered && (
+              <FluentBadge appearance="tint" color="warning" className="tabular-nums">
+                {t('infra.power.priorYtdBadge', {
+                  kwh: Number(elec?.prior_ytd_kwh || 0).toFixed(0),
+                  src: priorYtdSourceLabel,
+                })}
+              </FluentBadge>
             )}
             <div className="flex items-center gap-2">
               <span className="text-[var(--text-muted)]">

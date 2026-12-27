@@ -33,6 +33,7 @@ export interface PrometheusSettings {
 export interface PowerSourceSettings {
   mode: 'prometheus_fallback' | 'prometheus' | 'static' | 'manual' | string
   promql_expr: string
+  ytd_promql_expr?: string
   static_watts: number
 }
 
@@ -49,9 +50,13 @@ export interface ElectricityTariffTier {
 
 export interface ElectricityTariff {
   mode: 'flat' | 'tiered' | string
+  tier_cycle?: 'monthly' | 'annual' | string
   flat_rate: number
   tiers: ElectricityTariffTier[]
   currency?: string
+  ytd_base_kwh?: number
+  ytd_base_year?: number
+  ytd_base_month?: number
 }
 
 export interface LLMSettings {

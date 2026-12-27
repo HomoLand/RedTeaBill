@@ -26,18 +26,22 @@ const maxCachedElectricityAge = 7 * 24 * time.Hour
 
 // ElectricityEstimate describes the resolved 30-day electricity usage & cost along with provenance.
 type ElectricityEstimate struct {
-	KWh         float64             `json:"kwh_30d"`
-	Cost        float64             `json:"cost_30d"`
-	Source      string              `json:"source"` // live | cached | bill | static | static_fallback | none
-	SyncedAt    string              `json:"synced_at,omitempty"`
-	LastError   string              `json:"last_error,omitempty"`
-	StaleReason string              `json:"stale_reason,omitempty"` // "" | "no_data" | "query_error"
-	Breakdown   []promcol.TierUsage `json:"breakdown,omitempty"`
+	KWh            float64             `json:"kwh_30d"`
+	Cost           float64             `json:"cost_30d"`
+	Source         string              `json:"source"` // live | cached | bill | static | static_fallback | none
+	PriorYTDKWh    float64             `json:"prior_ytd_kwh,omitempty"`
+	PriorYTDSource string              `json:"prior_ytd_source,omitempty"` // prometheus_ytd | baseline | bills | baseline_and_bills | none
+	SyncedAt       string              `json:"synced_at,omitempty"`
+	LastError      string              `json:"last_error,omitempty"`
+	StaleReason    string              `json:"stale_reason,omitempty"` // "" | "no_data" | "query_error"
+	Breakdown      []promcol.TierUsage `json:"breakdown,omitempty"`
 }
 
 type userElecState struct {
 	lastKWh     float64
 	lastAt      string
+	lastYTDKWh  float64
+	lastYTDAt   string
 	lastErr     string
 	staleReason string
 }
@@ -203,6 +207,11 @@ func (s *Server) GetElectricityTariff(ctx context.Context, userID string) promco
 	if t.Currency == "" {
 		t.Currency = s.GetBaseCurrency(ctx, userID)
 	}
+	if !strings.EqualFold(t.TierCycle, "annual") {
+		t.TierCycle = "monthly"
+	} else {
+		t.TierCycle = "annual"
+	}
 	return t
 }
 
@@ -253,25 +262,43 @@ func (s *Server) GetLLMConfig(ctx context.Context, userID string) llm.Config {
 	return cfg
 }
 
-func (s *Server) loadLastGoodElectricity(ctx context.Context, userID string) (float64, string) {
+func (s *Server) loadLastGoodElectricityPayload(ctx context.Context, userID string) (kwh float64, syncedAt string, ytdKWh float64, ytdAt string) {
 	st, ok, err := s.Store.GetUserSetting(ctx, userID, "last_good_electricity")
 	if err != nil || !ok || strings.TrimSpace(st.ValueText) == "" {
-		return 0, ""
+		return 0, "", 0, ""
 	}
 	var payload struct {
 		KWh      float64 `json:"kwh"`
 		SyncedAt string  `json:"synced_at"`
+		YTDKWh   float64 `json:"ytd_kwh"`
+		YTDAt    string  `json:"ytd_at"`
 	}
 	if err := json.Unmarshal([]byte(st.ValueText), &payload); err != nil {
-		return 0, ""
+		return 0, "", 0, ""
 	}
-	return payload.KWh, payload.SyncedAt
+	return payload.KWh, payload.SyncedAt, payload.YTDKWh, payload.YTDAt
 }
 
-func (s *Server) saveLastGoodElectricity(ctx context.Context, userID string, kwh float64, syncedAt string) {
+func (s *Server) loadLastGoodElectricity(ctx context.Context, userID string) (float64, string) {
+	kwh, at, _, _ := s.loadLastGoodElectricityPayload(ctx, userID)
+	return kwh, at
+}
+
+func (s *Server) saveLastGoodElectricity(ctx context.Context, userID string, kwh float64, syncedAt string, ytdKWh float64, ytdAt string) {
+	if kwh <= 0 || syncedAt == "" || ytdKWh <= 0 || ytdAt == "" {
+		prevKWh, prevAt, prevYTD, prevYTDAt := s.loadLastGoodElectricityPayload(ctx, userID)
+		if kwh <= 0 || syncedAt == "" {
+			kwh, syncedAt = prevKWh, prevAt
+		}
+		if ytdKWh <= 0 || ytdAt == "" {
+			ytdKWh, ytdAt = prevYTD, prevYTDAt
+		}
+	}
 	b, err := json.Marshal(map[string]any{
 		"kwh":       kwh,
 		"synced_at": syncedAt,
+		"ytd_kwh":   ytdKWh,
+		"ytd_at":    ytdAt,
 	})
 	if err != nil {
 		return
@@ -279,11 +306,79 @@ func (s *Server) saveLastGoodElectricity(ctx context.Context, userID string, kwh
 	_ = s.Store.SetUserSetting(ctx, userID, "last_good_electricity", string(b), false)
 }
 
-func (s *Server) sumCurrentMonthElectricityBills(ctx context.Context, userID string, now time.Time, baseCur string, tariff promcol.ElectricityTariff) (float64, float64, []promcol.TierUsage, bool) {
+// ResolvePriorYTDKWh resolves cumulative kWh consumed earlier in the current calendar year
+// for annual cumulative tiered electricity tariffs. Returns (0, "") for non-annual/flat tariffs.
+func (s *Server) ResolvePriorYTDKWh(ctx context.Context, userID string, periodKWh float64, tariff promcol.ElectricityTariff, now time.Time) (float64, string) {
+	if !strings.EqualFold(tariff.Mode, "tiered") || !strings.EqualFold(tariff.TierCycle, "annual") {
+		return 0, ""
+	}
+	promCfg := s.GetPrometheusConfig(ctx, userID)
+	powerCfg := s.GetPowerSourceConfig(ctx, userID)
+
+	// 1. Live or cached Prometheus YTD sample (subtract current period to get prior offset)
+	if strings.TrimSpace(powerCfg.YTDPromQLExpr) != "" && (powerCfg.Mode == "prometheus" || powerCfg.Mode == "prometheus_fallback") {
+		st := s.getUserElecSnapshot(userID)
+		ytdKWh, ytdAt := st.lastYTDKWh, st.lastYTDAt
+		if ytdKWh <= 0 && promCfg.Enabled && strings.TrimSpace(promCfg.URL) != "" {
+			_, _, ytdKWh, ytdAt = s.loadLastGoodElectricityPayload(ctx, userID)
+		}
+		if ytdKWh > 0 && ytdAt != "" {
+			if t, err := time.Parse(time.RFC3339, ytdAt); err == nil && now.Sub(t) <= maxCachedElectricityAge && t.Year() == now.Year() {
+				prior := math.Max(0, ytdKWh-math.Max(0, periodKWh))
+				return prior, "prometheus_ytd"
+			}
+		}
+	}
+
+	// 2. Manual baseline + recorded electricity bills strictly before current month in same calendar year
+	base := 0.0
+	afterMonth := 0
+	if tariff.YTDBaseKWh > 0 && (tariff.YTDBaseYear == 0 || tariff.YTDBaseYear == now.Year()) {
+		base = tariff.YTDBaseKWh
+		afterMonth = tariff.YTDBaseMonth
+		if afterMonth < 0 {
+			afterMonth = 0
+		} else if afterMonth > 12 {
+			afterMonth = 12
+		}
+	}
+
+	billsKWh := 0.0
+	if bills, err := s.Store.ListBills(ctx, userID, ""); err == nil {
+		curYear := now.Year()
+		curMonth := int(now.Month())
+		for _, b := range bills {
+			if !strings.EqualFold(b.Category, "electricity") || b.UsageKWh <= 0 || len(b.PaidDate) < 7 {
+				continue
+			}
+			bt, err := time.Parse("2006-01", b.PaidDate[:7])
+			if err != nil || bt.Year() != curYear {
+				continue
+			}
+			bm := int(bt.Month())
+			if bm > afterMonth && bm < curMonth {
+				billsKWh += b.UsageKWh
+			}
+		}
+	}
+
+	switch {
+	case base > 0 && billsKWh > 0:
+		return base + billsKWh, "baseline_and_bills"
+	case base > 0:
+		return base, "baseline"
+	case billsKWh > 0:
+		return billsKWh, "bills"
+	default:
+		return 0, "none"
+	}
+}
+
+func (s *Server) sumCurrentMonthElectricityBills(ctx context.Context, userID string, now time.Time, baseCur string, tariff promcol.ElectricityTariff) (float64, float64, []promcol.TierUsage, float64, string, bool) {
 	month := now.Format("2006-01")
 	bills, err := s.Store.ListBills(ctx, userID, "")
 	if err != nil {
-		return 0, 0, nil, false
+		return 0, 0, nil, 0, "", false
 	}
 	var mKWh, mCost float64
 	for _, b := range bills {
@@ -294,13 +389,14 @@ func (s *Server) sumCurrentMonthElectricityBills(ctx context.Context, userID str
 		}
 	}
 	if mCost <= 0 && mKWh <= 0 {
-		return 0, 0, nil, false
+		return 0, 0, nil, 0, "", false
 	}
+	priorYTD, priorSrc := s.ResolvePriorYTDKWh(ctx, userID, mKWh, tariff, now)
 	var bd []promcol.TierUsage
 	if mKWh > 0 {
-		_, bd = promcol.CalculateElectricityCost(mKWh, tariff)
+		_, bd = promcol.CalculateElectricityCostWithOffset(mKWh, priorYTD, tariff)
 	}
-	return mKWh, mCost, bd, true
+	return mKWh, mCost, bd, priorYTD, priorSrc, true
 }
 
 func (s *Server) ResolveElectricityEstimate(ctx context.Context, userID string) ElectricityEstimate {
@@ -310,32 +406,37 @@ func (s *Server) ResolveElectricityEstimate(ctx context.Context, userID string) 
 	powerCfg := s.GetPowerSourceConfig(ctx, userID)
 	now := time.Now().UTC()
 
-	calcBase := func(kwh float64) (float64, []promcol.TierUsage) {
-		costNative, bd := promcol.CalculateElectricityCost(kwh, tariff)
-		return s.FX.Convert(costNative, tariff.Currency, baseCur), bd
+	calcBase := func(kwh float64) (float64, []promcol.TierUsage, float64, string) {
+		priorYTD, priorSrc := s.ResolvePriorYTDKWh(ctx, userID, kwh, tariff, now)
+		costNative, bd := promcol.CalculateElectricityCostWithOffset(kwh, priorYTD, tariff)
+		return s.FX.Convert(costNative, tariff.Currency, baseCur), bd, priorYTD, priorSrc
 	}
 
 	if powerCfg.Mode == "static" {
 		if powerCfg.StaticWatts > 0 {
 			kwh := promcol.FallbackKWh30d(powerCfg.StaticWatts)
-			cost, bd := calcBase(kwh)
+			cost, bd, priorYTD, priorSrc := calcBase(kwh)
 			return ElectricityEstimate{
-				KWh:       kwh,
-				Cost:      cost,
-				Source:    "static",
-				Breakdown: bd,
+				KWh:            kwh,
+				Cost:           cost,
+				Source:         "static",
+				PriorYTDKWh:    priorYTD,
+				PriorYTDSource: priorSrc,
+				Breakdown:      bd,
 			}
 		}
 		return ElectricityEstimate{Source: "none"}
 	}
 
 	if powerCfg.Mode == "manual" {
-		if mKWh, mCost, bd, ok := s.sumCurrentMonthElectricityBills(ctx, userID, now, baseCur, tariff); ok {
+		if mKWh, mCost, bd, priorYTD, priorSrc, ok := s.sumCurrentMonthElectricityBills(ctx, userID, now, baseCur, tariff); ok {
 			return ElectricityEstimate{
-				KWh:       mKWh,
-				Cost:      mCost,
-				Source:    "bill",
-				Breakdown: bd,
+				KWh:            mKWh,
+				Cost:           mCost,
+				Source:         "bill",
+				PriorYTDKWh:    priorYTD,
+				PriorYTDSource: priorSrc,
+				Breakdown:      bd,
 			}
 		}
 		return ElectricityEstimate{Source: "none"}
@@ -349,13 +450,15 @@ func (s *Server) ResolveElectricityEstimate(ctx context.Context, userID string) 
 
 	// 1. Live Prometheus sample
 	if memKWh > 0 && memStale == "" && memErr == "" {
-		cost, bd := calcBase(memKWh)
+		cost, bd, priorYTD, priorSrc := calcBase(memKWh)
 		return ElectricityEstimate{
-			KWh:       memKWh,
-			Cost:      cost,
-			Source:    "live",
-			SyncedAt:  memAt,
-			Breakdown: bd,
+			KWh:            memKWh,
+			Cost:           cost,
+			Source:         "live",
+			PriorYTDKWh:    priorYTD,
+			PriorYTDSource: priorSrc,
+			SyncedAt:       memAt,
+			Breakdown:      bd,
 		}
 	}
 
@@ -374,44 +477,50 @@ func (s *Server) ResolveElectricityEstimate(ctx context.Context, userID string) 
 					reason = "no_data"
 				}
 			}
-			cost, bd := calcBase(candKWh)
+			cost, bd, priorYTD, priorSrc := calcBase(candKWh)
 			return ElectricityEstimate{
-				KWh:         candKWh,
-				Cost:        cost,
-				Source:      "cached",
-				SyncedAt:    candAt,
-				LastError:   memErr,
-				StaleReason: reason,
-				Breakdown:   bd,
+				KWh:            candKWh,
+				Cost:           cost,
+				Source:         "cached",
+				PriorYTDKWh:    priorYTD,
+				PriorYTDSource: priorSrc,
+				SyncedAt:       candAt,
+				LastError:      memErr,
+				StaleReason:    reason,
+				Breakdown:      bd,
 			}
 		}
 	}
 
 	// 3. Current-month unified electricity bills
-	if mKWh, mCost, bd, ok := s.sumCurrentMonthElectricityBills(ctx, userID, now, baseCur, tariff); ok {
+	if mKWh, mCost, bd, priorYTD, priorSrc, ok := s.sumCurrentMonthElectricityBills(ctx, userID, now, baseCur, tariff); ok {
 		return ElectricityEstimate{
-			KWh:         mKWh,
-			Cost:        mCost,
-			Source:      "bill",
-			SyncedAt:    memAt,
-			LastError:   memErr,
-			StaleReason: memStale,
-			Breakdown:   bd,
+			KWh:            mKWh,
+			Cost:           mCost,
+			Source:         "bill",
+			PriorYTDKWh:    priorYTD,
+			PriorYTDSource: priorSrc,
+			SyncedAt:       memAt,
+			LastError:      memErr,
+			StaleReason:    memStale,
+			Breakdown:      bd,
 		}
 	}
 
 	// 4. Static fallback wattage estimate (prometheus_fallback mode only)
 	if powerCfg.Mode == "prometheus_fallback" && powerCfg.StaticWatts > 0 {
 		fbKWh := promcol.FallbackKWh30d(powerCfg.StaticWatts)
-		cost, bd := calcBase(fbKWh)
+		cost, bd, priorYTD, priorSrc := calcBase(fbKWh)
 		return ElectricityEstimate{
-			KWh:         fbKWh,
-			Cost:        cost,
-			Source:      "static_fallback",
-			SyncedAt:    memAt,
-			LastError:   memErr,
-			StaleReason: memStale,
-			Breakdown:   bd,
+			KWh:            fbKWh,
+			Cost:           cost,
+			Source:         "static_fallback",
+			PriorYTDKWh:    priorYTD,
+			PriorYTDSource: priorSrc,
+			SyncedAt:       memAt,
+			LastError:      memErr,
+			StaleReason:    memStale,
+			Breakdown:      bd,
 		}
 	}
 
@@ -895,8 +1004,21 @@ func (s *Server) pollPrometheusElectricity(ctx context.Context, userID string, c
 		}
 	})
 	if persistAt != "" {
-		s.saveLastGoodElectricity(ctx, userID, kwh, persistAt)
+		s.saveLastGoodElectricity(ctx, userID, kwh, persistAt, 0, "")
 	}
+}
+
+func (s *Server) pollPrometheusElectricityYTD(ctx context.Context, userID string, cli *promcol.Client, expr string, now time.Time) {
+	ytd, found, err := cli.QueryScalarOptional(ctx, expr)
+	if err != nil || !found || ytd <= 0 {
+		return
+	}
+	ts := now.Format(time.RFC3339)
+	s.setUserElecState(userID, func(st *userElecState) {
+		st.lastYTDKWh = ytd
+		st.lastYTDAt = ts
+	})
+	s.saveLastGoodElectricity(ctx, userID, 0, "", ytd, ts)
 }
 
 // SyncPrometheus polls external Prometheus for homelab electricity & VPS traffic quotas for one user.
@@ -910,9 +1032,12 @@ func (s *Server) SyncPrometheus(ctx context.Context, userID string) error {
 	trafficCfg := s.GetTrafficSourceConfig(ctx, userID)
 	now := time.Now().UTC()
 
-	// 1. Homelab electricity
+	// 1. Homelab electricity (30d + optional YTD cumulative)
 	if (powerCfg.Mode == "prometheus" || powerCfg.Mode == "prometheus_fallback") && strings.TrimSpace(powerCfg.PromQLExpr) != "" {
 		s.pollPrometheusElectricity(ctx, userID, cli, powerCfg.PromQLExpr, now)
+	}
+	if (powerCfg.Mode == "prometheus" || powerCfg.Mode == "prometheus_fallback") && strings.TrimSpace(powerCfg.YTDPromQLExpr) != "" {
+		s.pollPrometheusElectricityYTD(ctx, userID, cli, powerCfg.YTDPromQLExpr, now)
 	}
 
 	// 2. Small-vendor VPS monthly traffic quotas

@@ -3309,3 +3309,119 @@ func TestUnifiedVendorNoSourceNameLeakAndPanelRename(t *testing.T) {
 		t.Fatalf("expected synced VirtFusion subscription not found: %+v", allSubs)
 	}
 }
+
+func TestAnnualTieredElectricityPriorYTDResolution(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"strongpassword123"}`))
+	sw := httptest.NewRecorder()
+	handler.ServeHTTP(sw, setupReq)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", sw.Code, sw.Body.String())
+	}
+	cookie := sw.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	setBaseCur := func() {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"base_currency":"CNY","monthly_budget":0}`))
+		req.AddCookie(cookie)
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("set general: %d %s", w.Code, w.Body.String())
+		}
+	}
+	setBaseCur()
+
+	putTariff := func(body string) {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/electricity", bytes.NewBufferString(body))
+		req.AddCookie(cookie)
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("put tariff: %d %s", w.Code, w.Body.String())
+		}
+	}
+	// Static watts yielding exactly 800 kWh / 30d: 800 * 1000 / 720
+	watts800 := 800.0 * 1000.0 / 720.0
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/power-source", bytes.NewBufferString(fmt.Sprintf(`{"mode":"static","static_watts":%.8f}`, watts800)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("put power-source: %d %s", w.Code, w.Body.String())
+	}
+
+	now := time.Now().UTC()
+	curYear := now.Year()
+
+	// 1. Annual tiered: prior 4500 kWh + 800 kWh -> 500*0.65 + 300*0.90 = 595.00
+	putTariff(fmt.Sprintf(`{
+		"mode":"tiered","tier_cycle":"annual","currency":"CNY",
+		"tiers":[{"up_to_kwh":2000,"rate":0.60},{"up_to_kwh":5000,"rate":0.65},{"up_to_kwh":0,"rate":0.90}],
+		"ytd_base_kwh":4500,"ytd_base_year":%d,"ytd_base_month":11
+	}`, curYear))
+
+	est := srv.ResolveElectricityEstimate(ctx, admin.ID)
+	if math.Abs(est.PriorYTDKWh-4500) > 1e-6 || est.PriorYTDSource != "baseline" {
+		t.Fatalf("expected prior_ytd=4500 (baseline), got %+v", est)
+	}
+	if math.Abs(est.Cost-595.0) > 0.05 {
+		t.Fatalf("expected annual tiered cost ~595.00, got %.4f (bd=%+v)", est.Cost, est.Breakdown)
+	}
+
+	// Infrastructure endpoint exposes prior_ytd_kwh & prior_ytd_source
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("get infra: %d", w.Code)
+	}
+	var infra struct {
+		Electricity struct {
+			PriorYTDKWh    float64 `json:"prior_ytd_kwh"`
+			PriorYTDSource string  `json:"prior_ytd_source"`
+		} `json:"electricity"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &infra)
+	if math.Abs(infra.Electricity.PriorYTDKWh-4500) > 0.01 || infra.Electricity.PriorYTDSource != "baseline" {
+		t.Fatalf("infra mismatch: %+v", infra.Electricity)
+	}
+
+	// 2. Prior-year baseline auto-resets to 0
+	putTariff(fmt.Sprintf(`{
+		"mode":"tiered","tier_cycle":"annual","currency":"CNY",
+		"tiers":[{"up_to_kwh":2000,"rate":0.60},{"up_to_kwh":5000,"rate":0.65},{"up_to_kwh":0,"rate":0.90}],
+		"ytd_base_kwh":4500,"ytd_base_year":%d,"ytd_base_month":11
+	}`, curYear-1))
+	estReset := srv.ResolveElectricityEstimate(ctx, admin.ID)
+	if estReset.PriorYTDKWh != 0 || math.Abs(estReset.Cost-480.0) > 0.05 {
+		t.Fatalf("expected prior-year baseline reset to 0 (cost ~480), got %+v", estReset)
+	}
+
+	// 3. Bills strictly after ytd_base_month and before current month accumulate without double counting
+	if int(now.Month()) >= 3 {
+		// Baseline covers through month 1; bill in month 1 must NOT double-count, bill in month 2 MUST add
+		putTariff(fmt.Sprintf(`{
+			"mode":"tiered","tier_cycle":"annual","currency":"CNY",
+			"tiers":[{"up_to_kwh":2000,"rate":0.60},{"up_to_kwh":5000,"rate":0.65},{"up_to_kwh":0,"rate":0.90}],
+			"ytd_base_kwh":4000,"ytd_base_year":%d,"ytd_base_month":1
+		}`, curYear))
+		_ = srv.Store.CreateBill(ctx, &db.Bill{
+			UserID: admin.ID, Title: "Jan Bill (covered)", Vendor: "Grid", Category: "electricity",
+			PaidDate: fmt.Sprintf("%04d-01-15", curYear), PaidAmount: 100, Currency: "CNY", UsageKWh: 300,
+		})
+		_ = srv.Store.CreateBill(ctx, &db.Bill{
+			UserID: admin.ID, Title: "Feb Bill (after base)", Vendor: "Grid", Category: "electricity",
+			PaidDate: fmt.Sprintf("%04d-02-15", curYear), PaidAmount: 200, Currency: "CNY", UsageKWh: 500,
+		})
+		estMixed := srv.ResolveElectricityEstimate(ctx, admin.ID)
+		if math.Abs(estMixed.PriorYTDKWh-4500) > 1e-6 || estMixed.PriorYTDSource != "baseline_and_bills" {
+			t.Fatalf("expected prior_ytd=4500 (baseline_and_bills), got %+v", estMixed)
+		}
+		if math.Abs(estMixed.Cost-595.0) > 0.05 {
+			t.Fatalf("expected mixed cost ~595.00, got %.4f", estMixed.Cost)
+		}
+	}
+}

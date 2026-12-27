@@ -253,16 +253,18 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 	tariff := s.GetElectricityTariff(ctx, uid)
 	est := s.ResolveElectricityEstimate(ctx, uid)
 	elecInfo := map[string]any{
-		"kwh_30d":      round2(est.KWh),
-		"cost_30d":     round2(est.Cost),
-		"source":       est.Source,
-		"stale_reason": est.StaleReason,
-		"synced_at":    est.SyncedAt,
-		"last_error":   est.LastError,
-		"breakdown":    est.Breakdown,
-		"currency":     baseCur,
-		"tariff":       tariff,
-		"power_source": powerCfg,
+		"kwh_30d":          round2(est.KWh),
+		"cost_30d":         round2(est.Cost),
+		"source":           est.Source,
+		"prior_ytd_kwh":    round2(est.PriorYTDKWh),
+		"prior_ytd_source": est.PriorYTDSource,
+		"stale_reason":     est.StaleReason,
+		"synced_at":        est.SyncedAt,
+		"last_error":       est.LastError,
+		"breakdown":        est.Breakdown,
+		"currency":         baseCur,
+		"tariff":           tariff,
+		"power_source":     powerCfg,
 	}
 
 	if cloudSnaps == nil {

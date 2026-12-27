@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -33,9 +34,10 @@ func DefaultConfig() Config {
 
 // PowerSourceConfig configures how 30-day homelab electricity usage is collected.
 type PowerSourceConfig struct {
-	Mode        string  `json:"mode"` // prometheus_fallback | prometheus | static | manual
-	PromQLExpr  string  `json:"promql_expr"`
-	StaticWatts float64 `json:"static_watts"`
+	Mode          string  `json:"mode"` // prometheus_fallback | prometheus | static | manual
+	PromQLExpr    string  `json:"promql_expr"`
+	YTDPromQLExpr string  `json:"ytd_promql_expr,omitempty"` // optional annual cumulative kWh expression
+	StaticWatts   float64 `json:"static_watts"`
 }
 
 func DefaultPowerSourceConfig() PowerSourceConfig {
@@ -70,10 +72,14 @@ type TariffTier struct {
 
 // ElectricityTariff configures flat or tiered (阶梯电价) calculation.
 type ElectricityTariff struct {
-	Mode     string       `json:"mode"` // flat | tiered
-	Currency string       `json:"currency"`
-	FlatRate float64      `json:"flat_rate"`
-	Tiers    []TariffTier `json:"tiers"`
+	Mode         string       `json:"mode"`                     // flat | tiered
+	TierCycle    string       `json:"tier_cycle,omitempty"`     // monthly | annual (default "monthly")
+	Currency     string       `json:"currency"`
+	FlatRate     float64      `json:"flat_rate"`
+	Tiers        []TariffTier `json:"tiers"`
+	YTDBaseKWh   float64      `json:"ytd_base_kwh,omitempty"`   // manual prior-YTD baseline kWh
+	YTDBaseYear  int          `json:"ytd_base_year,omitempty"`  // calendar year this baseline applies to
+	YTDBaseMonth int          `json:"ytd_base_month,omitempty"` // 0..12: last month covered by baseline
 }
 
 // FallbackKWh30d estimates 30-day energy consumption from a constant average wattage.
@@ -93,9 +99,10 @@ type TierUsage struct {
 
 func DefaultTariff() ElectricityTariff {
 	return ElectricityTariff{
-		Mode:     "tiered",
-		Currency: "CNY",
-		FlatRate: 0.56,
+		Mode:      "tiered",
+		TierCycle: "monthly",
+		Currency:  "CNY",
+		FlatRate:  0.56,
 		Tiers: []TariffTier{
 			{UpToKWh: 220, Rate: 0.52},
 			{UpToKWh: 400, Rate: 0.57},
@@ -104,8 +111,15 @@ func DefaultTariff() ElectricityTariff {
 	}
 }
 
-// CalculateElectricityCost computes flat or progressive tiered electricity cost.
+// CalculateElectricityCost computes flat or progressive tiered electricity cost (starting from 0 prior usage).
 func CalculateElectricityCost(kwh float64, t ElectricityTariff) (float64, []TierUsage) {
+	return CalculateElectricityCostWithOffset(kwh, 0, t)
+}
+
+// CalculateElectricityCostWithOffset computes flat or progressive tiered electricity cost.
+// When t.TierCycle is "annual", priorKWh shifts the starting position within the cumulative annual tiers,
+// equivalent to TieredTotal(priorKWh + kwh) - TieredTotal(priorKWh).
+func CalculateElectricityCostWithOffset(kwh, priorKWh float64, t ElectricityTariff) (float64, []TierUsage) {
 	if kwh <= 0 {
 		return 0, nil
 	}
@@ -118,37 +132,73 @@ func CalculateElectricityCost(kwh float64, t ElectricityTariff) (float64, []Tier
 		return amt, []TierUsage{{Label: "Flat", KWh: kwh, Rate: rate, Amount: amt}}
 	}
 
+	var bounded, unbounded []TariffTier
+	for _, tier := range t.Tiers {
+		if tier.UpToKWh > 0 {
+			bounded = append(bounded, tier)
+		} else {
+			unbounded = append(unbounded, tier)
+		}
+	}
+	sort.SliceStable(bounded, func(i, j int) bool {
+		return bounded[i].UpToKWh < bounded[j].UpToKWh
+	})
+	ordered := append(bounded, unbounded...)
+
+	prior := 0.0
+	if strings.EqualFold(t.TierCycle, "annual") && priorKWh > 0 {
+		prior = priorKWh
+	}
+
+	pos := prior
 	remaining := kwh
 	prevCap := 0.0
 	total := 0.0
 	var breakdown []TierUsage
-	for idx, tier := range t.Tiers {
+	for idx, tier := range ordered {
 		if remaining <= 0 {
 			break
 		}
-		var slice float64
-		var label string
-		if tier.UpToKWh <= 0 || tier.UpToKWh <= prevCap {
-			slice = remaining
-			label = fmt.Sprintf("Tier %d (>%.0f kWh)", idx+1, prevCap)
-		} else {
-			band := tier.UpToKWh - prevCap
-			slice = math.Min(remaining, band)
-			label = fmt.Sprintf("Tier %d (%.0f–%.0f kWh)", idx+1, prevCap, tier.UpToKWh)
-			prevCap = tier.UpToKWh
+		rate := tier.Rate
+		if rate < 0 {
+			rate = 0
 		}
-		amt := slice * tier.Rate
+		if tier.UpToKWh <= 0 || tier.UpToKWh <= prevCap {
+			amt := remaining * rate
+			total += amt
+			breakdown = append(breakdown, TierUsage{
+				Label:  fmt.Sprintf("Tier %d (>%.0f kWh)", idx+1, prevCap),
+				KWh:    remaining,
+				Rate:   rate,
+				Amount: amt,
+			})
+			remaining = 0
+			break
+		}
+		capKWh := tier.UpToKWh
+		if pos >= capKWh {
+			prevCap = capKWh
+			continue
+		}
+		avail := capKWh - pos
+		slice := math.Min(remaining, avail)
+		amt := slice * rate
 		total += amt
 		remaining -= slice
+		pos += slice
 		breakdown = append(breakdown, TierUsage{
-			Label:  label,
+			Label:  fmt.Sprintf("Tier %d (%.0f–%.0f kWh)", idx+1, prevCap, capKWh),
 			KWh:    slice,
-			Rate:   tier.Rate,
+			Rate:   rate,
 			Amount: amt,
 		})
+		prevCap = capKWh
 	}
 	if remaining > 0 {
-		lastRate := t.Tiers[len(t.Tiers)-1].Rate
+		lastRate := ordered[len(ordered)-1].Rate
+		if lastRate < 0 {
+			lastRate = 0
+		}
 		amt := remaining * lastRate
 		total += amt
 		breakdown = append(breakdown, TierUsage{
