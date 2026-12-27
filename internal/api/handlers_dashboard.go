@@ -47,10 +47,6 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	var expiring []expiringItem
 
 	for _, sub := range subs {
-		if sub.Status != "active" {
-			continue
-		}
-		activeSubsCount++
 		if strings.EqualFold(sub.Category, "domain") {
 			if le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity)); le != "" {
 				seenDomains[le] = true
@@ -59,6 +55,10 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 				seenDomains[nm] = true
 			}
 		}
+		if sub.Status != "active" {
+			continue
+		}
+		activeSubsCount++
 		baseAmt, _ := s.effectiveSubBaseAmount(ctx, sub, activeBills, baseCur)
 		mAmt := renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
 		fixedMonthly += mAmt
@@ -86,14 +86,16 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	syncedBySource := s.syncedCloudMonthlyBySource(ctx, subs, activeBills, baseCur)
 	var cloudMTD, cloudBalance float64
 	for _, cs := range cloudSnaps {
 		mBase := s.FX.Convert(cs.MTDSpend, cs.Currency, baseCur)
+		effMTD := effectiveCloudSnapshotMTD(cs, mBase, syncedBySource)
 		bBase := s.FX.Convert(cs.Balance, cs.Currency, baseCur)
-		cloudMTD += mBase
+		cloudMTD += effMTD
 		cloudBalance += bBase
-		byCategory["cloud_usage"] += mBase
-		byVendor[cs.AccountName] += mBase
+		byCategory["cloud_usage"] += effMTD
+		byVendor[cs.AccountName] += effMTD
 	}
 
 	var aiBalance float64

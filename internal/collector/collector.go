@@ -91,11 +91,13 @@ type TrafficQuotaItem struct {
 
 // DomainItem carries registrar or RDAP domain expiry & renewal status.
 type DomainItem struct {
-	Domain    string   `json:"domain"`
-	Registrar string   `json:"registrar"`
-	ExpiresAt string   `json:"expires_at"`
-	AutoRenew bool     `json:"auto_renew"`
-	Status    []string `json:"status,omitempty"`
+	Domain          string   `json:"domain"`
+	Registrar       string   `json:"registrar"`
+	ExpiresAt       string   `json:"expires_at"`
+	AutoRenew       bool     `json:"auto_renew"`
+	Status          []string `json:"status,omitempty"`
+	RenewalPrice    float64  `json:"renewal_price,omitempty"`
+	RenewalCurrency string   `json:"renewal_currency,omitempty"`
 }
 
 // AICreditResult carries normalized AI platform balance/usage.

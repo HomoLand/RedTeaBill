@@ -47,7 +47,7 @@ func (c *Collector) Meta() collector.ProviderMeta {
 			}},
 			{Key: "include_credits", Label: "Include Cash Coupons / Vouchers", LabelZh: "包含代金券 / 现金券", Type: "bool", Default: true, Section: "options"},
 			{Key: "include_traffic_packages", Label: "Include Traffic Packages / CDT", LabelZh: "查询流量包 / CDT 余量", Type: "bool", Default: true, Section: "options"},
-			{Key: "sync_domains", Label: "Sync Domains", LabelZh: "自动同步域名到期", Type: "bool", Default: true, Section: "options"},
+			{Key: "sync_domains", Label: "Sync Domains (Expiry & Plans)", LabelZh: "自动同步域名（到期与订阅）", Type: "bool", Default: true, Section: "options"},
 			{Key: "sync_instances", Label: "Sync Subscription Instances", LabelZh: "自动同步包年包月实例", Type: "bool", Default: true, Section: "options"},
 		},
 	}

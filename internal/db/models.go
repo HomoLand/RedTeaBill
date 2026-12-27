@@ -100,7 +100,7 @@ type DomainRecord struct {
 	ExpiresAt  string `json:"expires_at"`
 	AutoRenew  bool   `json:"auto_renew"`
 	StatusJSON string `json:"status_json"`
-	SourceType string `json:"source_type"` // cloudflare | spaceship | dynadot | rdap
+	SourceType string `json:"source_type"` // cloudflare | spaceship | dynadot | sav | rdap
 	SyncedAt   string `json:"synced_at"`
 }
 

@@ -42,7 +42,7 @@ func (c *Collector) Meta() collector.ProviderMeta {
 			{Key: "secret_id", Label: "SecretId", LabelZh: "SecretId", Type: "password", Required: true, Secret: true, Placeholder: "AKID...", Section: "auth"},
 			{Key: "secret_key", Label: "SecretKey", LabelZh: "SecretKey", Type: "password", Required: true, Secret: true, Section: "auth"},
 			{Key: "include_credits", Label: "Include Vouchers", LabelZh: "包含代金券", Type: "bool", Default: true, Section: "options"},
-			{Key: "sync_domains", Label: "Sync Domains", LabelZh: "自动同步域名到期", Type: "bool", Default: true, Section: "options"},
+			{Key: "sync_domains", Label: "Sync Domains (Expiry & Plans)", LabelZh: "自动同步域名（到期与订阅）", Type: "bool", Default: true, Section: "options"},
 			{Key: "sync_instances", Label: "Sync Expiring Instances", LabelZh: "自动同步包年包月实例", Type: "bool", Default: true, Section: "options"},
 			{Key: "enable_lighthouse", Label: "Include Lighthouse Traffic Packages", LabelZh: "查询轻量应用服务器流量包", Type: "bool", Default: false, Section: "options"},
 			{Key: "lighthouse_regions", Label: "Lighthouse Regions (CSV)", LabelZh: "轻量服务器地域（逗号分隔）", Type: "text", Default: "ap-shanghai,ap-hongkong,ap-singapore", Section: "options", DependsOn: "enable_lighthouse", FullWidth: true},

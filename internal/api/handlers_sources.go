@@ -404,7 +404,9 @@ func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		case "domains":
-			if ds.Category == "registrar" || ds.Category == "rdap" || ds.Provider == "cloudflare" {
+			if ds.Category == "registrar" || ds.Category == "rdap" || ds.Provider == "cloudflare" ||
+				((ds.Provider == "aliyun" || ds.Provider == "tencent" || ds.Provider == "aws") &&
+					collector.CfgBool(collector.ParseJSONConfig(ds.ConfigJSON), "sync_domains", true)) {
 				targets = append(targets, ds)
 			}
 		}
@@ -457,9 +459,7 @@ func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
 		rdapChecked, warnings = s.SyncRDAPDomains(ctx, uid)
 	}
 
-	if scope != "domains" {
-		s.RollupCurrentMonth(ctx, uid)
-	}
+	s.RollupCurrentMonth(ctx, uid)
 	if warnings == nil {
 		warnings = []string{}
 	}

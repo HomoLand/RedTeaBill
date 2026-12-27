@@ -322,7 +322,7 @@ export const zhOps = {
     '所有密钥均以 AES-256-GCM 加密存库，接口仅返回脱敏尾号。',
   'settings.sources.emptyTitle': '尚未接入任何云账号或数据源',
   'settings.sources.emptyDesc':
-    '支持 AWS、GCP、阿里云、腾讯云、华为云、Azure、Cloudflare、Spaceship、Dynadot、RDAP、OpenRouter、DeepSeek 等，一键开启自动定时同步。',
+    '支持 AWS、GCP、阿里云、腾讯云、华为云、Azure、Cloudflare、Spaceship、Dynadot、Sav、RDAP、OpenRouter、DeepSeek 等，一键开启自动定时同步。',
   'settings.sources.filterEmptyTitle': '当前分类下暂无数据源',
   'settings.sources.filterEmptyDesc': '切换分类查看其他已接入账号，或立即接入新平台。',
   'settings.sources.showAll': '查看全部',

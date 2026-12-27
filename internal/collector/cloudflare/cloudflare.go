@@ -30,8 +30,8 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Provider:    "cloudflare",
 		DisplayName: "Cloudflare",
 		Category:    "cloud",
-		Description: "Paid plan subscriptions · Registrar domain expiry sync",
-		DescZh:      "付费套餐订阅账单 · 自动同步 Registrar 域名到期",
+		Description: "Paid plan subscriptions · Registrar domain expiry & plan sync",
+		DescZh:      "付费套餐订阅账单 · 自动同步 Registrar 域名到期与订阅",
 		Fields: []collector.FieldSchema{
 			{Key: "api_token", Label: "API Token", LabelZh: "API Token", Type: "password", Required: true, Secret: true, Help: "Grant Billing:Read, Zone:Read, and Registrar:Read.", HelpZh: "建议授予 Billing:Read、Zone:Read、Registrar:Read 只读权限；缺少可选权限会自动降级并提示。", Section: "auth"},
 			{Key: "account_id", Label: "Account ID", LabelZh: "Account ID", Type: "text", Required: true, Section: "auth"},

@@ -234,7 +234,11 @@ func (d *DB) UpsertDomainRecord(ctx context.Context, r *DomainRecord) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (user_id, domain) DO UPDATE SET
 			source_id = CASE WHEN excluded.source_id != '' THEN excluded.source_id ELSE domain_records.source_id END,
-			registrar = CASE WHEN excluded.registrar != '' THEN excluded.registrar ELSE domain_records.registrar END,
+			registrar = CASE
+				WHEN excluded.source_type = 'rdap' AND domain_records.source_type != 'rdap' AND domain_records.registrar != '' THEN domain_records.registrar
+				WHEN excluded.registrar != '' THEN excluded.registrar
+				ELSE domain_records.registrar
+			END,
 			expires_at = CASE WHEN excluded.expires_at != '' THEN excluded.expires_at ELSE domain_records.expires_at END,
 			auto_renew = CASE WHEN excluded.source_type = 'rdap' AND domain_records.source_type != 'rdap' THEN domain_records.auto_renew ELSE excluded.auto_renew END,
 			status_json = excluded.status_json,

@@ -436,22 +436,89 @@ func (s *Server) ComputeCurrentMonthlyTotal(ctx context.Context, userID string) 
 func (s *Server) computeBreakdown(ctx context.Context, userID string) (fixed, cloud, elec float64) {
 	baseCur := s.GetBaseCurrency(ctx, userID)
 	activeBills := s.activeBillsBySub(ctx, userID, time.Now().UTC())
-	if subs, err := s.Store.ListSubscriptions(ctx, userID); err == nil {
-		for _, sub := range subs {
-			if sub.Status != "active" {
-				continue
-			}
-			baseAmt, _ := s.effectiveSubBaseAmount(ctx, sub, activeBills, baseCur)
-			fixed += renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
+	subs, _ := s.Store.ListSubscriptions(ctx, userID)
+	for _, sub := range subs {
+		if sub.Status != "active" {
+			continue
 		}
+		baseAmt, _ := s.effectiveSubBaseAmount(ctx, sub, activeBills, baseCur)
+		fixed += renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
 	}
+	syncedBySource := s.syncedCloudMonthlyBySource(ctx, subs, activeBills, baseCur)
 	if snaps, err := s.Store.ListLatestCloudSnapshots(ctx, userID); err == nil {
 		for _, cs := range snaps {
-			cloud += s.FX.Convert(cs.MTDSpend, cs.Currency, baseCur)
+			mBase := s.FX.Convert(cs.MTDSpend, cs.Currency, baseCur)
+			cloud += effectiveCloudSnapshotMTD(cs, mBase, syncedBySource)
 		}
 	}
 	_, elec = s.GetElectricityStats(ctx, userID)
 	return fixed, cloud, elec
+}
+
+func (s *Server) syncedCloudMonthlyBySource(ctx context.Context, subs []db.Subscription, activeBills map[string]db.Bill, baseCur string) map[string]float64 {
+	out := map[string]float64{}
+	for _, sub := range subs {
+		if sub.Status != "active" {
+			continue
+		}
+		ref := strings.TrimSpace(sub.ExternalRef)
+		if !strings.HasPrefix(ref, "source:") {
+			continue
+		}
+		parts := strings.SplitN(ref, ":", 3)
+		if len(parts) < 3 || parts[1] == "" {
+			continue
+		}
+		baseAmt, _ := s.effectiveSubBaseAmount(ctx, sub, activeBills, baseCur)
+		out[parts[1]] += renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
+	}
+	return out
+}
+
+func effectiveCloudSnapshotMTD(cs db.CloudSnapshot, mBase float64, syncedBySource map[string]float64) float64 {
+	switch strings.ToLower(strings.TrimSpace(cs.Provider)) {
+	case "cloudflare", "hetzner", "digitalocean":
+		return math.Max(0, mBase-syncedBySource[cs.SourceID])
+	default:
+		return mBase
+	}
+}
+
+func domainSourceHasAutoRenew(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "spaceship", "dynadot", "sav", "cloudflare", "tencent", "aws":
+		return true
+	default:
+		return false
+	}
+}
+
+func defaultDomainCurrency(provider, registrar, baseCur string) string {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	switch p {
+	case "aliyun", "tencent":
+		return "CNY"
+	case "spaceship", "dynadot", "sav", "cloudflare", "aws":
+		return "USD"
+	}
+	r := strings.ToLower(strings.TrimSpace(registrar))
+	for _, kw := range []string{"dnspod", "alibaba", "aliyun", "hichina", "tencent", "west.cn", "xinnet"} {
+		if strings.Contains(r, kw) {
+			return "CNY"
+		}
+	}
+	if bc := strings.ToUpper(strings.TrimSpace(baseCur)); bc != "" {
+		return bc
+	}
+	return "USD"
+}
+
+func normalizeDomainExpiryDate(raw string) string {
+	dt, err := renewal.ParseDate(raw)
+	if err != nil {
+		return ""
+	}
+	return dt.Format("2006-01-02")
 }
 
 // resolveBillFX locks settlement exchange rate and base-currency amount for a bill.
@@ -702,12 +769,19 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 		}
 	}
 	if len(res.Domains) > 0 {
+		syncSubs := collector.CfgBool(cfg, "sync_subscriptions", true)
+		hasAR := domainSourceHasAutoRenew(ds.Provider)
+		baseCur := ""
+		if syncSubs {
+			baseCur = s.GetBaseCurrency(ctx, userID)
+		}
 		for _, dom := range res.Domains {
+			domName := strings.ToLower(strings.TrimSpace(dom.Domain))
 			stJSON, _ := json.Marshal(dom.Status)
 			if err := s.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
 				UserID:     userID,
 				SourceID:   ds.ID,
-				Domain:     dom.Domain,
+				Domain:     domName,
 				Registrar:  dom.Registrar,
 				ExpiresAt:  dom.ExpiresAt,
 				AutoRenew:  dom.AutoRenew,
@@ -715,7 +789,36 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 				SourceType: ds.Provider,
 				SyncedAt:   now,
 			}); err != nil {
-				slog.Warn("upsert domain record failed", "source_id", ds.ID, "domain", dom.Domain, "err", err)
+				slog.Warn("upsert domain record failed", "source_id", ds.ID, "domain", domName, "err", err)
+			}
+			if !syncSubs || domName == "" {
+				continue
+			}
+			vendor := strings.TrimSpace(dom.Registrar)
+			if vendor == "" {
+				vendor = strings.TrimSpace(ds.Name)
+			}
+			if vendor == "" {
+				vendor = ds.Provider
+			}
+			cur := strings.ToUpper(strings.TrimSpace(dom.RenewalCurrency))
+			if cur == "" {
+				cur = defaultDomainCurrency(ds.Provider, vendor, baseCur)
+			}
+			if err := s.Store.UpsertSyncedDomainSubscription(ctx, &db.Subscription{
+				UserID:          userID,
+				Name:            domName,
+				Category:        "domain",
+				Vendor:          vendor,
+				BillingType:     "fixed",
+				Currency:        cur,
+				Amount:          dom.RenewalPrice,
+				BillingCycle:    "annual",
+				NextRenewalDate: normalizeDomainExpiryDate(dom.ExpiresAt),
+				AutoRenew:       dom.AutoRenew,
+				LinkedEntity:    domName,
+			}, hasAR); err != nil {
+				slog.Warn("upsert synced domain subscription failed", "source_id", ds.ID, "domain", domName, "err", err)
 			}
 		}
 	}
@@ -896,6 +999,11 @@ func (s *Server) SyncRDAPDomains(ctx context.Context, userID string) (int, []str
 			SourceType: "rdap",
 			SyncedAt:   db.NowRFC3339(),
 		})
+		if expDate := normalizeDomainExpiryDate(item.ExpiresAt); expDate != "" {
+			if err := s.Store.RefreshDomainSubscriptionExpiry(ctx, userID, item.Domain, expDate); err != nil {
+				slog.Warn("refresh domain subscription expiry failed", "domain", item.Domain, "err", err)
+			}
+		}
 		checked++
 	}
 	return checked, warnings

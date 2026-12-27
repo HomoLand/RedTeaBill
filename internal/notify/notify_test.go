@@ -262,3 +262,66 @@ func TestPanelAndPrometheusTrafficAlertDedupAndRenamedDisplay(t *testing.T) {
 		t.Fatalf("expected panel alert with renamed sub name & vendor, got %s", payloads[0])
 	}
 }
+
+func TestDomainExpiryAlertDeduplication(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "notify_dom.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	k, _ := crypto.LoadOrCreateMasterKey("notify-dom-key", t.TempDir())
+	cipher, _ := crypto.NewCipher(k)
+	fx := currency.NewService(store)
+
+	var payloads []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf [4096]byte
+		n, _ := r.Body.Read(buf[:])
+		payloads = append(payloads, string(buf[:n]))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	u := &db.User{Username: "owner", Role: "admin", Enabled: true}
+	_ = store.CreateUser(ctx, u)
+	_ = store.CreateNotificationChannel(ctx, &db.NotificationChannel{
+		UserID: u.ID, Name: "WH", Type: "webhook", Enabled: true, ConfigJSON: `{"url":"` + srv.URL + `"}`,
+	})
+
+	// Domain present in BOTH subscriptions (active) and domain_records -> MUST send only 1 alert
+	_ = store.CreateSubscription(ctx, &db.Subscription{
+		UserID: u.ID, Name: "dup.example", Category: "domain", Vendor: "Spaceship",
+		Currency: "USD", Amount: 10, BillingCycle: "annual", NextRenewalDate: "2027-01-01",
+		Status: "active", LinkedEntity: "dup.example", ExternalRef: "domain:dup.example",
+	})
+	_ = store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID: u.ID, Domain: "dup.example", Registrar: "Spaceship", ExpiresAt: "2027-01-01T00:00:00Z",
+		SourceType: "spaceship",
+	})
+	// Domain retired in subscriptions while still in domain_records -> MUST send 0 alerts
+	_ = store.CreateSubscription(ctx, &db.Subscription{
+		UserID: u.ID, Name: "retired.example", Category: "domain", Vendor: "Spaceship",
+		Currency: "USD", Amount: 10, BillingCycle: "annual", NextRenewalDate: "2027-01-01",
+		Status: "retired", LinkedEntity: "retired.example", ExternalRef: "domain:retired.example",
+	})
+	_ = store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID: u.ID, Domain: "retired.example", Registrar: "Spaceship", ExpiresAt: "2027-01-01T00:00:00Z",
+		SourceType: "spaceship",
+	})
+
+	eval := &Evaluator{
+		Store: store, Cipher: cipher, FX: fx, HTTPClient: srv.Client(),
+		BaseCurrency: func(context.Context, string) string { return "CNY" },
+	}
+	sent, err := eval.Evaluate(ctx, u.ID, time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("evaluate: %v", err)
+	}
+	if sent != 1 || len(payloads) != 1 {
+		t.Fatalf("expected exactly 1 deduped domain alert (and 0 for retired), sent=%d payloads=%v", sent, payloads)
+	}
+	if !strings.Contains(payloads[0], "dup.example") || strings.Contains(payloads[0], "retired.example") {
+		t.Fatalf("unexpected domain alert payload: %s", payloads[0])
+	}
+}

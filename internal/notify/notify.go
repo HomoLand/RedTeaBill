@@ -269,8 +269,17 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 				maxDay = d
 			}
 		}
+		seenDomains := map[string]bool{}
 		if subs, err := e.Store.ListSubscriptions(ctx, userID); err == nil {
 			for _, s := range subs {
+				if strings.EqualFold(s.Category, "domain") && (s.Status != "active" || strings.TrimSpace(s.NextRenewalDate) != "") {
+					if le := strings.ToLower(strings.TrimSpace(s.LinkedEntity)); le != "" {
+						seenDomains[le] = true
+					}
+					if nm := strings.ToLower(strings.TrimSpace(s.Name)); nm != "" {
+						seenDomains[nm] = true
+					}
+				}
 				if s.Status != "active" || s.NextRenewalDate == "" {
 					continue
 				}
@@ -296,7 +305,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 		}
 		if doms, err := e.Store.ListDomainRecords(ctx, userID); err == nil {
 			for _, dom := range doms {
-				if dom.ExpiresAt == "" {
+				if dom.ExpiresAt == "" || seenDomains[strings.ToLower(strings.TrimSpace(dom.Domain))] {
 					continue
 				}
 				left, ok := renewal.DaysUntil(dom.ExpiresAt, now)

@@ -144,6 +144,7 @@ func main() {
 	reg.Register(vpspanel.NewVirtualizor())
 	reg.Register(registrar.NewSpaceship())
 	reg.Register(registrar.NewDynadot())
+	reg.Register(registrar.NewSav())
 	reg.Register(rdapCol)
 	reg.Register(ai.NewOpenAI())
 	reg.Register(ai.NewOpenRouter())

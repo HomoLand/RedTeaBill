@@ -293,8 +293,66 @@ func TestStoreTransactionsDomainRDAPAndSystemMetricsStats(t *testing.T) {
 	if err != nil || len(doms) != 1 {
 		t.Fatalf("expected 1 domain, got %+v err=%v", doms, err)
 	}
-	if !doms[0].AutoRenew || doms[0].SourceType != "cloudflare" || doms[0].ExpiresAt != "2028-01-01T00:00:00Z" {
+	if !doms[0].AutoRenew || doms[0].SourceType != "cloudflare" || doms[0].ExpiresAt != "2028-01-01T00:00:00Z" || doms[0].Registrar != "Cloudflare Registrar" {
 		t.Fatalf("RDAP clobbered registrar metadata: %+v", doms[0])
+	}
+
+	// UpsertSyncedDomainSubscription: create, preserve user edits, dedup manual sub, protect auto_renew from RDAP
+	if err := d.UpsertSyncedDomainSubscription(ctx, &Subscription{
+		UserID: u1.ID, Name: "example-reg.dev", Vendor: "Spaceship", Currency: "USD",
+		NextRenewalDate: "2027-06-01", AutoRenew: true, LinkedEntity: "example-reg.dev",
+	}, true); err != nil {
+		t.Fatalf("upsert new domain sub: %v", err)
+	}
+	subs1, err := d.ListSubscriptions(ctx, u1.ID)
+	if err != nil || len(subs1) != 1 || subs1[0].BillingCycle != "annual" || subs1[0].Category != "domain" || subs1[0].ExternalRef != "domain:example-reg.dev" || !subs1[0].AutoRenew {
+		t.Fatalf("unexpected synced domain sub: %+v err=%v", subs1, err)
+	}
+	// Simulate user editing name, amount, currency, cycle, status, notes
+	edited := subs1[0]
+	edited.Name = "Primary Dev Domain"
+	edited.Amount = 10.18
+	edited.Currency = "EUR"
+	edited.BillingCycle = "biennial"
+	edited.Status = "paused"
+	edited.Notes = "keep note"
+	if err := d.UpdateSubscription(ctx, &edited); err != nil {
+		t.Fatalf("edit domain sub: %v", err)
+	}
+	// RDAP re-sync (updateAutoRenew=false) updates expiry without clobbering user edits or auto_renew
+	if err := d.UpsertSyncedDomainSubscription(ctx, &Subscription{
+		UserID: u1.ID, Name: "example-reg.dev", Vendor: "Spaceship, Inc.", Currency: "CNY",
+		NextRenewalDate: "2028-06-01", AutoRenew: false, LinkedEntity: "example-reg.dev",
+	}, false); err != nil {
+		t.Fatalf("rdap upsert domain sub: %v", err)
+	}
+	subsAfter, _ := d.ListSubscriptions(ctx, u1.ID)
+	if len(subsAfter) != 1 {
+		t.Fatalf("expected 1 deduped domain sub, got %d", len(subsAfter))
+	}
+	got := subsAfter[0]
+	if got.Name != "Primary Dev Domain" || got.Amount != 10.18 || got.Currency != "EUR" || got.BillingCycle != "biennial" || got.Status != "paused" || got.Notes != "keep note" || !got.AutoRenew || got.NextRenewalDate != "2028-06-01" || got.Vendor != "Spaceship" {
+		t.Fatalf("re-sync clobbered user-edited domain sub: %+v", got)
+	}
+	// Dedup against an existing manual domain subscription
+	if err := d.CreateSubscription(ctx, &Subscription{
+		UserID: u1.ID, Name: "manual.org", Category: "domain", Vendor: "Dynadot",
+		Currency: "USD", Amount: 9.99, BillingCycle: "annual", Status: "active", LinkedEntity: "manual.org",
+	}); err != nil {
+		t.Fatalf("create manual domain sub: %v", err)
+	}
+	if err := d.UpsertSyncedDomainSubscription(ctx, &Subscription{
+		UserID: u1.ID, Name: "manual.org", Vendor: "Dynadot", Currency: "USD",
+		NextRenewalDate: "2027-09-09", AutoRenew: true, LinkedEntity: "manual.org",
+	}, true); err != nil {
+		t.Fatalf("upsert onto manual domain sub: %v", err)
+	}
+	if subsDedup, _ := d.ListSubscriptions(ctx, u1.ID); len(subsDedup) != 2 {
+		t.Fatalf("expected 2 total domain subs (no duplicate for manual.org), got %d", len(subsDedup))
+	}
+	// Cleanup so subsequent DeleteUser test starts from known state
+	for _, s := range func() []Subscription { x, _ := d.ListSubscriptions(ctx, u1.ID); return x }() {
+		_, _ = d.DeleteSubscription(ctx, u1.ID, s.ID)
 	}
 
 	// DeleteUser atomically wipes u1's records while preserving u2's records

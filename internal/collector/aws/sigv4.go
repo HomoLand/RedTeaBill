@@ -45,7 +45,7 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Fields: []collector.FieldSchema{
 			{Key: "access_key_id", Label: "Access Key ID", LabelZh: "Access Key ID", Type: "password", Required: true, Secret: true, Placeholder: "AKIA...", Section: "auth"},
 			{Key: "secret_access_key", Label: "Secret Access Key", LabelZh: "Secret Access Key", Type: "password", Required: true, Secret: true, Section: "auth"},
-			{Key: "sync_domains", Label: "Sync Route 53 Domains", LabelZh: "自动同步 Route 53 域名", Type: "bool", Default: true, Section: "options"},
+			{Key: "sync_domains", Label: "Sync Route 53 Domains (Expiry & Plans)", LabelZh: "自动同步 Route 53 域名（到期与订阅）", Type: "bool", Default: true, Section: "options"},
 			{Key: "enable_cost_explorer", Label: "Enable Cost Explorer (Paid API)", LabelZh: "启用 Cost Explorer（按次计费 API）", Type: "bool", Default: false, Help: "Off by default ($0.01/req). Enables per-service & credits.", HelpZh: "默认免费 CloudWatch；开启后 $0.01/次，支持分服务与赠金抵扣", Section: "options"},
 			{Key: "promo_credit_total", Label: "Total Promo Credits (USD, Optional)", LabelZh: "AWS 赠金总额度 (USD，可选)", Type: "number", Default: 0, Section: "options", DependsOn: "enable_cost_explorer", FullWidth: true},
 			{Key: "region", Label: "Region", LabelZh: "区域", Type: "text", Default: "us-east-1", Help: "Billing metrics live in us-east-1", HelpZh: "账单指标固定在 us-east-1", Section: "advanced"},

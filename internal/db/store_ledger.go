@@ -325,6 +325,97 @@ func (d *DB) UpsertSyncedSubscription(ctx context.Context, s *Subscription) erro
 	return err
 }
 
+// UpsertSyncedDomainSubscription inserts or refreshes a domain subscription synced from a registrar,
+// cloud provider, or RDAP source. It deduplicates against existing domain subscriptions matched by
+// canonical external_ref ("domain:<name>") or lowercase linked_entity/name, and strictly preserves
+// user-editable fields (name, amount, currency, billing_cycle, status, tags, notes).
+func (d *DB) UpsertSyncedDomainSubscription(ctx context.Context, s *Subscription, updateAutoRenew bool) error {
+	domain := strings.ToLower(strings.TrimSpace(s.LinkedEntity))
+	if domain == "" {
+		domain = strings.ToLower(strings.TrimSpace(s.Name))
+	}
+	if domain == "" {
+		return nil
+	}
+	extRef := "domain:" + domain
+
+	var existingID, existingRenewal, existingVendor, existingLinked, existingExtRef, existingCur string
+	var existingAmt float64
+	var existingAR int
+	err := d.QueryRow(ctx, `SELECT id, next_renewal_date, vendor, linked_entity, external_ref, auto_renew, amount, currency
+		FROM subscriptions
+		WHERE user_id = ? AND (external_ref = ? OR (category = 'domain' AND (LOWER(TRIM(linked_entity)) = ? OR LOWER(TRIM(name)) = ?)))
+		ORDER BY CASE WHEN external_ref = ? THEN 0 WHEN status = 'active' THEN 1 ELSE 2 END
+		LIMIT 1`,
+		s.UserID, extRef, domain, domain, extRef).
+		Scan(&existingID, &existingRenewal, &existingVendor, &existingLinked, &existingExtRef, &existingAR, &existingAmt, &existingCur)
+	if errors.Is(err, sql.ErrNoRows) {
+		if strings.TrimSpace(s.Name) == "" {
+			s.Name = domain
+		}
+		s.Category = "domain"
+		s.BillingType = "fixed"
+		s.BillingCycle = "annual"
+		s.Status = "active"
+		s.LinkedEntity = domain
+		s.ExternalRef = extRef
+		s.AutoRenew = s.AutoRenew && updateAutoRenew
+		return d.CreateSubscription(ctx, s)
+	}
+	if err != nil {
+		return err
+	}
+
+	nextRenewal := existingRenewal
+	if strings.TrimSpace(s.NextRenewalDate) != "" {
+		nextRenewal = strings.TrimSpace(s.NextRenewalDate)
+	}
+	autoRenew := existingAR
+	if updateAutoRenew {
+		autoRenew = boolToInt(s.AutoRenew)
+	}
+	vendor := existingVendor
+	if strings.TrimSpace(existingVendor) == "" && strings.TrimSpace(s.Vendor) != "" {
+		vendor = strings.TrimSpace(s.Vendor)
+	}
+	linked := existingLinked
+	if strings.TrimSpace(existingLinked) == "" {
+		linked = domain
+	}
+	newExtRef := existingExtRef
+	if strings.TrimSpace(existingExtRef) == "" {
+		newExtRef = extRef
+	}
+	amt := existingAmt
+	cur := existingCur
+	if existingAmt <= 0 && s.Amount > 0 {
+		amt = s.Amount
+		if strings.TrimSpace(s.Currency) != "" {
+			cur = strings.ToUpper(strings.TrimSpace(s.Currency))
+		}
+	}
+	now := NowRFC3339()
+	_, err = d.Exec(ctx, `UPDATE subscriptions SET
+		next_renewal_date = ?, auto_renew = ?, vendor = ?, linked_entity = ?, external_ref = ?, amount = ?, currency = ?, updated_at = ?
+		WHERE id = ? AND user_id = ?`,
+		nextRenewal, autoRenew, vendor, linked, newExtRef, amt, cur, now, existingID, s.UserID)
+	return err
+}
+
+// RefreshDomainSubscriptionExpiry updates next_renewal_date on an existing domain subscription without creating new rows.
+func (d *DB) RefreshDomainSubscriptionExpiry(ctx context.Context, userID, domain, nextRenewalDate string) error {
+	dom := strings.ToLower(strings.TrimSpace(domain))
+	exp := strings.TrimSpace(nextRenewalDate)
+	if dom == "" || exp == "" {
+		return nil
+	}
+	extRef := "domain:" + dom
+	_, err := d.Exec(ctx, `UPDATE subscriptions SET next_renewal_date = ?, updated_at = ?
+		WHERE user_id = ? AND (external_ref = ? OR (category = 'domain' AND (LOWER(TRIM(linked_entity)) = ? OR LOWER(TRIM(name)) = ?)))`,
+		exp, NowRFC3339(), userID, extRef, dom, dom)
+	return err
+}
+
 func (d *DB) DeleteSubscription(ctx context.Context, userID, id string) (bool, error) {
 	_, _ = d.Exec(ctx, `DELETE FROM vps_traffic_snapshots WHERE subscription_id = ? AND user_id = ?`, id, userID)
 	res, err := d.Exec(ctx, `DELETE FROM subscriptions WHERE id = ? AND user_id = ?`, id, userID)

@@ -63,6 +63,7 @@ func newTestServer(t *testing.T) (*Server, http.Handler) {
 	reg.Register(vpspanel.NewVirtualizor())
 	reg.Register(registrar.NewSpaceship())
 	reg.Register(registrar.NewDynadot())
+	reg.Register(registrar.NewSav())
 	reg.Register(rdap)
 	reg.Register(ai.NewOpenAI())
 	reg.Register(ai.NewOpenRouter())
@@ -2935,5 +2936,263 @@ func TestBillFXSmallUnitVND(t *testing.T) {
 	}
 	if math.Abs(gotUSD.BaseAmount-wantUSDAmt) > 0.01 {
 		t.Fatalf("VND->USD base_amount = %.2f, want %.2f", gotUSD.BaseAmount, wantUSDAmt)
+	}
+}
+
+func TestDomainSyncToSubscriptionsAndDedup(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/domains":
+			_, _ = w.Write([]byte(`{"total":2,"items":[
+				{"name":"xchen.im","expirationDate":"2027-04-08T00:00:00Z","autoRenew":true,"lifecycleStatus":"registered"},
+				{"name":"homo.land","expirationDate":"2027-06-12T00:00:00Z","autoRenew":true,"lifecycleStatus":"registered"}
+			]}`))
+		case "/dns.json":
+			_, _ = w.Write([]byte(`{"services":[[["land","ltd"],["http://` + r.Host + `"]]]}`))
+		case "/domain/homo.land":
+			_, _ = w.Write([]byte(`{"ldhName":"homo.land","events":[{"eventAction":"expiration","eventDate":"2028-06-12T00:00:00Z"}],"entities":[{"roles":["registrar"],"vcardArray":["vcard",[["fn",{},"text","Spaceship, Inc."]]]}]}`))
+		case "/domain/rano.ltd":
+			_, _ = w.Write([]byte(`{"ldhName":"rano.ltd","events":[{"eventAction":"expiration","eventDate":"2035-12-01T00:00:00Z"}],"entities":[{"roles":["registrar"],"vcardArray":["vcard",[["fn",{},"text","DNSPod, Inc."]]]}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockSrv.Close()
+
+	srv.Registry.Register(&registrar.Spaceship{Client: mockSrv.Client(), BaseURL: mockSrv.URL})
+	rd := registrar.NewRDAP()
+	rd.Client = mockSrv.Client()
+	rd.BootstrapURL = mockSrv.URL + "/dns.json"
+	srv.Registry.Register(rd)
+
+	// Create & sync Spaceship source
+	spEnc, _ := srv.Cipher.EncryptMap(map[string]string{"api_key": "k", "api_secret": "s"})
+	spDS := &db.DataSource{
+		UserID: admin.ID, Name: "Spaceship", Provider: "spaceship", Category: "registrar",
+		Enabled: true, SyncIntervalMinutes: 60, ConfigJSON: `{"sync_subscriptions":true}`, SecretsEnc: spEnc,
+	}
+	if err := srv.Store.CreateDataSource(ctx, spDS); err != nil {
+		t.Fatalf("create spaceship source: %v", err)
+	}
+	if _, err := srv.SyncDataSource(ctx, admin.ID, spDS.ID); err != nil {
+		t.Fatalf("sync spaceship: %v", err)
+	}
+
+	doms, _ := srv.Store.ListDomainRecords(ctx, admin.ID)
+	if len(doms) != 2 {
+		t.Fatalf("expected 2 domain_records, got %+v", doms)
+	}
+	subs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
+	if len(subs) != 2 {
+		t.Fatalf("expected 2 synced domain subscriptions, got %+v", subs)
+	}
+	var homoSub db.Subscription
+	for _, s := range subs {
+		if s.Category != "domain" || s.BillingCycle != "annual" || s.Vendor != "Spaceship" || s.Currency != "USD" || !s.AutoRenew {
+			t.Fatalf("unexpected synced domain sub: %+v", s)
+		}
+		if !strings.HasPrefix(s.ExternalRef, "domain:") {
+			t.Fatalf("expected canonical domain: external_ref, got %q", s.ExternalRef)
+		}
+		if s.LinkedEntity == "homo.land" {
+			homoSub = s
+		}
+	}
+
+	// User edits homo.land subscription
+	homoSub.Name = "Main Domain"
+	homoSub.Amount = 10.18
+	homoSub.Notes = "keep"
+	if err := srv.Store.UpdateSubscription(ctx, &homoSub); err != nil {
+		t.Fatalf("update homo.land sub: %v", err)
+	}
+
+	// Create & sync RDAP source containing homo.land (overlap) and rano.ltd (new DNSPod)
+	rdapDS := &db.DataSource{
+		UserID: admin.ID, Name: "RDAP", Provider: "rdap", Category: "rdap",
+		Enabled: true, SyncIntervalMinutes: 60, ConfigJSON: `{"domains":"homo.land,rano.ltd","sync_subscriptions":true}`,
+	}
+	if err := srv.Store.CreateDataSource(ctx, rdapDS); err != nil {
+		t.Fatalf("create rdap source: %v", err)
+	}
+	if _, err := srv.SyncDataSource(ctx, admin.ID, rdapDS.ID); err != nil {
+		t.Fatalf("sync rdap: %v", err)
+	}
+
+	// Verify dedup, preserved user edits, preserved registrar metadata, and DNSPod CNY default
+	subsAfter, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
+	if len(subsAfter) != 3 {
+		t.Fatalf("expected 3 domain subs (no duplicate for homo.land), got %+v", subsAfter)
+	}
+	var gotHomo, gotRano *db.Subscription
+	for i := range subsAfter {
+		switch subsAfter[i].LinkedEntity {
+		case "homo.land":
+			gotHomo = &subsAfter[i]
+		case "rano.ltd":
+			gotRano = &subsAfter[i]
+		}
+	}
+	if gotHomo == nil || gotHomo.Name != "Main Domain" || math.Abs(gotHomo.Amount-10.18) > 1e-6 || gotHomo.Notes != "keep" || !gotHomo.AutoRenew || gotHomo.NextRenewalDate != "2028-06-12" {
+		t.Fatalf("RDAP clobbered or failed to refresh homo.land: %+v", gotHomo)
+	}
+	if gotRano == nil || gotRano.Currency != "CNY" || gotRano.BillingCycle != "annual" || gotRano.Vendor != "DNSPod, Inc." {
+		t.Fatalf("unexpected rano.ltd sub: %+v", gotRano)
+	}
+	domsAfter, _ := srv.Store.ListDomainRecords(ctx, admin.ID)
+	for _, d := range domsAfter {
+		if d.Domain == "homo.land" && (d.Registrar != "Spaceship" || d.SourceType != "spaceship" || !d.AutoRenew) {
+			t.Fatalf("RDAP clobbered homo.land domain_record metadata: %+v", d)
+		}
+	}
+
+	// Verify scope=domains includes AWS source with sync_domains=true
+	awsEnc, _ := srv.Cipher.EncryptMap(map[string]string{"access_key_id": "ak", "secret_access_key": "sk"})
+	awsDS := &db.DataSource{
+		UserID: admin.ID, Name: "AWS Test", Provider: "aws", Category: "cloud",
+		Enabled: true, SyncIntervalMinutes: 60, ConfigJSON: `{"sync_domains":true}`, SecretsEnc: awsEnc,
+	}
+	_ = srv.Store.CreateDataSource(ctx, awsDS)
+	// Point AWS endpoints at mockSrv so sync fails fast instead of hitting public internet
+	srv.Registry.Register(&aws.Collector{Client: mockSrv.Client(), CWEndpoint: mockSrv.URL + "/cw", CEEndpoint: mockSrv.URL + "/ce", R53DomainsEndpoint: mockSrv.URL + "/r53"})
+	// Disable Spaceship & RDAP temporarily so only AWS is verified in scope=domains
+	spDS.Enabled = false
+	rdapDS.Enabled = false
+	_ = srv.Store.UpdateDataSource(ctx, spDS)
+	_ = srv.Store.UpdateDataSource(ctx, rdapDS)
+
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sources/sync-all?scope=domains", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("domains sync-all failed: %d %s", w.Code, w.Body.String())
+	}
+	var syncRes struct {
+		Results map[string]any `json:"results"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &syncRes)
+	if syncRes.Results["AWS Test"] == nil {
+		t.Fatalf("expected scope=domains to include AWS Test with sync_domains=true, got %+v", syncRes.Results)
+	}
+}
+
+func TestCloudMTDSyncedSubNoDoubleCount(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"servers":[{"id":99,"name":"app-1","created":"2026-01-12T10:00:00+00:00","datacenter":{"location":{"name":"fsn1"}},"server_type":{"name":"cpx21","prices":[{"location":"fsn1","price_monthly":{"gross":"10.00"}}]}} ]}`))
+	}))
+	defer mockSrv.Close()
+
+	srv.Registry.Register(&cloud_extras.Hetzner{Client: mockSrv.Client(), BaseURL: mockSrv.URL})
+	hzEnc, _ := srv.Cipher.EncryptMap(map[string]string{"api_token": "tok"})
+	hzDS := &db.DataSource{
+		UserID: admin.ID, Name: "Hetzner Prod", Provider: "hetzner", Category: "cloud",
+		Enabled: true, SyncIntervalMinutes: 60, ConfigJSON: `{"sync_instances":true}`, SecretsEnc: hzEnc,
+	}
+	if err := srv.Store.CreateDataSource(ctx, hzDS); err != nil {
+		t.Fatalf("create hetzner source: %v", err)
+	}
+	if _, err := srv.SyncDataSource(ctx, admin.ID, hzDS.ID); err != nil {
+		t.Fatalf("sync hetzner: %v", err)
+	}
+
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("dashboard overview failed: %d %s", w.Code, w.Body.String())
+	}
+	var ov struct {
+		KPIs struct {
+			FixedMonthly float64 `json:"fixed_monthly"`
+			CloudMTD     float64 `json:"cloud_mtd"`
+			TotalMonthly float64 `json:"total_monthly"`
+		} `json:"kpis"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &ov)
+	want := math.Round(srv.FX.Convert(10.0, "EUR", "CNY")*100) / 100
+	if math.Abs(ov.KPIs.FixedMonthly-want) > 0.05 {
+		t.Fatalf("expected fixed_monthly=%.2f, got %+v", want, ov.KPIs)
+	}
+	if math.Abs(ov.KPIs.CloudMTD) > 0.05 || math.Abs(ov.KPIs.TotalMonthly-ov.KPIs.FixedMonthly) > 0.05 {
+		t.Fatalf("double-counted Hetzner server in cloud_mtd/total_monthly: %+v", ov.KPIs)
+	}
+}
+
+func TestSavSyncToDomainAndSubscription(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("APIKEY") != "sav-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"auth_success":false,"request_success":false,"error_message":"Invalid API key or request IP is not allow-listed"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/domains_api_v1/get_active_domains_in_account":
+			_, _ = w.Write([]byte(`{"auth_success":true,"request_success":true,"response":{"domain_count":1,"domains":[{"domain_id":"1","domain_name":"sav-demo.com","tld":"com","internal_status":"in_account","auto_renew_enabled":"1","date_expiration":"1823558400"}]}}`))
+		case "/domains_api_v1/get_domain_pricing":
+			_, _ = w.Write([]byte(`{"auth_success":true,"request_success":true,"response":{"com":{"renewal_retail_amount_usd":"12.00"}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockSrv.Close()
+
+	srv.Registry.Register(&registrar.Sav{Client: mockSrv.Client(), BaseURL: mockSrv.URL})
+	savEnc, _ := srv.Cipher.EncryptMap(map[string]string{"api_key": "sav-key"})
+	savDS := &db.DataSource{
+		UserID: admin.ID, Name: "Sav", Provider: "sav", Category: "registrar",
+		Enabled: true, SyncIntervalMinutes: 60, ConfigJSON: `{"sync_subscriptions":true}`, SecretsEnc: savEnc,
+	}
+	if err := srv.Store.CreateDataSource(ctx, savDS); err != nil {
+		t.Fatalf("create sav source: %v", err)
+	}
+	if _, err := srv.SyncDataSource(ctx, admin.ID, savDS.ID); err != nil {
+		t.Fatalf("sync sav source: %v", err)
+	}
+
+	doms, _ := srv.Store.ListDomainRecords(ctx, admin.ID)
+	if len(doms) != 1 || doms[0].Domain != "sav-demo.com" || doms[0].Registrar != "Sav" || doms[0].SourceType != "sav" || !doms[0].AutoRenew {
+		t.Fatalf("unexpected sav domain_records: %+v", doms)
+	}
+	subs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
+	if len(subs) != 1 || subs[0].Category != "domain" || subs[0].Vendor != "Sav" || subs[0].Currency != "USD" || subs[0].BillingCycle != "annual" || !subs[0].AutoRenew || subs[0].ExternalRef != "domain:sav-demo.com" || math.Abs(subs[0].Amount-12.00) > 1e-6 {
+		t.Fatalf("unexpected sav synced subscription: %+v", subs)
 	}
 }

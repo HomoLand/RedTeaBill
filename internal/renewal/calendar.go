@@ -176,6 +176,14 @@ func CalendarEventsForMonth(
 	seenDomains := map[string]bool{}
 	var events []CalendarEvent
 	for _, s := range subs {
+		if strings.EqualFold(s.Category, "domain") && (s.Status != "active" || strings.TrimSpace(s.NextRenewalDate) != "") {
+			if le := strings.ToLower(strings.TrimSpace(s.LinkedEntity)); le != "" {
+				seenDomains[le] = true
+			}
+			if nm := strings.ToLower(strings.TrimSpace(s.Name)); nm != "" {
+				seenDomains[nm] = true
+			}
+		}
 		if s.Status != "active" || strings.TrimSpace(s.NextRenewalDate) == "" {
 			continue
 		}
@@ -197,14 +205,6 @@ func CalendarEventsForMonth(
 				baseAmt := s.Amount
 				if convert != nil {
 					baseAmt = convert(s.Amount, s.Currency)
-				}
-				if strings.EqualFold(s.Category, "domain") {
-					if le := strings.ToLower(strings.TrimSpace(s.LinkedEntity)); le != "" {
-						seenDomains[le] = true
-					}
-					if nm := strings.ToLower(strings.TrimSpace(s.Name)); nm != "" {
-						seenDomains[nm] = true
-					}
 				}
 				events = append(events, CalendarEvent{
 					Date:           ds,

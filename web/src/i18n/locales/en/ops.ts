@@ -333,7 +333,7 @@ export const enOps: Record<keyof typeof zhOps, string> = {
     'Secrets are AES-256-GCM encrypted at rest and masked in API responses.',
   'settings.sources.emptyTitle': 'No data sources connected yet',
   'settings.sources.emptyDesc':
-    'Connect AWS, GCP, Aliyun, Tencent, Huawei, Azure, Cloudflare, Spaceship, Dynadot, RDAP, OpenRouter, DeepSeek, and more.',
+    'Connect AWS, GCP, Aliyun, Tencent, Huawei, Azure, Cloudflare, Spaceship, Dynadot, Sav, RDAP, OpenRouter, DeepSeek, and more.',
   'settings.sources.filterEmptyTitle': 'No data sources in this category',
   'settings.sources.filterEmptyDesc': 'Switch category or connect a new provider.',
   'settings.sources.showAll': 'Show All',
