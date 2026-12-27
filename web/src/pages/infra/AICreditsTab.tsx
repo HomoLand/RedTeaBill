@@ -1,5 +1,5 @@
 import React from 'react'
-import { Cpu } from 'lucide-react'
+import { Cpu, RefreshCw, Settings2 } from 'lucide-react'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
@@ -39,6 +39,8 @@ interface AICreditsTabProps {
   rates?: FXRateLite[]
   lowBalanceEnabled?: boolean
   lowBalanceThreshold?: number
+  busy: boolean
+  onSync: () => void
   onNavigate: (p: PageKey, subTab?: SettingsSection) => void
 }
 
@@ -49,6 +51,8 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
   rates = [],
   lowBalanceEnabled = true,
   lowBalanceThreshold = 30,
+  busy,
+  onSync,
   onNavigate,
 }) => {
   const { t } = createTranslator(lang)
@@ -59,11 +63,25 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
       title={t('infra.ai.title')}
       subtitle={t('infra.ai.subtitle')}
       action={
-        aiCredits.length > 0 ? (
-          <FluentBadge appearance="outline" color="neutral" className="shrink-0">
-            {aiCredits.length}
-          </FluentBadge>
-        ) : undefined
+        <>
+          <button
+            type="button"
+            onClick={() => onNavigate('settings', 'sources')}
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            <span>{t('infra.ai.manageSources')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSync}
+            disabled={busy}
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+            <span>{t('infra.ai.syncBtn')}</span>
+          </button>
+        </>
       }
     >
       {aiCredits.length === 0 ? (
@@ -100,25 +118,25 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
             return (
               <div
                 key={a.id}
-                className={`h-full flex flex-col rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-4 space-y-2.5 ${
+                className={`h-full flex flex-col rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4 space-y-2.5 min-w-0 ${
                   low ? 'border-amber-500/40' : ''
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-sm truncate">
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <span className="font-semibold text-sm truncate min-w-0">
                     {a.account_name}
                   </span>
                   <FluentBadge
                     appearance="tint"
                     color="violet"
-                    className="uppercase text-[10px]"
+                    className="uppercase text-[10px] shrink-0"
                   >
                     {a.provider}
                   </FluentBadge>
                 </div>
                 {usageOnly ? (
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span className="text-[11px] text-[var(--text-muted)]">
                         {t('infra.ai.mtdUsage')}
                       </span>
@@ -126,23 +144,23 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
                         {t('infra.ai.usageOnly')}
                       </FluentBadge>
                     </div>
-                    <div className="text-2xl font-bold tabular-nums">
+                    <div className="text-xl sm:text-2xl font-bold tabular-nums truncate">
                       {fmtMoney(a.total_usage || 0, a.currency, lang)}
                     </div>
                   </div>
                 ) : (
-                  <div className="flex items-baseline justify-between gap-2">
-                    <div className="text-2xl font-bold tabular-nums">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="text-xl sm:text-2xl font-bold tabular-nums shrink-0 max-w-full truncate">
                       {fmtMoney(a.remaining_balance, a.currency, lang)}
                     </div>
                     {low && (
-                      <FluentBadge appearance="tint" color="warning">
+                      <FluentBadge appearance="tint" color="warning" className="shrink-0">
                         {t('infra.ai.low')}
                       </FluentBadge>
                     )}
                   </div>
                 )}
-                <div className="text-xs text-[var(--text-muted)] flex justify-between tabular-nums mt-auto pt-2.5 border-t border-[var(--border)]">
+                <div className="text-xs text-[var(--text-muted)] flex flex-wrap justify-between gap-x-2 gap-y-1 tabular-nums mt-auto pt-2.5 border-t border-[var(--border)]">
                   <span>
                     {usageOnly
                       ? t('infra.ai.noPrepaidBudget')

@@ -428,7 +428,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
       default:
         return (
           <input
-            className="input !w-56 font-mono text-[11px] !h-8 !min-h-0 !py-0"
+            className="input !w-full sm:!w-56 font-mono text-[11px] !h-8 !min-h-0 !py-0"
             value={r.threshold_json}
             onChange={(e) => {
               const next = [...rules]
@@ -475,7 +475,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
               return (
                 <div
                   key={ch.id}
-                  className="border border-[var(--border)] rounded-xl p-4 h-full flex flex-col gap-3 bg-[var(--surface-2)]/30"
+                  className="border border-[var(--border)] rounded-xl p-3.5 sm:p-4 h-full flex flex-col gap-3 bg-[var(--surface-2)]/30 min-w-0"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
@@ -522,7 +522,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
                       {maskedList.map(([k, v]) => (
                         <span
                           key={k}
-                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text-muted)]"
+                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text-muted)] break-all max-w-full"
                         >
                           {k}: {String(v)}
                         </span>
@@ -530,7 +530,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
                     </div>
                   )}
 
-                  <div className="mt-auto flex items-center justify-end gap-1.5 pt-2.5 border-t border-[var(--border)]">
+                  <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 pt-2.5 border-t border-[var(--border)]">
                     <button
                       type="button"
                       onClick={() => testChannel(ch)}
@@ -547,14 +547,16 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
                       onClick={() => openEditModal(ch)}
                       className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center"
                       title={t('edit')}
+                      aria-label={t('edit')}
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setDeleteTarget(ch)}
-                      className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-500 hover:!bg-red-500/10"
+                      className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10"
                       title={t('delete')}
+                      aria-label={t('delete')}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -601,20 +603,22 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
             return (
               <div
                 key={r.rule_type}
-                className="flex flex-wrap items-center justify-between gap-3 border border-[var(--border)] rounded-xl px-4 py-3 bg-[var(--surface-2)]/25 hover:bg-[var(--surface-2)]/50 transition-colors"
+                className="flex flex-wrap items-center justify-between gap-3 border border-[var(--border)] rounded-xl px-3 py-2.5 sm:px-4 sm:py-3 bg-[var(--surface-2)]/25 hover:bg-[var(--surface-2)]/50 transition-colors"
               >
-                <FluentToggle
-                  id={`rule-${r.rule_type}`}
-                  checked={!!r.enabled}
-                  onChange={(checked) => {
-                    const next = [...rules]
-                    next[idx] = { ...r, enabled: checked }
-                    setRules(next)
-                  }}
-                  label={title}
-                  description={desc}
-                />
-                <div className="sm:w-64 flex items-center justify-end gap-2 shrink-0 ml-auto">
+                <div className="min-w-[180px] flex-1">
+                  <FluentToggle
+                    id={`rule-${r.rule_type}`}
+                    checked={!!r.enabled}
+                    onChange={(checked) => {
+                      const next = [...rules]
+                      next[idx] = { ...r, enabled: checked }
+                      setRules(next)
+                    }}
+                    label={title}
+                    description={desc}
+                  />
+                </div>
+                <div className="w-full sm:w-64 flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 shrink-0 sm:ml-auto">
                   {renderThresholdControl(r, idx)}
                 </div>
               </div>
@@ -647,18 +651,18 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
             {logs.slice(0, 20).map((l) => (
               <div
                 key={l.id}
-                className="px-4 py-3 text-xs flex items-center justify-between gap-3 hover:bg-[var(--surface-2)]/30 transition-colors"
+                className="px-3.5 py-3 sm:px-4 text-xs flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2 sm:gap-3 hover:bg-[var(--surface-2)]/30 transition-colors"
               >
-                <div className="min-w-0">
-                  <div className="font-medium truncate">{l.title}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                <div className="min-w-[160px] sm:min-w-0 flex-1">
+                  <div className="font-medium break-words sm:truncate">{l.title}</div>
+                  <div className="text-[11px] text-[var(--text-muted)] break-words sm:truncate mt-0.5">
                     {l.message}
                   </div>
                 </div>
                 <FluentBadge
                   appearance="tint"
                   color={l.status === 'sent' ? 'success' : 'danger'}
-                  className="shrink-0 tabular-nums"
+                  className="shrink-0 tabular-nums max-w-full ml-auto sm:ml-0"
                 >
                   {l.status === 'sent'
                     ? t('settings.alerts.logSent')
@@ -687,7 +691,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         }
         maxWidth="max-w-lg"
         footer={
-          <div className="flex justify-end gap-2 w-full">
+          <div className="flex flex-wrap justify-end gap-2 w-full">
             <button
               type="button"
               onClick={() => setModalOpen(false)}

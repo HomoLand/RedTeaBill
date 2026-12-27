@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
-	promcol "github.com/HomoLand/RedTeaBill/internal/collector/prometheus"
+	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
+	promcol "github.com/HomoLand/RedTeaBill/internal/collector/prometheus"
 )
 
 type vpsTrafficView struct {
@@ -36,6 +37,16 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 	vpsSnaps, _ := s.Store.ListLatestVPSTrafficSnapshots(ctx, userID)
 	subs, _ := s.Store.ListSubscriptions(ctx, userID)
 	trafficCfg := s.GetTrafficSourceConfig(ctx, userID)
+	sourceTrafficModeByID := map[string]string{}
+	if sources, err := s.Store.ListDataSources(ctx, userID); err == nil {
+		for _, ds := range sources {
+			cfg := collector.ParseJSONConfig(ds.ConfigJSON)
+			tm := strings.ToLower(strings.TrimSpace(collector.CfgString(cfg, "traffic_mode", "")))
+			if tm == "both" || tm == "tx" || tm == "rx" || tm == "max" {
+				sourceTrafficModeByID[ds.ID] = tm
+			}
+		}
+	}
 
 	snapBySub := map[string]db.VPSTrafficSnapshot{}
 	for _, vs := range vpsSnaps {
@@ -60,17 +71,39 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 					matchedSubIDs[matchedSub.ID] = true
 				}
 				name, vendor, nodeName := db.ResolvePanelDisplay(pt, matchedSub)
+				trafficMode := strings.ToLower(strings.TrimSpace(pt.TrafficMode))
+				if trafficMode == "" {
+					trafficMode = sourceTrafficModeByID[pt.SourceID]
+				}
+				if trafficMode == "" && matchedSub != nil {
+					trafficMode = strings.ToLower(strings.TrimSpace(matchedSub.TrafficMode))
+				}
+				resetDay := 1
+				if matchedSub != nil && matchedSub.TrafficResetDay >= 1 && matchedSub.TrafficResetDay <= 31 {
+					resetDay = matchedSub.TrafficResetDay
+				}
+				periodStart, periodEnd := strings.TrimSpace(pt.PeriodStart), strings.TrimSpace(pt.PeriodEnd)
+				if periodStart == "" || periodEnd == "" {
+					ps, pe := renewal.MonthlyCycleWindow(resetDay, now)
+					if periodStart == "" {
+						periodStart = ps.Format("2006-01-02")
+					}
+					if periodEnd == "" {
+						periodEnd = pe.Format("2006-01-02")
+					}
+				}
 				vpsList = append(vpsList, vpsTrafficView{
 					SubscriptionID: "panel:" + pt.ID,
 					Name:           name,
 					Vendor:         vendor,
 					NodeName:       nodeName,
 					QuotaGB:        pt.QuotaGB,
+					ResetDay:       resetDay,
 					UsedGB:         pt.UsedGB,
 					PercentUsed:    pt.PercentUsed,
-					PeriodStart:    pt.PeriodStart,
-					PeriodEnd:      pt.PeriodEnd,
-					TrafficMode:    pt.TrafficMode,
+					PeriodStart:    periodStart,
+					PeriodEnd:      periodEnd,
+					TrafficMode:    trafficMode,
 					SyncedAt:       pt.SyncedAt,
 					Source:         "provider",
 					Provider:       pt.Provider,
@@ -126,7 +159,7 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 					continue
 				}
 			}
-			ps, pe, _ := promcol.BillingCycleWindow(sub.TrafficResetDay, now)
+			ps, pe := renewal.MonthlyCycleWindow(sub.TrafficResetDay, now)
 			item := vpsTrafficView{
 				SubscriptionID: sub.ID,
 				Name:           sub.Name,

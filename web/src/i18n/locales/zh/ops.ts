@@ -5,12 +5,17 @@ export const zhOps = {
   'infra.rdapFailed': 'RDAP 巡检失败',
   'infra.promSynced': 'Prometheus 指标已同步',
   'infra.promSyncFailed': 'Prometheus 同步失败',
+  'infra.syncDone': '同步完成（{count} 项成功）',
+  'infra.syncPartial': '部分同步完成：{ok} 项成功，{err} 项失败',
+  'infra.syncNone': '当前分类下没有已启用的数据源',
+  'infra.syncFailed': '同步失败',
 
   // CloudAccountsTab
   'infra.cloud.title': '公有云账号',
   'infra.cloud.subtitle':
     '完整展示所有已同步公有云账号的余额、赠金/代金券、当月消耗、分服务明细与流量包余量。',
   'infra.cloud.manageSources': '管理数据源',
+  'infra.cloud.syncBtn': '同步公有云',
   'infra.cloud.emptyTitle': '暂无公有云账号快照',
   'infra.cloud.emptyDesc':
     '前往「系统设置 → 数据源接入」连接 AWS、GCP、阿里云、腾讯云、华为云、天翼云、Azure 或 Cloudflare 即可查看详情。',
@@ -32,6 +37,8 @@ export const zhOps = {
   'infra.ai.title': '模型厂商额度',
   'infra.ai.subtitle':
     '实时跟踪 OpenRouter、DeepSeek、SiliconFlow 等模型厂商剩余额度与累计消耗。',
+  'infra.ai.manageSources': '管理数据源',
+  'infra.ai.syncBtn': '同步额度',
   'infra.ai.emptyTitle': '暂无模型厂商额度快照',
   'infra.ai.emptyDesc':
     '前往「系统设置 → 数据源接入」接入 OpenRouter、DeepSeek 等模型厂商即可实时查看剩余额度。',
@@ -53,7 +60,8 @@ export const zhOps = {
   'infra.vps.title': 'VPS 月流量配额',
   'infra.vps.subtitle': '追踪各节点周期流量消耗与配额余量，≥85% 自动标记告急。',
   'infra.vps.collection': '采集设置',
-  'infra.vps.syncProm': '同步 Prometheus',
+  'infra.vps.syncBtn': '立即同步',
+  'infra.vps.cycleRange': '周期 {start} → {end}',
   'infra.vps.emptyTitle': '尚未配置 VPS 流量配额',
   'infra.vps.emptyDesc':
     '请在「订阅与账单」中为 VPS 条目设置关联节点名与月流量上限 (GB)。',
@@ -117,6 +125,7 @@ export const zhOps = {
   'infra.domains.subtitle':
     '汇总注册商、Cloudflare 与 RDAP 查询到的域名到期日和自动续费状态。',
   'infra.domains.runCheck': '执行 RDAP 检查',
+  'infra.domains.syncBtn': '同步域名',
   'infra.domains.emptyTitle': '尚未发现域名资产',
   'infra.domains.emptyDesc':
     '接入域名注册商、Cloudflare 或 RDAP 后，将自动追踪域名到期日与续费状态。',

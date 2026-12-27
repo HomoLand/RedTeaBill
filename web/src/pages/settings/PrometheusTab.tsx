@@ -137,10 +137,10 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
       )}
 
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[11px] text-[var(--text-muted)]">
+        <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
           {t('settings.prom.footerHint')}
         </span>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
           <button
             type="button"
             onClick={testProm}

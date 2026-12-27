@@ -122,7 +122,7 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('settings', 'sources')}
-              className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+              className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0"
             >
               <Settings2 className="w-3.5 h-3.5" />
               <span>{t('infra.power.collection')}</span>
@@ -130,7 +130,7 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('settings', 'billing')}
-              className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+              className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>{t('infra.power.tariffSettings')}</span>
@@ -139,7 +139,7 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
               type="button"
               onClick={onSyncProm}
               disabled={busy}
-              className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+              className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
               <span>{t('infra.power.syncProm')}</span>
@@ -197,20 +197,20 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
               </FluentBadge>
             </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+            <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-3 sm:p-3.5 min-w-0">
               <div className="text-xs text-[var(--text-muted)]">
                 {t('infra.power.usage30d')}
               </div>
-              <div className="text-2xl font-bold tabular-nums mt-0.5">
+              <div className="text-xl sm:text-2xl font-bold tabular-nums mt-0.5 truncate">
                 {(elec.kwh_30d || 0).toFixed(2)} kWh
               </div>
             </div>
-            <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-3.5">
+            <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-3 sm:p-3.5 min-w-0">
               <div className="text-xs text-[var(--text-muted)]">
                 {t('infra.power.cost30d')}
               </div>
-              <div className="text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
+              <div className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-0.5 truncate">
                 {fmtMoney(elec.cost_30d || 0, cur, lang)}
               </div>
             </div>
@@ -220,10 +220,10 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
               {elec.breakdown.map((b: any, i: number) => (
                 <div
                   key={i}
-                  className="flex justify-between px-3 py-1.5 rounded-lg bg-[var(--surface-2)]/60 tabular-nums"
+                  className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-3 py-1.5 rounded-lg bg-[var(--surface-2)]/60 tabular-nums"
                 >
                   <span>{localizeBreakdownLabel(b.label)}</span>
-                  <span>
+                  <span className="text-[var(--text-secondary)]">
                     {b.kwh.toFixed(1)} kWh × {Number(b.rate).toFixed(2)} = {fmtMoney(b.amount, cur, lang)}
                   </span>
                 </div>
@@ -277,13 +277,13 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
               return (
                 <div
                   key={b.id}
-                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-[var(--surface-2)]/30 transition-colors"
+                  className="px-3.5 py-3 sm:px-4 flex flex-wrap items-start sm:items-center justify-between gap-x-3 gap-y-1.5 text-xs hover:bg-[var(--surface-2)]/30 transition-colors"
                 >
-                  <div className="min-w-0 flex flex-wrap items-center gap-2">
+                  <div className="min-w-[150px] sm:min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums shrink-0">
                       {b.paid_date || '-'}
                     </span>
-                    <span className="font-semibold text-[var(--text)] truncate">
+                    <span className="font-semibold text-[var(--text)] truncate max-w-full">
                       {b.title}
                     </span>
                     {Number(b.usage_kwh) > 0 && (
@@ -296,12 +296,12 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
                       </FluentBadge>
                     )}
                     {b.notes && (
-                      <span className="text-[var(--text-muted)] truncate">
+                      <span className="text-[var(--text-muted)] truncate max-w-full">
                         · {b.notes}
                       </span>
                     )}
                   </div>
-                  <div className="text-right tabular-nums shrink-0">
+                  <div className="text-right tabular-nums shrink-0 ml-auto sm:ml-0">
                     <div className="font-semibold text-[var(--text)]">
                       {fmtMoney(b.paid_amount, b.currency, lang)}
                     </div>

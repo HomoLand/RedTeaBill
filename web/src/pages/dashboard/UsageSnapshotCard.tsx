@@ -53,8 +53,8 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
   })()
 
   return (
-    <div className="card p-5 space-y-4">
-      <div className="pb-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
+    <div className="card p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
+      <div className="pb-3 sm:pb-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-[var(--accent)] shrink-0" />
@@ -113,7 +113,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
           }
         />
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 items-stretch">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-3 items-stretch">
           {visible.map((v: any, idx: number) => {
             const quota = Number(v.quota_gb) || 0
             const used = Number(v.used_gb) || 0

@@ -211,10 +211,19 @@ paths:
           description: Sync result
   /api/v1/sources/sync-all:
     post:
-      summary: Trigger manual sync for all enabled data sources and Prometheus
+      summary: Trigger manual sync for enabled data sources by scope (all, cloud, ai, vps, domains)
+      parameters:
+        - in: query
+          name: scope
+          required: false
+          schema:
+            type: string
+            enum: [all, cloud, ai, vps, domains]
       responses:
         "200":
-          description: Batch sync summary
+          description: Batch sync summary including ok_count, err_count, prometheus_synced, rdap_checked, warnings, and per-source results
+        "400":
+          description: Invalid sync scope
   /api/v1/subscriptions:
     get:
       summary: List recurring subscriptions & fixed assets (includes auto-synced cloud assets with external_ref)

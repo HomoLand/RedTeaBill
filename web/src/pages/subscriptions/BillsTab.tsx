@@ -144,7 +144,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
   return (
     <div className="space-y-4">
       {/* Row 1: 3 Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-stretch">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 items-stretch">
         <KpiCard
           label={t('bills.kpiMonthPaid')}
           value={fmtMoney(summary.month_paid, baseCur, lang)}
@@ -221,9 +221,9 @@ export const BillsTab: React.FC<BillsTabProps> = ({
         <span className="text-xs text-[var(--text-muted)]">{t('bills.toolbarHint')}</span>
       </div>
 
-      <div className="card p-4 space-y-3">
+      <div className="card p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[200px]">
+          <div className="relative w-full sm:flex-1 sm:min-w-[200px]">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
             <input
               className="input h-9 !pl-9 !pr-8"
@@ -247,7 +247,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
             value={subFilter}
             onChange={onSubFilterChange}
             size="md"
-            className="w-[180px] shrink-0"
+            className="w-full sm:w-[180px] shrink-0"
             options={[
               { value: 'all', label: t('bills.allBills') },
               { value: 'standalone', label: t('bills.standaloneOnly') },
@@ -259,7 +259,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
             value={categoryFilter}
             onChange={setCategoryFilter}
             size="md"
-            className="w-[144px] shrink-0"
+            className="w-[calc(50%-5px)] sm:w-[144px] shrink-0"
             options={categoryFilterOptions}
           />
 
@@ -267,7 +267,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
             value={monthFilter}
             onChange={setMonthFilter}
             size="md"
-            className="w-[144px] shrink-0"
+            className="w-[calc(50%-5px)] sm:w-[144px] shrink-0"
             options={monthFilterOptions}
           />
         </div>
@@ -326,7 +326,120 @@ export const BillsTab: React.FC<BillsTabProps> = ({
       </div>
 
       <div className="card overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="sm:hidden divide-y divide-[var(--border)]">
+          {loading && bills.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-[var(--text-muted)]">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin inline mr-2 text-[var(--accent)]" />
+              {t('loading')}
+            </div>
+          ) : filteredBills.length === 0 ? (
+            <div className="px-3.5 py-8">
+              <EmptyState
+                icon={Receipt}
+                title={t('bills.emptyTitle')}
+                description={t('bills.emptyDesc')}
+                action={
+                  <button type="button" onClick={() => onCreateBill()} className="btn-primary text-xs h-8">
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{t('bills.addBtn')}</span>
+                  </button>
+                }
+              />
+            </div>
+          ) : (
+            filteredBills.map((b) => {
+              const hasDisc = Number(b.discount_amount) > 0
+              const paidDate = b.paid_date || b.created_at?.slice(0, 10) || '—'
+              return (
+                <div key={`m-${b.id}`} className="p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1 min-w-0">
+                        <span className="font-semibold text-[13px] text-[var(--text)] truncate max-w-full">
+                          {b.title}
+                        </span>
+                        <FluentBadge
+                          color={b.subscription_id ? 'info' : 'violet'}
+                          appearance="tint"
+                          className="!text-[10px] !px-1.5 !py-0 shrink-0"
+                        >
+                          {b.subscription_id ? t('bills.badgeSub') : t('bills.badgeOneOff')}
+                        </FluentBadge>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)] tabular-nums">
+                        <span>{paidDate}</span>
+                        {b.category && (
+                          <FluentBadge color="neutral" appearance="tint" className="!text-[10px] !px-1.5 !py-0">
+                            {t(`cat_${b.category}`)}
+                          </FluentBadge>
+                        )}
+                        {b.vendor && <span className="truncate">{formatCloudVendor(b.vendor, lang)}</span>}
+                      </div>
+                    </div>
+                    <div className="text-right tabular-nums shrink-0">
+                      <div className="font-bold text-[13px] text-[var(--text)]">
+                        {fmtMoney(b.paid_amount, b.currency, lang)}
+                      </div>
+                      {hasDisc && (
+                        <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                          -{fmtMoney(b.discount_amount, b.currency, lang)}
+                        </div>
+                      )}
+                      {b.currency && b.currency !== baseCur && Number(b.base_amount) > 0 && (
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          ≈ {fmtMoney(b.base_amount, baseCur, lang)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]/60">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-[120px] max-w-full flex-1">
+                      {b.usage_kwh && b.usage_kwh > 0 ? (
+                        <span className="shrink-0 px-1.5 py-0 rounded text-[10px] font-medium tabular-nums bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                          {Number(b.usage_kwh).toFixed(1)} kWh
+                        </span>
+                      ) : null}
+                      {b.promo_note && (
+                        <FluentBadge color="warning" appearance="tint" className="!text-[10px] shrink-0">
+                          <Tag className="w-2.5 h-2.5" />
+                          <span>{b.promo_note}</span>
+                        </FluentBadge>
+                      )}
+                      {b.notes && (
+                        <span className="text-[11px] text-[var(--text-muted)] truncate">
+                          {b.notes}
+                        </span>
+                      )}
+                    </div>
+                    <div className="inline-flex items-center gap-1 shrink-0 ml-auto">
+                      <button
+                        type="button"
+                        onClick={() => onEditBill(b)}
+                        className="!h-8 !min-h-0 w-8 !p-0 inline-flex items-center justify-center rounded-md hover:bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                        title={t('edit')}
+                        aria-label={t('edit')}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteBill(b)}
+                        className="!h-8 !min-h-0 w-8 !p-0 inline-flex items-center justify-center rounded-md hover:bg-red-500/15 text-red-500 cursor-pointer"
+                        title={t('delete')}
+                        aria-label={t('delete')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full min-w-[840px] text-sm">
             <thead className="bg-[var(--surface-2)]/80 text-xs text-[var(--text-muted)]">
               <tr>

@@ -42,7 +42,7 @@ export const FluentToggle: React.FC<FluentToggleProps> = ({
 
   return (
     <div
-      className={`inline-flex ${hasDescription ? 'items-start' : 'items-center'} gap-2.5 select-none ${
+      className={`inline-flex min-w-0 max-w-full ${hasDescription ? 'items-start' : 'items-center'} gap-2.5 select-none ${
         disabled ? 'opacity-50 cursor-not-allowed' : ''
       }`}
     >
@@ -78,10 +78,10 @@ export const FluentToggle: React.FC<FluentToggleProps> = ({
           className={`min-w-0 leading-snug ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
         >
           {label && (
-            <div className="text-[13px] font-medium text-[var(--text)]">{label}</div>
+            <div className="text-[13px] font-medium text-[var(--text)] break-words">{label}</div>
           )}
           {description && (
-            <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{description}</div>
+            <div className="text-[11px] text-[var(--text-muted)] mt-0.5 break-words">{description}</div>
           )}
         </label>
       )}
@@ -116,7 +116,7 @@ export function FluentPivot<T extends string>({
   return (
     <div
       role="tablist"
-      className={`flex items-center gap-1 overflow-x-auto no-scrollbar border-b border-[var(--border)] ${className}`}
+      className={`flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar border-b border-[var(--border)] ${className}`}
     >
       {items.map((item) => {
         const Icon = item.icon
@@ -128,7 +128,7 @@ export function FluentPivot<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(item.key)}
-            className={`relative inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2.5 text-[13px] rounded-md transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
+            className={`relative shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2.5 text-[13px] rounded-md transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
               active
                 ? 'font-semibold text-[var(--text)]'
                 : 'font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
@@ -321,7 +321,7 @@ export function FluentSelect<T extends string = string>({
           if (!disabled) setOpen((v) => !v)
         }}
         onKeyDown={handleKeyDown}
-        className={`group inline-flex items-center justify-between gap-2 rounded-md border border-[var(--border)] border-b-[1.5px] border-b-[var(--border-input-bottom)] bg-[var(--surface-solid)] dark:bg-white/[0.055] text-left text-[var(--text)] outline-none whitespace-nowrap transition-all duration-120 hover:border-[var(--border-strong)] hover:border-b-[var(--border-input-bottom)] dark:hover:bg-white/[0.08] disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer ${
+        className={`group inline-flex min-w-0 max-w-full items-center justify-between gap-2 rounded-md border border-[var(--border)] border-b-[1.5px] border-b-[var(--border-input-bottom)] bg-[var(--surface-solid)] dark:bg-white/[0.055] text-left text-[var(--text)] outline-none whitespace-nowrap transition-all duration-120 hover:border-[var(--border-strong)] hover:border-b-[var(--border-input-bottom)] dark:hover:bg-white/[0.08] disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer ${
           size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 px-3 text-sm'
         } ${
           open
@@ -431,13 +431,13 @@ export const FluentStepper: React.FC<FluentStepperProps> = ({
   className = '',
 }) => {
   return (
-    <div className={`flex items-center w-full select-none ${className}`} role="list">
+    <div className={`flex items-center w-full min-w-0 overflow-hidden select-none ${className}`} role="list">
       {steps.map((step, idx) => {
         const done = idx < currentIndex
         const active = idx === currentIndex
         return (
           <React.Fragment key={step.key}>
-            <div className="flex items-center gap-2 shrink-0" role="listitem" aria-current={active ? 'step' : undefined}>
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink" role="listitem" aria-current={active ? 'step' : undefined}>
               <span
                 className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums transition-all ${
                   done
@@ -450,7 +450,7 @@ export const FluentStepper: React.FC<FluentStepperProps> = ({
                 {done ? <Check className="w-3.5 h-3.5" /> : idx + 1}
               </span>
               <span
-                className={`text-xs whitespace-nowrap transition-colors ${
+                className={`text-[11px] sm:text-xs truncate transition-colors ${
                   active
                     ? 'font-semibold text-[var(--text)]'
                     : done
@@ -464,7 +464,7 @@ export const FluentStepper: React.FC<FluentStepperProps> = ({
             {idx < steps.length - 1 && (
               <div
                 aria-hidden="true"
-                className={`mx-3 h-[1.5px] flex-1 min-w-[24px] rounded-full transition-colors ${
+                className={`mx-1.5 sm:mx-3 h-[1.5px] flex-1 min-w-[12px] sm:min-w-[24px] rounded-full transition-colors ${
                   done ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
                 }`}
               />
@@ -540,14 +540,14 @@ export const FluentInfoBar: React.FC<FluentInfoBarProps> = ({
     >
       {/* Top header row: icon + title + action + dismiss on one aligned midline, wraps cleanly on narrow mobile */}
       <div className="flex flex-wrap items-start sm:items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <Icon className={`w-4 h-4 shrink-0 ${iconColor}`} />
+        <div className="flex items-start sm:items-center gap-2 min-w-[160px] flex-1">
+          <Icon className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${iconColor}`} />
           <div className="font-semibold text-[13px] leading-snug text-[var(--text)] min-w-0">
             {title}
           </div>
         </div>
         {(action || onDismiss) && (
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 max-w-full ml-auto">
             {action}
             {onDismiss && (
               <button
@@ -676,7 +676,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       }}
       maxWidth="max-w-md"
       footer={
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             className="btn-secondary text-xs !h-8 !py-1 !px-3.5"
@@ -733,7 +733,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   className = '',
 }) => {
   return (
-    <div className={`w-full flex flex-col items-center justify-center text-center px-6 py-12 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)] ${className}`}>
+    <div className={`w-full flex flex-col items-center justify-center text-center px-4 py-8 sm:px-6 sm:py-12 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)] ${className}`}>
       {Icon && (
         <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-subtle-border)]">
           <Icon className="w-5 h-5" />

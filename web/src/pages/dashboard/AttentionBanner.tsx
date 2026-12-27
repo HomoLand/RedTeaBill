@@ -103,15 +103,15 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
                 return (
                   <div
                     key={`${item.kind}-${item.id}`}
-                    className={`flex items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-xs border transition-colors ${
+                    className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs border transition-colors ${
                       urgent
                         ? 'bg-red-500/8 border-red-500/30 text-[var(--text)]'
                         : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)]'
                     }`}
                   >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-semibold truncate" title={item.name}>
+                    <div className="min-w-[140px] sm:min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
+                        <span className="font-semibold truncate max-w-full" title={item.name}>
                           {item.name}
                         </span>
                         <FluentBadge
@@ -126,7 +126,7 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
                             : `${item.days_until}${t('daysLeft')}`}
                         </FluentBadge>
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)] tabular-nums flex items-center gap-1.5">
+                      <div className="text-[11px] text-[var(--text-muted)] tabular-nums flex flex-wrap items-center gap-1.5">
                         <span>{item.date}</span>
                         {item.amount > 0 && (
                           <>
@@ -143,7 +143,7 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
                         type="button"
                         onClick={() => onQuickRenew(item)}
                         disabled={renewingId === item.id}
-                        className="shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[var(--accent)] text-white text-[11px] font-medium hover:opacity-90 active:scale-[0.98] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        className="shrink-0 ml-auto inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[var(--accent)] text-white text-[11px] font-medium hover:opacity-90 active:scale-[0.98] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                       >
                         <RefreshCw
                           className={`w-3 h-3 ${renewingId === item.id ? 'animate-spin' : ''}`}

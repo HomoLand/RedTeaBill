@@ -68,9 +68,9 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
   })()
 
   return (
-    <div className="card p-5 space-y-4">
-      <div className="pb-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+    <div className="card p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
+      <div className="pb-3 sm:pb-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 max-w-full">
           <div className="flex items-center gap-2">
             <Cloud className="w-4 h-4 text-[var(--accent)] shrink-0" />
             <h3 className="text-sm font-semibold">{t('dashboard.accounts.title')}</h3>
@@ -122,7 +122,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
           }
         />
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 items-stretch">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-3 items-stretch">
           {unifiedAccounts.map(({ kind, key, raw: acc }) => {
             if (kind === 'cloud') {
               const hasTraffic = acc.traffic_total_gb > 0

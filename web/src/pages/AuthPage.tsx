@@ -90,7 +90,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoE
   }
 
   return (
-    <div className="relative min-h-screen flex items-center justify-center p-4 mica-bg overflow-hidden">
+    <div className="relative min-h-dvh flex items-center justify-center p-3 sm:p-4 mica-bg overflow-hidden">
       {/* Subtle warm tea ambient glow behind the Acrylic card */}
       <div
         aria-hidden="true"
@@ -111,7 +111,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoE
         {/* Subtle top crimson accent line */}
         <div className="h-[3px] w-full bg-gradient-to-r from-[var(--accent)] via-[#d96c3f] to-[var(--accent)]/60" />
 
-        <div className="p-7 sm:p-8 space-y-6">
+        <div className="p-5 sm:p-8 space-y-6">
           <div className="flex flex-col items-center text-center space-y-2.5">
             <button
               type="button"
@@ -215,7 +215,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoE
           )}
         </div>
 
-        <div className="px-7 py-3 border-t border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+        <div className="px-5 sm:px-7 py-3 border-t border-[var(--border)] bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
           <span className="shrink-0">{t('auth.footerBrand')}</span>
           <span className="truncate text-right">{footers[quoteIdx % footers.length]}</span>
         </div>

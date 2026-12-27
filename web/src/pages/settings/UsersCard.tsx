@@ -231,85 +231,62 @@ export const UsersCard: React.FC<UsersCardProps> = ({
             {t('settings.users.empty')}
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
-            <table className="w-full min-w-[640px] text-xs">
-              <thead className="bg-[var(--surface-2)] text-[var(--text-muted)]">
-                <tr>
-                  <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">
-                    {t('settings.users.colUser')}
-                  </th>
-                  <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">
-                    {t('settings.users.colRole')}
-                  </th>
-                  <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">
-                    {t('settings.users.colProvider')}
-                  </th>
-                  <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">
-                    {t('settings.users.colStatus')}
-                  </th>
-                  <th className="text-right px-4 py-2.5 font-medium whitespace-nowrap">
-                    {t('settings.users.colAction')}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border)]">
-                {users.map((u) => {
-                  const isSelf = u.id === currentUserId
-                  const isLastAdmin = u.role === 'admin' && u.enabled && activeAdminCount <= 1
-                  const disableLocked = isSelf || isLastAdmin
-                  const lockedHint = isSelf
-                    ? t('settings.users.lockedSelfTitle')
-                    : isLastAdmin
-                      ? t('settings.users.lockedLastAdminTitle')
-                      : undefined
-                  return (
-                    <tr
-                      key={u.id}
-                      className="hover:bg-[var(--surface-hover)] transition-colors"
-                    >
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-7 h-7 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-subtle-border)] text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center shrink-0 uppercase">
-                            {(u.username || 'U').slice(0, 1)}
+          <>
+            {/* Mobile card list */}
+            <div className="sm:hidden rounded-lg border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
+              {users.map((u) => {
+                const isSelf = u.id === currentUserId
+                const isLastAdmin = u.role === 'admin' && u.enabled && activeAdminCount <= 1
+                const disableLocked = isSelf || isLastAdmin
+                const lockedHint = isSelf
+                  ? t('settings.users.lockedSelfTitle')
+                  : isLastAdmin
+                    ? t('settings.users.lockedLastAdminTitle')
+                    : undefined
+                return (
+                  <div key={u.id} className="p-3.5 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-7 h-7 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-subtle-border)] text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center shrink-0 uppercase">
+                          {(u.username || 'U').slice(0, 1)}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-[var(--text)] truncate max-w-full">
+                              {u.username}
+                            </span>
+                            {isSelf && (
+                              <FluentBadge appearance="tint" color="brand">
+                                {t('settings.users.youBadge')}
+                              </FluentBadge>
+                            )}
                           </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-semibold text-[var(--text)] truncate">
-                                {u.username}
-                              </span>
-                              {isSelf && (
-                                <FluentBadge appearance="tint" color="brand">
-                                  {t('settings.users.youBadge')}
-                                </FluentBadge>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-[var(--text-muted)] truncate">
-                              {u.email || (u.has_password ? t('settings.users.passwordSet') : t('settings.users.ssoOnly'))}
-                            </div>
+                          <div className="text-[11px] text-[var(--text-muted)] truncate">
+                            {u.email ||
+                              (u.has_password
+                                ? t('settings.users.passwordSet')
+                                : t('settings.users.ssoOnly'))}
                           </div>
                         </div>
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        <FluentBadge
-                          appearance="tint"
-                          color={u.role === 'admin' ? 'brand' : 'neutral'}
-                        >
-                          {u.role === 'admin' && <ShieldCheck className="w-3 h-3" />}
-                          <span>
-                            {u.role === 'admin'
-                              ? t('settings.users.roleAdmin')
-                              : t('settings.users.roleUser')}
-                          </span>
+                      </div>
+                      <FluentBadge
+                        appearance="tint"
+                        color={u.role === 'admin' ? 'brand' : 'neutral'}
+                        className="shrink-0"
+                      >
+                        {u.role === 'admin' && <ShieldCheck className="w-3 h-3" />}
+                        <span>
+                          {u.role === 'admin'
+                            ? t('settings.users.roleAdmin')
+                            : t('settings.users.roleUser')}
+                        </span>
+                      </FluentBadge>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)]/60">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <FluentBadge appearance="outline" color="neutral">
+                          {providerLabel(u.auth_provider)}
                         </FluentBadge>
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          <FluentBadge appearance="outline" color="neutral">
-                            {providerLabel(u.auth_provider)}
-                          </FluentBadge>
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
                         <FluentBadge
                           appearance="tint"
                           color={u.enabled ? 'success' : 'danger'}
@@ -318,62 +295,205 @@ export const UsersCard: React.FC<UsersCardProps> = ({
                             ? t('settings.users.statusEnabled')
                             : t('settings.users.statusDisabled')}
                         </FluentBadge>
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(u)}
-                            className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center"
-                            title={t('settings.users.editBtn')}
-                            aria-label={t('settings.users.editBtn')}
+                      </div>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(u)}
+                          className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center"
+                          title={t('settings.users.editBtn')}
+                          aria-label={t('settings.users.editBtn')}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disableLocked}
+                          onClick={() => handleToggleEnabled(u)}
+                          className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center disabled:opacity-40"
+                          title={
+                            lockedHint ||
+                            (u.enabled
+                              ? t('settings.users.disableBtn')
+                              : t('settings.users.enableBtn'))
+                          }
+                          aria-label={
+                            lockedHint ||
+                            (u.enabled
+                              ? t('settings.users.disableBtn')
+                              : t('settings.users.enableBtn'))
+                          }
+                        >
+                          <Power
+                            className={`w-3.5 h-3.5 ${
+                              u.enabled
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-[var(--text-muted)]'
+                            }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disableLocked}
+                          onClick={() => setDeleteTarget(u)}
+                          className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10 disabled:opacity-40"
+                          title={lockedHint || t('settings.users.deleteBtn')}
+                          aria-label={lockedHint || t('settings.users.deleteBtn')}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden sm:block overflow-x-auto rounded-lg border border-[var(--border)]">
+              <table className="w-full min-w-[640px] text-xs">
+                <thead className="bg-[var(--surface-2)] text-[var(--text-muted)]">
+                  <tr>
+                    <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">
+                      {t('settings.users.colUser')}
+                    </th>
+                    <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">
+                      {t('settings.users.colRole')}
+                    </th>
+                    <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">
+                      {t('settings.users.colProvider')}
+                    </th>
+                    <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">
+                      {t('settings.users.colStatus')}
+                    </th>
+                    <th className="text-right px-4 py-2.5 font-medium whitespace-nowrap">
+                      {t('settings.users.colAction')}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {users.map((u) => {
+                    const isSelf = u.id === currentUserId
+                    const isLastAdmin = u.role === 'admin' && u.enabled && activeAdminCount <= 1
+                    const disableLocked = isSelf || isLastAdmin
+                    const lockedHint = isSelf
+                      ? t('settings.users.lockedSelfTitle')
+                      : isLastAdmin
+                        ? t('settings.users.lockedLastAdminTitle')
+                        : undefined
+                    return (
+                      <tr
+                        key={u.id}
+                        className="hover:bg-[var(--surface-hover)] transition-colors"
+                      >
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-7 h-7 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-subtle-border)] text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center shrink-0 uppercase">
+                              {(u.username || 'U').slice(0, 1)}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-semibold text-[var(--text)] truncate">
+                                  {u.username}
+                                </span>
+                                {isSelf && (
+                                  <FluentBadge appearance="tint" color="brand">
+                                    {t('settings.users.youBadge')}
+                                  </FluentBadge>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                {u.email || (u.has_password ? t('settings.users.passwordSet') : t('settings.users.ssoOnly'))}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <FluentBadge
+                            appearance="tint"
+                            color={u.role === 'admin' ? 'brand' : 'neutral'}
                           >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={disableLocked}
-                            onClick={() => handleToggleEnabled(u)}
-                            className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center disabled:opacity-40"
-                            title={
-                              lockedHint ||
-                              (u.enabled
-                                ? t('settings.users.disableBtn')
-                                : t('settings.users.enableBtn'))
-                            }
-                            aria-label={
-                              lockedHint ||
-                              (u.enabled
-                                ? t('settings.users.disableBtn')
-                                : t('settings.users.enableBtn'))
-                            }
+                            {u.role === 'admin' && <ShieldCheck className="w-3 h-3" />}
+                            <span>
+                              {u.role === 'admin'
+                                ? t('settings.users.roleAdmin')
+                                : t('settings.users.roleUser')}
+                            </span>
+                          </FluentBadge>
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <FluentBadge appearance="outline" color="neutral">
+                              {providerLabel(u.auth_provider)}
+                            </FluentBadge>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <FluentBadge
+                            appearance="tint"
+                            color={u.enabled ? 'success' : 'danger'}
                           >
-                            <Power
-                              className={`w-3.5 h-3.5 ${
-                                u.enabled
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-[var(--text-muted)]'
-                              }`}
-                            />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={disableLocked}
-                            onClick={() => setDeleteTarget(u)}
-                            className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10 disabled:opacity-40"
-                            title={lockedHint || t('settings.users.deleteBtn')}
-                            aria-label={lockedHint || t('settings.users.deleteBtn')}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
+                            {u.enabled
+                              ? t('settings.users.statusEnabled')
+                              : t('settings.users.statusDisabled')}
+                          </FluentBadge>
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEdit(u)}
+                              className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center"
+                              title={t('settings.users.editBtn')}
+                              aria-label={t('settings.users.editBtn')}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={disableLocked}
+                              onClick={() => handleToggleEnabled(u)}
+                              className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center disabled:opacity-40"
+                              title={
+                                lockedHint ||
+                                (u.enabled
+                                  ? t('settings.users.disableBtn')
+                                  : t('settings.users.enableBtn'))
+                              }
+                              aria-label={
+                                lockedHint ||
+                                (u.enabled
+                                  ? t('settings.users.disableBtn')
+                                  : t('settings.users.enableBtn'))
+                              }
+                            >
+                              <Power
+                                className={`w-3.5 h-3.5 ${
+                                  u.enabled
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-[var(--text-muted)]'
+                                }`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={disableLocked}
+                              onClick={() => setDeleteTarget(u)}
+                              className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10 disabled:opacity-40"
+                              title={lockedHint || t('settings.users.deleteBtn')}
+                              aria-label={lockedHint || t('settings.users.deleteBtn')}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </SectionCard>
 
@@ -389,7 +509,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
         }
         maxWidth="max-w-lg"
         footer={
-          <div className="flex items-center justify-end gap-2 w-full">
+          <div className="flex flex-wrap items-center justify-end gap-2 w-full">
             <button
               type="button"
               disabled={saving}

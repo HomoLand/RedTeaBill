@@ -7,12 +7,17 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.rdapFailed': 'RDAP sync failed',
   'infra.promSynced': 'Prometheus metrics synced',
   'infra.promSyncFailed': 'Prometheus sync failed',
+  'infra.syncDone': 'Sync complete ({count} succeeded)',
+  'infra.syncPartial': 'Partial sync: {ok} succeeded, {err} failed',
+  'infra.syncNone': 'No enabled sources in this category',
+  'infra.syncFailed': 'Sync failed',
 
   // CloudAccountsTab
   'infra.cloud.title': 'Cloud Accounts',
   'infra.cloud.subtitle':
     'Full view of balances, credits/vouchers, MTD spend, top services, and traffic quotas across synced cloud accounts.',
   'infra.cloud.manageSources': 'Manage Sources',
+  'infra.cloud.syncBtn': 'Sync Cloud',
   'infra.cloud.emptyTitle': 'No cloud account snapshots',
   'infra.cloud.emptyDesc':
     'Go to Settings → Data Sources to connect AWS, GCP, Aliyun, Tencent, Huawei, CTYun, Azure, or Cloudflare.',
@@ -34,6 +39,8 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.ai.title': 'Model Provider Credits',
   'infra.ai.subtitle':
     'Track remaining balances and cumulative usage across model providers.',
+  'infra.ai.manageSources': 'Manage Sources',
+  'infra.ai.syncBtn': 'Sync Credits',
   'infra.ai.emptyTitle': 'No model provider snapshots',
   'infra.ai.emptyDesc':
     'Go to Settings → Data Sources to connect OpenRouter, DeepSeek, or other model providers.',
@@ -56,7 +63,8 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.vps.subtitle':
     'Track node traffic consumption per billing cycle; ≥85% flags warning.',
   'infra.vps.collection': 'Collection',
-  'infra.vps.syncProm': 'Sync Prometheus',
+  'infra.vps.syncBtn': 'Sync Now',
+  'infra.vps.cycleRange': 'Cycle {start} → {end}',
   'infra.vps.emptyTitle': 'No VPS traffic quotas configured',
   'infra.vps.emptyDesc':
     'Set a linked node name and monthly traffic quota (GB) on VPS items in Subscriptions.',
@@ -120,6 +128,7 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.domains.subtitle':
     'Domain expiries and auto-renew status across registrars, Cloudflare, and RDAP.',
   'infra.domains.runCheck': 'Run RDAP Check',
+  'infra.domains.syncBtn': 'Sync Domains',
   'infra.domains.emptyTitle': 'No domains found',
   'infra.domains.emptyDesc':
     'Connect a registrar, Cloudflare, or RDAP source to track domain expiry and renewals.',

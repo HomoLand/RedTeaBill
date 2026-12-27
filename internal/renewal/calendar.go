@@ -40,6 +40,39 @@ func DaysInMonth(year int, month time.Month) int {
 	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
 
+// MonthlyCycleWindow returns the inclusive [start, end] UTC dates for a monthly cycle anchored
+// at resetDay (1..31, defaulting to 1), clamping month-end and leap-year dates.
+func MonthlyCycleWindow(resetDay int, now time.Time) (time.Time, time.Time) {
+	if resetDay < 1 || resetDay > 31 {
+		resetDay = 1
+	}
+	utc := now.UTC()
+	y, m := utc.Year(), utc.Month()
+	clampedCur := minDays(resetDay, DaysInMonth(y, m))
+	var start time.Time
+	if utc.Day() >= clampedCur {
+		start = time.Date(y, m, clampedCur, 0, 0, 0, 0, time.UTC)
+	} else {
+		prev := time.Date(y, m, 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+		clampedPrev := minDays(resetDay, DaysInMonth(prev.Year(), prev.Month()))
+		start = time.Date(prev.Year(), prev.Month(), clampedPrev, 0, 0, 0, 0, time.UTC)
+	}
+	nextMonth := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, 0)
+	nextAnchor := time.Date(nextMonth.Year(), nextMonth.Month(), minDays(resetDay, DaysInMonth(nextMonth.Year(), nextMonth.Month())), 0, 0, 0, 0, time.UTC)
+	end := nextAnchor.AddDate(0, 0, -1)
+	if end.Before(start) {
+		end = start
+	}
+	return start, end
+}
+
+func minDays(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 // AdvanceRenewalDate advances current by the billing cycle while clamping end-of-month
 // and leap-year dates (e.g., 2024-01-31 + 1m -> 2024-02-29; 2024-02-29 + 12m -> 2025-02-28).
 func AdvanceRenewalDate(current time.Time, cycle string, customMonths int) time.Time {

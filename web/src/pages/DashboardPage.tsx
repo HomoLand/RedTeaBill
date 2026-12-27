@@ -161,7 +161,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         onNavigate={onNavigate}
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 items-stretch">
         <KpiCard
           label={t('dashboard.kpiMonthlyTitle')}
           value={fmtMoney(k.total_monthly, cur, lang)}

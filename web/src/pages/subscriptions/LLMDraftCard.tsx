@@ -159,6 +159,9 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
               )}
             </div>
 
+            <div className="mt-1 sm:hidden text-[11px] font-semibold tabular-nums text-[var(--text)]">
+              {rightMeta}
+            </div>
             {/* Compact Summary Strip */}
             <div className="mt-1.5 space-y-1 text-[11px] text-[var(--text-muted)] tabular-nums">
               {draft.action === 'create_subscription' && (
@@ -302,7 +305,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
         <div className="px-3.5 pb-3.5 pt-3 border-t border-[var(--border)]/70 space-y-3 text-xs">
           {/* Action Switcher */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70">
+            <div className="flex flex-wrap items-center gap-1 max-w-full p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70">
               {availableActions.map((act) => {
                 const active = draft.action === act
                 return (
@@ -430,7 +433,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
               <div className="text-[10.5px] font-semibold text-[var(--text-secondary)]">
                 {t('subs.llm.sectionSub')}
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                 <FormField label={t('subs.llm.preview.amount')}>
                   <input
                     type="number"
@@ -502,7 +505,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
               <div className="text-[10.5px] font-semibold text-[var(--text-secondary)]">
                 {t('subs.llm.sectionBill')}
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                 <FormField label={t('bills.modal.listAmount')}>
                   <input
                     type="number"

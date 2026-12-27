@@ -132,7 +132,8 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
       const options: any[] = f.options || []
       const current = String(cfgValues[f.key] ?? f.default ?? '')
       if (options.length >= 2 && options.length <= 3) {
-        const colsClass = options.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+        const colsClass =
+          options.length === 2 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'
         return (
           <FormField key={f.key} className={wrapClass} label={label} required={isRequired} hint={help}>
             <div
@@ -149,7 +150,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
                     role="radio"
                     aria-checked={active}
                     onClick={() => onCfgChange({ ...cfgValues, [f.key]: o.value })}
-                    className={`h-7 rounded-md text-xs transition-all cursor-pointer truncate px-2 ${
+                    className={`min-h-7 py-1 sm:py-0 sm:h-7 rounded-md text-xs transition-all cursor-pointer min-w-0 px-2 text-center ${
                       active
                         ? 'bg-[var(--surface-solid)] text-[var(--text)] font-medium shadow-sm border border-[var(--border)]'
                         : 'text-[var(--text-muted)] hover:text-[var(--text)] border border-transparent'
@@ -274,7 +275,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
         <div
           key={f.key}
           onClick={() => onCfgChange({ ...cfgValues, [f.key]: !checked })}
-          className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer select-none ${
+          className={`rounded-xl border px-3 py-2.5 sm:px-3.5 flex items-center justify-between gap-3 transition-colors cursor-pointer select-none min-w-0 ${
             checked
               ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]/15'
               : 'border-[var(--border)] bg-[var(--surface-2)]/35 hover:bg-[var(--surface-2)]/60'
@@ -361,8 +362,8 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
           className="sm:col-span-3"
           label={t('settings.wizard.schedule')}
         >
-          <div className="h-9 flex items-center justify-between gap-2 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40">
-            <span className="text-xs text-[var(--text-secondary)] truncate">
+          <div className="min-h-9 py-1 sm:py-0 sm:h-9 flex items-center justify-between gap-2 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40">
+            <span className="text-xs text-[var(--text-secondary)] truncate min-w-0">
               {enabled ? t('settings.wizard.schedOn') : t('settings.wizard.schedOff')}
             </span>
             <FluentToggle
@@ -412,7 +413,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
 
           {inputOptions.length > 0 &&
             (allInputOptionsDependent ? (
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/30 p-3.5">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/30 p-3 sm:p-3.5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   {inputOptions.map((f) =>
                     renderField(

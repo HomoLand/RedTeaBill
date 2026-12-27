@@ -2731,3 +2731,152 @@ func TestTencentLighthousePerInstanceTrafficAndCyclePreservation(t *testing.T) {
 		}
 	}
 }
+
+func TestScopedSyncAllAndPanelTrafficUnification(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup admin failed: %d %s", w.Code, w.Body.String())
+	}
+	adminCookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	if admin == nil {
+		t.Fatalf("admin user missing after setup")
+	}
+
+	// Virtualizor source configured with traffic_mode="both", but snapshot has empty TrafficMode & Period dates
+	vzDS := &db.DataSource{
+		UserID:              admin.ID,
+		Name:                "Nimbus VZ",
+		Provider:            "virtualizor",
+		Category:            "vps_panel",
+		Enabled:             true,
+		SyncIntervalMinutes: 60,
+		ConfigJSON:          `{"panel_url":"http://127.0.0.1:1","traffic_mode":"both"}`,
+		SecretsEnc:          "{}",
+	}
+	if err := srv.Store.CreateDataSource(ctx, vzDS); err != nil {
+		t.Fatalf("create vz source: %v", err)
+	}
+	if err := srv.Store.ReplacePanelTrafficSnapshots(ctx, admin.ID, vzDS.ID, []db.PanelTrafficSnapshot{
+		{
+			UserID: admin.ID, SourceID: vzDS.ID, Provider: "virtualizor", AccountName: "Nimbus VZ",
+			ServerID: "50", ServerName: "TWG1", Hostname: "twg1.example",
+			UsedGB: 47.7, QuotaGB: 1000, PercentUsed: 4.77,
+			// Intentionally leave TrafficMode, PeriodStart, PeriodEnd empty
+		},
+	}); err != nil {
+		t.Fatalf("seed vz snapshot: %v", err)
+	}
+
+	// Verify /api/v1/infrastructure/overview fills traffic_mode from DataSource config and derives full cycle window
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("infra overview failed: %d %s", w.Code, w.Body.String())
+	}
+	var infra struct {
+		VPSTraffic []struct {
+			Name        string `json:"name"`
+			TrafficMode string `json:"traffic_mode"`
+			PeriodStart string `json:"period_start"`
+			PeriodEnd   string `json:"period_end"`
+			ResetDay    int    `json:"reset_day"`
+		} `json:"vps_traffic"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &infra)
+	if len(infra.VPSTraffic) != 1 {
+		t.Fatalf("expected 1 vps traffic item, got %+v", infra.VPSTraffic)
+	}
+	got := infra.VPSTraffic[0]
+	if got.TrafficMode != "both" || got.PeriodStart == "" || got.PeriodEnd == "" || got.ResetDay != 1 {
+		t.Fatalf("expected unified traffic_mode=both and cycle period, got %+v", got)
+	}
+
+	// Verify invalid scope -> 400
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/sync-all?scope=bogus", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid scope, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Verify scoped sync for "cloud" skips the vps_panel source (0 targets)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/sync-all?scope=cloud", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("cloud sync-all failed: %d %s", w.Code, w.Body.String())
+	}
+	var cloudRes struct {
+		Scope    string         `json:"scope"`
+		OkCount  int            `json:"ok_count"`
+		ErrCount int            `json:"err_count"`
+		Results  map[string]any `json:"results"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &cloudRes)
+	if cloudRes.Scope != "cloud" || cloudRes.OkCount != 0 || cloudRes.ErrCount != 0 || len(cloudRes.Results) != 0 {
+		t.Fatalf("expected cloud scope to skip vps_panel source, got %+v", cloudRes)
+	}
+
+	// Verify scoped sync for "ai" skips the vps_panel source (0 targets)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/sync-all?scope=ai", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("ai sync-all failed: %d %s", w.Code, w.Body.String())
+	}
+	var aiRes struct {
+		Scope   string         `json:"scope"`
+		Results map[string]any `json:"results"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &aiRes)
+	if aiRes.Scope != "ai" || len(aiRes.Results) != 0 {
+		t.Fatalf("expected ai scope to skip vps_panel source, got %+v", aiRes)
+	}
+
+	// Verify scoped sync for "vps" DOES include the vps_panel source
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/sync-all?scope=vps", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("vps sync-all failed: %d %s", w.Code, w.Body.String())
+	}
+	var vpsRes struct {
+		Scope    string         `json:"scope"`
+		ErrCount int            `json:"err_count"`
+		Results  map[string]any `json:"results"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &vpsRes)
+	if vpsRes.Scope != "vps" || vpsRes.ErrCount != 1 || vpsRes.Results["Nimbus VZ"] == nil {
+		t.Fatalf("expected vps scope to target Nimbus VZ, got %+v", vpsRes)
+	}
+
+	// Verify scoped sync for "domains" succeeds and returns rdap_checked field
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/sync-all?scope=domains", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("domains sync-all failed: %d %s", w.Code, w.Body.String())
+	}
+	var domRes struct {
+		Scope       string   `json:"scope"`
+		RDAPChecked int      `json:"rdap_checked"`
+		Warnings    []string `json:"warnings"`
+		Results     map[string]any `json:"results"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &domRes)
+	if domRes.Scope != "domains" || len(domRes.Results) != 0 || domRes.Warnings == nil {
+		t.Fatalf("unexpected domains sync response: %+v", domRes)
+	}
+}

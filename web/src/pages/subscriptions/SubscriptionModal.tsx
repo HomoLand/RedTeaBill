@@ -43,7 +43,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
       title={editingId ? t('edit') : t('addSub')}
       subtitle={t('subs.modal.subtitle')}
       footer={
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={() => !saving && onClose()}
@@ -220,7 +220,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                 onChange={(e) => onChange({ ...form, traffic_quota_gb: e.target.value })}
               />
             </FormField>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <FormField label={t('subs.modal.resetDay')}>
                 <input
                   className="input tabular-nums"

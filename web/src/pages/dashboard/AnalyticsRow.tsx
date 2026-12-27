@@ -122,7 +122,7 @@ const TrendTooltip: React.FC<TrendTooltipProps> = ({ active, payload, currency, 
         border: '1px solid var(--border-strong)',
         boxShadow: 'var(--shadow-16)',
       }}
-      className="rounded-xl px-3.5 py-2.5 min-w-[190px] text-xs"
+      className="rounded-xl px-3 sm:px-3.5 py-2 sm:py-2.5 min-w-[168px] sm:min-w-[190px] max-w-[calc(100vw-48px)] text-xs"
     >
       <div className="flex items-center justify-between gap-3">
         <span className="text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
@@ -260,9 +260,9 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     activeCat && catTotal > 0 ? Math.round((activeCat.value / catTotal) * 1000) / 10 : 0
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-      <div className="md:col-span-7 min-w-0 card p-5 h-full flex flex-col">
-        <div className="pb-3.5 mb-4 min-h-[44px] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+    <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 sm:gap-4 items-stretch">
+      <div className="md:col-span-7 min-w-0 card p-3.5 sm:p-5 h-full flex flex-col">
+        <div className="pb-3 sm:pb-3.5 mb-3.5 sm:mb-4 min-h-[40px] sm:min-h-[44px] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <TrendingUp className="w-4 h-4 text-[var(--accent)] shrink-0" />
             <h3 className="text-sm font-semibold">{t('chartTrend')}</h3>
@@ -461,8 +461,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         )}
       </div>
 
-      <div className="md:col-span-5 min-w-0 card p-5 h-full flex flex-col">
-        <div className="pb-3.5 mb-4 min-h-[44px] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+      <div className="md:col-span-5 min-w-0 card p-3.5 sm:p-5 h-full flex flex-col">
+        <div className="pb-3 sm:pb-3.5 mb-3.5 sm:mb-4 min-h-[40px] sm:min-h-[44px] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <PieChartIcon className="w-4 h-4 text-[var(--accent)] shrink-0" />
             <h3 className="text-sm font-semibold">{t('dashboard.analytics.breakdownTitle')}</h3>
@@ -581,11 +581,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                           {c.label}
                         </span>
                       </div>
-                      <div className="relative z-10 flex items-center gap-2.5 shrink-0 tabular-nums">
-                        <span className="text-[11px] text-[var(--text-muted)] w-10 text-right">
+                      <div className="relative z-10 flex items-center gap-1.5 sm:gap-2.5 shrink-0 tabular-nums">
+                        <span className="text-[11px] text-[var(--text-muted)] w-9 sm:w-10 text-right">
                           {pct.toFixed(1)}%
                         </span>
-                        <span className="font-semibold text-[var(--text)] min-w-[72px] text-right">
+                        <span className="font-semibold text-[var(--text)] min-w-[56px] sm:min-w-[72px] text-right">
                           {fmtMoney(c.value, currency, lang)}
                         </span>
                       </div>

@@ -152,7 +152,7 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
                 setPowerCfg({ ...powerCfg, mode: opt.value })
                 setTestRes(null)
               }}
-              className={`text-left rounded-xl border px-3.5 py-3 transition-colors cursor-pointer ${
+              className={`text-left rounded-xl border px-3 py-2.5 sm:px-3.5 sm:py-3 transition-colors cursor-pointer min-w-0 ${
                 active
                   ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/20'
                   : 'border-[var(--border)] bg-[var(--surface-2)]/35 hover:bg-[var(--surface-2)]/60'
@@ -184,7 +184,7 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
           >
             <div className="flex flex-col sm:flex-row gap-2">
               <input
-                className="input !h-9 !min-h-0 font-mono text-[11px] flex-1"
+                className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
                 value={powerCfg.promql_expr}
                 onChange={(e) =>
                   setPowerCfg({ ...powerCfg, promql_expr: e.target.value })
@@ -269,7 +269,7 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
                 : t('settings.power.fallbackHint')
             }
           >
-            <div className="relative max-w-[200px]">
+            <div className="relative max-w-full sm:max-w-[200px]">
               <input
                 className="input !h-9 !min-h-0 tabular-nums pr-8"
                 type="number"
@@ -305,14 +305,14 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
       )}
 
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[11px] text-[var(--text-muted)]">
+        <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
           {t('settings.power.footerHint')}
         </span>
         <button
           type="button"
           onClick={savePowerSource}
           disabled={saving}
-          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0"
+          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0 ml-auto"
         >
           {saving ? t('loading') : t('save')}
         </button>

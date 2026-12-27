@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -350,31 +351,126 @@ func (s *Server) handleSyncSource(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserFromContext(ctx).ID
+
+	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	if scope == "" && r.Body != nil {
+		var body struct {
+			Scope string `json:"scope"`
+		}
+		if err := readJSON(w, r, &body); err == nil && strings.TrimSpace(body.Scope) != "" {
+			scope = strings.ToLower(strings.TrimSpace(body.Scope))
+		}
+	}
+	if scope == "" {
+		scope = "all"
+	}
+	switch scope {
+	case "all", "cloud", "ai", "vps", "domains":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sync scope"})
+		return
+	}
+
 	sources, err := s.Store.ListDataSources(ctx, uid)
 	if err != nil {
 		writeInternalError(w, "list data sources for sync-all failed", err)
 		return
 	}
-	results := map[string]any{}
-	okCount, errCount := 0, 0
+	trafficMode := ""
+	if scope == "vps" {
+		trafficMode = s.GetTrafficSourceConfig(ctx, uid).Mode
+	}
+
+	var targets []db.DataSource
 	for _, ds := range sources {
 		if !ds.Enabled {
 			continue
 		}
-		res, err := s.SyncDataSource(ctx, uid, ds.ID)
-		if err != nil {
-			results[ds.Name] = map[string]any{"ok": false, "error": err.Error()}
-			errCount++
-		} else {
-			results[ds.Name] = map[string]any{"ok": true, "summary": res.Summary}
-			okCount++
+		switch scope {
+		case "all":
+			targets = append(targets, ds)
+		case "cloud":
+			if ds.Category == "cloud" {
+				targets = append(targets, ds)
+			}
+		case "ai":
+			if ds.Category == "ai" {
+				targets = append(targets, ds)
+			}
+		case "vps":
+			if trafficMode == "provider_first" || trafficMode == "provider_only" {
+				if ds.Category == "vps_panel" || (ds.Category == "cloud" && (ds.Provider == "tencent" || ds.Provider == "aliyun")) {
+					targets = append(targets, ds)
+				}
+			}
+		case "domains":
+			if ds.Category == "registrar" || ds.Category == "rdap" || ds.Provider == "cloudflare" {
+				targets = append(targets, ds)
+			}
 		}
 	}
-	_ = s.SyncPrometheus(ctx, uid)
-	s.RollupCurrentMonth(ctx, uid)
+
+	results := map[string]any{}
+	okCount, errCount := 0, 0
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+
+	for _, ds := range targets {
+		ds := ds
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			res, syncErr := s.SyncDataSource(ctx, uid, ds.ID)
+			mu.Lock()
+			defer mu.Unlock()
+			if syncErr != nil {
+				results[ds.Name] = map[string]any{"ok": false, "error": syncErr.Error()}
+				errCount++
+			} else {
+				results[ds.Name] = map[string]any{"ok": true, "summary": res.Summary}
+				okCount++
+			}
+		}()
+	}
+	wg.Wait()
+
+	promSynced := false
+	promErr := ""
+	shouldSyncProm := scope == "all" || (scope == "vps" && (trafficMode == "provider_first" || trafficMode == "prometheus_only"))
+	if shouldSyncProm {
+		promCfg := s.GetPrometheusConfig(ctx, uid)
+		if promCfg.Enabled && strings.TrimSpace(promCfg.URL) != "" {
+			if err := s.SyncPrometheus(ctx, uid); err != nil {
+				promErr = err.Error()
+			} else {
+				promSynced = true
+			}
+		}
+	}
+
+	rdapChecked := 0
+	var warnings []string
+	if scope == "domains" {
+		rdapChecked, warnings = s.SyncRDAPDomains(ctx, uid)
+	}
+
+	if scope != "domains" {
+		s.RollupCurrentMonth(ctx, uid)
+	}
+	if warnings == nil {
+		warnings = []string{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok_count":  okCount,
-		"err_count": errCount,
-		"results":   results,
+		"scope":             scope,
+		"ok_count":          okCount,
+		"err_count":         errCount,
+		"prometheus_synced": promSynced,
+		"prometheus_error":  promErr,
+		"rdap_checked":      rdapChecked,
+		"warnings":          warnings,
+		"results":           results,
 	})
 }

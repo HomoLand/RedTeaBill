@@ -97,14 +97,32 @@ export const InfrastructurePage: React.FC<{
     load()
   }, [refreshTick])
 
-  const syncRDAP = async () => {
+  const syncScope = async (scope: 'cloud' | 'ai' | 'vps' | 'domains') => {
     setBusy(true)
     try {
-      await api('/api/v1/domains/rdap-sync', { method: 'POST' })
+      const res = await api<any>(`/api/v1/sources/sync-all?scope=${scope}`, {
+        method: 'POST',
+      })
       await load()
-      notify(t('infra.rdapDone'), 'success')
+      onChanged()
+      const okCount = Number(res?.ok_count) || 0
+      const errCount = Number(res?.err_count) || 0
+      const promSynced = Boolean(res?.prometheus_synced)
+      const promErr = String(res?.prometheus_error || '').trim()
+      const rdapChecked = Number(res?.rdap_checked) || 0
+      const totalOk = okCount + (promSynced ? 1 : 0) + (scope === 'domains' && rdapChecked > 0 ? 1 : 0)
+      const totalErr = errCount + (promErr ? 1 : 0)
+      if (totalErr > 0) {
+        notify(t('infra.syncPartial', { ok: totalOk, err: totalErr }), 'warning')
+      } else if (totalOk === 0 && scope !== 'domains') {
+        notify(t('infra.syncNone'), 'info')
+      } else if (scope === 'domains' && rdapChecked > 0 && okCount === 0) {
+        notify(t('infra.rdapDone'), 'success')
+      } else {
+        notify(t('infra.syncDone', { count: okCount + (promSynced ? 1 : 0) }), 'success')
+      }
     } catch (e: any) {
-      notify(e.message || t('infra.rdapFailed'), 'error')
+      notify(e.message || t('infra.syncFailed'), 'error')
     } finally {
       setBusy(false)
     }
@@ -181,6 +199,8 @@ export const InfrastructurePage: React.FC<{
             <CloudAccountsTab
               lang={lang}
               cloudAccounts={cloudAccounts}
+              busy={busy}
+              onSync={() => syncScope('cloud')}
               onNavigate={onNavigate}
             />
           )}
@@ -192,6 +212,8 @@ export const InfrastructurePage: React.FC<{
               rates={rates}
               lowBalanceEnabled={lowRule.enabled}
               lowBalanceThreshold={lowRule.threshold}
+              busy={busy}
+              onSync={() => syncScope('ai')}
               onNavigate={onNavigate}
             />
           )}
@@ -201,7 +223,7 @@ export const InfrastructurePage: React.FC<{
               vpsList={vpsList}
               trafficSource={data?.traffic_source}
               busy={busy}
-              onSyncProm={syncProm}
+              onSync={() => syncScope('vps')}
               onNavigate={onNavigate}
             />
           )}
@@ -223,7 +245,7 @@ export const InfrastructurePage: React.FC<{
               lang={lang}
               domains={domains}
               busy={busy}
-              onSyncRDAP={syncRDAP}
+              onSync={() => syncScope('domains')}
             />
           )}
         </>

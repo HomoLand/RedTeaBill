@@ -3,7 +3,7 @@ import { Server, RefreshCw, AlertTriangle, Settings2 } from 'lucide-react'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
-import { formatCloudVendor } from '../../lib/api'
+import { fmtDateTime, formatCloudVendor } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 
 interface VPSTrafficTabProps {
@@ -11,7 +11,7 @@ interface VPSTrafficTabProps {
   vpsList: any[]
   trafficSource?: any
   busy: boolean
-  onSyncProm: () => void
+  onSync: () => void
   onNavigate: (p: PageKey, subTab?: SettingsSection) => void
 }
 
@@ -20,7 +20,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
   vpsList,
   trafficSource,
   busy,
-  onSyncProm,
+  onSync,
   onNavigate,
 }) => {
   const { t } = createTranslator(lang)
@@ -66,12 +66,12 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
           </button>
           <button
             type="button"
-            onClick={onSyncProm}
+            onClick={onSync}
             disabled={busy}
             className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-            <span>{t('infra.vps.syncProm')}</span>
+            <span>{t('infra.vps.syncBtn')}</span>
           </button>
         </>
       }
@@ -117,14 +117,14 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
             return (
               <div
                 key={v.subscription_id}
-                className={`rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-4 space-y-3 ${
+                className={`rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4 space-y-3 min-w-0 ${
                   high ? 'border-red-500/50 shadow-sm shadow-red-500/10' : ''
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-sm truncate">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                      <span className="font-semibold text-sm truncate max-w-full">
                         {v.name}
                       </span>
                       <FluentBadge appearance="tint" color={sourceBadgeColor}>
@@ -154,7 +154,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                     </span>
                   ) : (
                     <span
-                      className={`text-base font-bold tabular-nums shrink-0 ${
+                      className={`text-sm sm:text-base font-bold tabular-nums shrink-0 ${
                         high
                           ? 'text-red-500'
                           : mid
@@ -182,15 +182,24 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                     />
                   )}
                 </div>
-                <div className="flex flex-wrap justify-between gap-2 text-xs text-[var(--text-muted)] tabular-nums">
+                <div className="flex flex-wrap justify-between gap-x-2 gap-y-1 text-[11px] sm:text-xs text-[var(--text-muted)] tabular-nums">
                   <span>
                     {unlimited
                       ? `${t('infra.vps.usedUnlimited', { used: used.toFixed(1) })}${dir ? ` · ${dir}` : ''}`
                       : `${used.toFixed(1)} / ${v.quota_gb} GB${dir ? ` · ${dir}` : ''}`}
                   </span>
-                  <span>
+                  <span
+                    title={
+                      v.synced_at
+                        ? t('infra.vps.syncedAt', { date: fmtDateTime(v.synced_at) })
+                        : undefined
+                    }
+                  >
                     {v.period_start && v.period_end
-                      ? `${v.period_start} → ${v.period_end}`
+                      ? t('infra.vps.cycleRange', {
+                          start: v.period_start,
+                          end: v.period_end,
+                        })
                       : t('infra.vps.syncedAt', {
                           date: v.synced_at ? String(v.synced_at).slice(0, 10) : '-',
                         })}

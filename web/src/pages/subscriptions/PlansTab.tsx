@@ -168,7 +168,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
   return (
     <div className="space-y-4">
       {/* Row 1: 3 Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-stretch">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 items-stretch">
         <KpiCard
           label={t('subs.plans.kpiMonthly')}
           value={fmtMoney(plansSummary.activeMonthly, baseCur, lang)}
@@ -238,7 +238,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
       </div>
 
       {/* Row 3: Filter & Subtotal Card */}
-      <div className="card p-4 space-y-3">
+      <div className="card p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {CATEGORIES.map((c) => {
             const active = cat === c
@@ -262,7 +262,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[220px]">
+          <div className="relative w-full sm:flex-1 sm:min-w-[200px]">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
             <input
               className="input h-9 !pl-9 !pr-8"
@@ -285,7 +285,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
           <SegmentedControl
             value={statusFilter}
             onChange={setStatusFilter}
-            className="shrink-0"
+            className="max-w-full shrink-0"
             items={[
               { value: 'all', label: t('subs.plans.statusAll'), count: plansSummary.counts.all },
               { value: 'active', label: t('subs.plans.statusActive'), count: plansSummary.counts.active },
@@ -298,7 +298,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
             value={sortBy}
             onChange={setSortBy}
             size="md"
-            className="w-[168px] shrink-0"
+            className="w-full sm:w-[168px] shrink-0"
             options={[
               { value: 'date', label: t('subs.plans.sortDate') },
               { value: 'amount', label: t('subs.plans.sortAmount') },
@@ -345,9 +345,170 @@ export const PlansTab: React.FC<PlansTabProps> = ({
         </div>
       </div>
 
-      {/* Row 4: Standalone Table Card */}
+      {/* Row 4: Standalone Table Card (Desktop table + Mobile card list) */}
       <div className="card overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="sm:hidden divide-y divide-[var(--border)]">
+          {loading && items.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-[var(--text-muted)]">
+              <div className="inline-flex items-center gap-2">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
+                <span>{t('loading')}</span>
+              </div>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="px-3.5 py-8">
+              <EmptyState
+                icon={items.length === 0 ? Coffee : PackageOpen}
+                title={
+                  items.length === 0
+                    ? t('subs.plans.emptyTitle')
+                    : t('subs.plans.noMatchTitle')
+                }
+                description={
+                  items.length === 0
+                    ? t('subs.plans.emptyDesc')
+                    : t('subs.plans.noMatchDesc')
+                }
+                action={
+                  items.length === 0 ? (
+                    <button type="button" onClick={onCreate} className="btn-primary text-xs h-8">
+                      <Plus className="w-3.5 h-3.5" /> {t('addSub')}
+                    </button>
+                  ) : (
+                    <button type="button" onClick={resetFilters} className="btn-secondary text-xs h-8">
+                      {t('subs.plans.clearFilters')}
+                    </button>
+                  )
+                }
+              />
+            </div>
+          ) : (
+            filtered.map((it) => {
+              const urgent = it.days_until !== null && it.days_until <= 7
+              const warn = it.days_until !== null && it.days_until > 7 && it.days_until <= 30
+              return (
+                <div
+                  key={`m-${it.id}`}
+                  className={`p-3.5 space-y-2 ${it.status === 'retired' ? 'opacity-65' : ''}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1 min-w-0">
+                        <span className="font-semibold text-[13px] text-[var(--text)] truncate max-w-full">
+                          {it.name}
+                        </span>
+                        {it.external_ref && (
+                          <FluentBadge color="info" appearance="tint" className="!text-[10px] !px-1.5 !py-0 shrink-0">
+                            {t('subs.plans.syncedBadge')}
+                          </FluentBadge>
+                        )}
+                        {it.status !== 'active' && renderNonActiveStatus(it.status)}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        <FluentBadge color="info" appearance="tint" className="!text-[10px] !px-1.5 !py-0">
+                          {t(`cat_${it.category}`)}
+                        </FluentBadge>
+                        {it.vendor && <span className="truncate">{formatCloudVendor(it.vendor, lang)}</span>}
+                      </div>
+                    </div>
+                    <div className="text-right tabular-nums shrink-0">
+                      <div className="font-bold text-[13px] text-[var(--text)]">
+                        {fmtMoney(it.amount, it.currency, lang)}
+                      </div>
+                      <div className="text-[10.5px] text-[var(--text-muted)]">
+                        {t(`cyc_${it.billing_cycle}`)}
+                        {it.billing_cycle === 'custom' ? ` (${it.custom_cycle_months}m)` : ''}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] tabular-nums">
+                    <div className="text-[var(--text-muted)]">
+                      {t('subs.plans.colMonthly', { unit: fmtCurrencyUnit(baseCur, lang) })}:{' '}
+                      <span className="font-semibold text-[var(--text)]">
+                        {fmtMoney(it.monthly_base_cost, baseCur, lang)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[var(--text-secondary)]">
+                        {it.next_renewal_date || '—'}
+                      </span>
+                      {it.days_until !== null && (
+                        <FluentBadge
+                          color={urgent ? 'danger' : warn ? 'warning' : 'neutral'}
+                          appearance={urgent || warn ? 'tint' : 'outline'}
+                          className="!text-[10px] !px-1.5 !py-0 whitespace-nowrap"
+                        >
+                          {it.days_until < 0
+                            ? `${Math.abs(it.days_until)}d ${t('overdueDays')}`
+                            : it.days_until === 0
+                            ? t('dueToday')
+                            : `${it.days_until} ${t('daysLeft')}`}
+                        </FluentBadge>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]/60">
+                    <div className="flex flex-wrap items-center gap-1.5 max-w-full text-[10.5px] text-[var(--text-muted)]">
+                      {it.auto_renew && (
+                        <FluentBadge color="success" appearance="outline" className="!text-[10px] !px-1.5 !py-0 shrink-0">
+                          {t('subs.plans.autoRenewShort')}
+                        </FluentBadge>
+                      )}
+                      {Array.isArray(it.tags) &&
+                        it.tags.slice(0, 2).map((tag) => (
+                          <span key={tag} className="truncate max-w-[120px]">
+                            #{tag}
+                          </span>
+                        ))}
+                    </div>
+                    <div className="inline-flex items-center gap-1 shrink-0 ml-auto">
+                      <button
+                        type="button"
+                        onClick={() => onRenew(it)}
+                        className="!h-8 !min-h-0 px-2.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium hover:bg-emerald-500/25 cursor-pointer inline-flex items-center justify-center gap-1"
+                        title={t('renew')}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>{t('subs.plans.renewShort')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onViewBills(it)}
+                        className="!h-8 !min-h-0 w-8 !p-0 inline-flex items-center justify-center rounded-md hover:bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                        title={t('subs.plans.viewBills')}
+                        aria-label={t('subs.plans.viewBills')}
+                      >
+                        <History className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onEdit(it)}
+                        className="!h-8 !min-h-0 w-8 !p-0 inline-flex items-center justify-center rounded-md hover:bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                        title={t('edit')}
+                        aria-label={t('edit')}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDelete(it)}
+                        className="!h-8 !min-h-0 w-8 !p-0 inline-flex items-center justify-center rounded-md hover:bg-red-500/15 text-red-500 cursor-pointer"
+                        title={t('delete')}
+                        aria-label={t('delete')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full min-w-[920px] text-sm">
             <thead className="bg-[var(--surface-2)]/80 text-xs text-[var(--text-muted)]">
               <tr>

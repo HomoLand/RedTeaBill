@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/HomoLand/RedTeaBill/internal/collector"
+	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
 // Virtualizor collects per-VPS bandwidth usage and quota via the Virtualizor Enduser API.
@@ -94,17 +95,40 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 
 	for _, s := range servers {
 		usedGB, quotaGB := s.usedGB, s.quotaGB
+		var inGB, outGB float64
 		trafficMode := ""
+		periodStart, periodEnd := s.periodStart, s.periodEnd
+		resetDay := s.resetDay
 		bwURL := fmt.Sprintf("%s/index.php?act=bandwidth&svs=%s&api=json&apikey=%s&apipass=%s",
 			base, url.QueryEscape(s.id), url.QueryEscape(apiKey), url.QueryEscape(apiPass))
 		bwRaw, err := vzGet(ctx, cli, bwURL, apiKey, apiPass)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("bandwidth(%s): %s", s.name, redactSecret(err.Error(), apiKey, apiPass)))
-		} else if u, q, inGB, outGB, tm, ok := parseVZBandwidth(bwRaw); ok {
-			usedGB = u
-			quotaGB = q
-			trafficMode = tm
-			usedGB, trafficMode = applyPanelTrafficMode(usedGB, inGB, outGB, trafficMode, modeOverride)
+		} else if bwi, ok := parseVZBandwidth(bwRaw); ok {
+			usedGB = bwi.usedGB
+			quotaGB = bwi.quotaGB
+			inGB = bwi.inGB
+			outGB = bwi.outGB
+			trafficMode = bwi.trafficMode
+			if bwi.periodStart != "" {
+				periodStart = bwi.periodStart
+			}
+			if bwi.periodEnd != "" {
+				periodEnd = bwi.periodEnd
+			}
+			if bwi.resetDay >= 1 && bwi.resetDay <= 31 {
+				resetDay = bwi.resetDay
+			}
+		}
+		usedGB, trafficMode = applyPanelTrafficMode(usedGB, inGB, outGB, trafficMode, modeOverride)
+		if (periodStart == "" || periodEnd == "") && resetDay >= 1 && resetDay <= 31 {
+			ps, pe := renewal.MonthlyCycleWindow(resetDay, time.Now().UTC())
+			if periodStart == "" {
+				periodStart = ps.Format("2006-01-02")
+			}
+			if periodEnd == "" {
+				periodEnd = pe.Format("2006-01-02")
+			}
 		}
 		traffic = append(traffic, collector.TrafficQuotaItem{
 			ServerID:    s.id,
@@ -113,21 +137,30 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 			UsedGB:      round2(usedGB),
 			QuotaGB:     round2(quotaGB),
 			TrafficMode: trafficMode,
+			PeriodStart: periodStart,
+			PeriodEnd:   periodEnd,
 		})
 		if syncInst {
 			linked := s.hostname
 			if linked == "" {
 				linked = s.id
 			}
+			subResetDay := 1
+			if resetDay >= 1 && resetDay <= 31 {
+				subResetDay = resetDay
+			} else if rd := parseResetDay(periodStart); rd > 0 {
+				subResetDay = rd
+			}
 			subs = append(subs, collector.SyncedSubscription{
-				ExternalKey:    "vz:" + s.id,
-				Name:           s.name,
-				Category:       "vps",
-				Vendor:         vendor,
-				Currency:       "USD",
-				BillingCycle:   "",
-				LinkedEntity:   linked,
-				TrafficQuotaGB: round2(quotaGB),
+				ExternalKey:     "vz:" + s.id,
+				Name:            s.name,
+				Category:        "vps",
+				Vendor:          vendor,
+				Currency:        "USD",
+				BillingCycle:    "",
+				LinkedEntity:    linked,
+				TrafficQuotaGB:  round2(quotaGB),
+				TrafficResetDay: subResetDay,
 			})
 		}
 	}
@@ -142,11 +175,25 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 }
 
 type vzServer struct {
-	id       string
-	name     string
-	hostname string
-	usedGB   float64
-	quotaGB  float64
+	id          string
+	name        string
+	hostname    string
+	usedGB      float64
+	quotaGB     float64
+	periodStart string
+	periodEnd   string
+	resetDay    int
+}
+
+type vzBandwidthInfo struct {
+	usedGB      float64
+	quotaGB     float64
+	inGB        float64
+	outGB       float64
+	trafficMode string
+	periodStart string
+	periodEnd   string
+	resetDay    int
 }
 
 func checkVZError(raw []byte) error {
@@ -214,69 +261,157 @@ func parseVZServers(raw []byte) ([]vzServer, error) {
 		}
 		usedGB, _ := flexFloat(m["used_bandwidth"])
 		quotaGB, _ := flexFloat(m["bandwidth"])
+		ps, pe, rd := parseVZPeriodFields(m)
 		out = append(out, vzServer{
-			id:       id,
-			name:     name,
-			hostname: hostname,
-			usedGB:   usedGB,
-			quotaGB:  quotaGB,
+			id:          id,
+			name:        name,
+			hostname:    hostname,
+			usedGB:      usedGB,
+			quotaGB:     quotaGB,
+			periodStart: ps,
+			periodEnd:   pe,
+			resetDay:    rd,
 		})
 	}
 	return out, nil
 }
 
-func parseVZBandwidth(raw []byte) (usedGB, quotaGB, inGB, outGB float64, trafficMode string, ok bool) {
+func parseVZPeriodFields(m map[string]any) (periodStart, periodEnd string, resetDay int) {
+	periodStart = normalizeVZDate(firstStr(m, "period_start", "periodStart"))
+	periodEnd = normalizeVZDate(firstStr(m, "period_end", "periodEnd"))
+	for _, key := range []string{"band_reset", "bandwidth_reset", "breset", "reset_day"} {
+		if v, ok := flexFloat(m[key]); ok {
+			d := int(v)
+			if d >= 1 && d <= 31 {
+				resetDay = d
+				break
+			}
+		}
+	}
+	return periodStart, periodEnd, resetDay
+}
+
+func normalizeVZDate(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 10 {
+		if t, err := time.Parse("2006-01-02", s[:10]); err == nil {
+			return t.Format("2006-01-02")
+		}
+	}
+	return ""
+}
+
+func sumVZSeries(v any) (float64, bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		var sum float64
+		found := false
+		for _, val := range x {
+			if f, ok := flexFloat(val); ok {
+				sum += f
+				found = true
+			}
+		}
+		return sum, found
+	case []any:
+		var sum float64
+		found := false
+		for _, val := range x {
+			if f, ok := flexFloat(val); ok {
+				sum += f
+				found = true
+			}
+		}
+		return sum, found
+	}
+	return 0, false
+}
+
+func parseVZBandwidth(raw []byte) (vzBandwidthInfo, bool) {
 	if err := checkVZError(raw); err != nil {
-		return 0, 0, 0, 0, "", false
+		return vzBandwidthInfo{}, false
 	}
 	var env map[string]any
 	if json.Unmarshal(raw, &env) != nil {
-		return 0, 0, 0, 0, "", false
+		return vzBandwidthInfo{}, false
 	}
 	bwObj, isMap := env["bandwidth"].(map[string]any)
 	if !isMap || bwObj == nil {
 		bwObj = env
 	}
+	var info vzBandwidthInfo
+	var ok bool
 	var rawTotal float64
 	if u, hasU := flexFloat(bwObj["used_gb"]); hasU {
-		usedGB = u
+		info.usedGB = u
 		rawTotal = u
 		ok = true
 	} else if uMB, hasMB := flexFloat(bwObj["used"]); hasMB {
-		usedGB = uMB / 1024.0
+		info.usedGB = uMB / 1024.0
 		rawTotal = uMB
 		ok = true
 	}
 	if q, hasQ := flexFloat(bwObj["limit_gb"]); hasQ {
-		quotaGB = q
+		info.quotaGB = q
 		ok = true
 	} else if qMB, hasMB := flexFloat(bwObj["limit"]); hasMB {
-		quotaGB = qMB / 1024.0
+		info.quotaGB = qMB / 1024.0
 		ok = true
 	}
 	var inRaw, outRaw float64
 	if inMap, okIn := bwObj["in"].(map[string]any); okIn {
 		if v, has := flexFloat(inMap["used_gb"]); has {
-			inGB = v
+			info.inGB = v
 			inRaw = v
 		} else if v, has := flexFloat(inMap["used"]); has {
-			inGB = v / 1024.0
+			info.inGB = v / 1024.0
 			inRaw = v
+		} else if sumMB, has := sumVZSeries(inMap); has {
+			info.inGB = sumMB / 1024.0
+			inRaw = sumMB
 		}
+	} else if sumMB, has := sumVZSeries(bwObj["in"]); has {
+		info.inGB = sumMB / 1024.0
+		inRaw = sumMB
+	} else if v, has := flexFloat(bwObj["in_gb"]); has {
+		info.inGB = v
+		inRaw = v
+	} else if v, has := flexFloat(bwObj["used_in_gb"]); has {
+		info.inGB = v
+		inRaw = v
 	}
 	if outMap, okOut := bwObj["out"].(map[string]any); okOut {
 		if v, has := flexFloat(outMap["used_gb"]); has {
-			outGB = v
+			info.outGB = v
 			outRaw = v
 		} else if v, has := flexFloat(outMap["used"]); has {
-			outGB = v / 1024.0
+			info.outGB = v / 1024.0
 			outRaw = v
+		} else if sumMB, has := sumVZSeries(outMap); has {
+			info.outGB = sumMB / 1024.0
+			outRaw = sumMB
 		}
+	} else if sumMB, has := sumVZSeries(bwObj["out"]); has {
+		info.outGB = sumMB / 1024.0
+		outRaw = sumMB
+	} else if v, has := flexFloat(bwObj["out_gb"]); has {
+		info.outGB = v
+		outRaw = v
+	} else if v, has := flexFloat(bwObj["used_out_gb"]); has {
+		info.outGB = v
+		outRaw = v
 	}
 	if rawTotal > 0 && (inRaw > 0 || outRaw > 0) {
-		trafficMode = inferTrafficDirection(rawTotal, inRaw, outRaw)
+		info.trafficMode = inferTrafficDirection(rawTotal, inRaw, outRaw)
 	}
-	return usedGB, quotaGB, inGB, outGB, trafficMode, ok
+	ps, pe, rd := parseVZPeriodFields(bwObj)
+	if ps == "" && pe == "" && rd == 0 {
+		ps, pe, rd = parseVZPeriodFields(env)
+	}
+	info.periodStart = ps
+	info.periodEnd = pe
+	info.resetDay = rd
+	return info, ok
 }
 
 func vzGet(ctx context.Context, cli *http.Client, rawURL, apiKey, apiPass string) ([]byte, error) {

@@ -93,7 +93,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           />
         </FormField>
         <FormField label={t('settings.general.rtbConvLabel')}>
-          <div className="h-9 px-3 rounded-md border border-[var(--border)] bg-[var(--surface-2)]/50 flex items-center text-xs text-[var(--text-secondary)] tabular-nums truncate">
+          <div className="min-h-9 py-1.5 sm:py-0 sm:h-9 px-3 rounded-md border border-[var(--border)] bg-[var(--surface-2)]/50 flex items-center text-xs leading-snug text-[var(--text-secondary)] tabular-nums">
             {t('settings.general.rtbConvText', {
               price: Number(general.redtea_unit_price_cny || 4).toFixed(2),
               rate: Number(general.redtea_rate_to_usd || 1.8125).toFixed(2),
@@ -103,13 +103,13 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
       </div>
 
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[11px] text-[var(--text-muted)]">
+        <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
           {t('settings.general.budgetHint')}
         </span>
         <button
           type="button"
           onClick={saveGeneral}
-          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0"
+          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0 ml-auto"
         >
           {t('save')}
         </button>

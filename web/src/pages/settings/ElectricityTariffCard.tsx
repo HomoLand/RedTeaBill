@@ -124,7 +124,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
       action={
         <FluentSelect
           size="sm"
-          className="w-36 shrink-0"
+          className="w-36 max-w-full shrink-0"
           value={tariff.mode || 'tiered'}
           onChange={(val) => setTariff({ ...tariff, mode: val })}
           options={[
@@ -152,18 +152,18 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
             </FormField>
           ) : (
             <div className="space-y-2">
-              <div className="grid grid-cols-[1fr_1fr_auto] gap-2 text-[11px] text-[var(--text-muted)] px-0.5">
-                <span>{t('settings.tariff.colUpTo')}</span>
-                <span>{t('settings.tariff.colRate', { cur })}</span>
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 text-[11px] text-[var(--text-muted)] px-0.5">
+                <span className="truncate">{t('settings.tariff.colUpTo')}</span>
+                <span className="truncate">{t('settings.tariff.colRate', { cur })}</span>
                 <span className="w-9" />
               </div>
               {(tariff.tiers || []).map((tier, idx) => (
                 <div
                   key={idx}
-                  className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center text-xs"
+                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 items-center text-xs"
                 >
                   <input
-                    className="input !h-9 !min-h-0 tabular-nums"
+                    className="input !h-9 !min-h-0 min-w-0 tabular-nums"
                     type="number"
                     step="1"
                     min="0"
@@ -176,7 +176,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                     }}
                   />
                   <input
-                    className="input !h-9 !min-h-0 tabular-nums"
+                    className="input !h-9 !min-h-0 min-w-0 tabular-nums"
                     type="number"
                     step="0.01"
                     min="0"
@@ -196,8 +196,9 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                         tiers: tariff.tiers.filter((_, i) => i !== idx),
                       })
                     }
-                    className="btn-secondary !h-9 !w-9 !min-h-0 !p-0 justify-center text-red-500 hover:!bg-red-500/10"
+                    className="btn-secondary !h-9 !w-9 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10"
                     title={t('delete')}
+                    aria-label={t('delete')}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -205,7 +206,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
               ))}
             </div>
           )}
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             {tariff.mode !== 'flat' && (
               <button
                 type="button"
@@ -232,19 +233,19 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
         </div>
 
         {/* Live Interactive Calculator */}
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold">
-              <Calculator className="w-4 h-4 text-[var(--accent)]" />
-              <span>{t('settings.tariff.calcTitle')}</span>
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 p-3 sm:p-4 space-y-3 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold min-w-[140px] sm:min-w-0">
+              <Calculator className="w-4 h-4 text-[var(--accent)] shrink-0" />
+              <span className="truncate">{t('settings.tariff.calcTitle')}</span>
             </div>
-            <FluentBadge appearance="tint" color="brand">
+            <FluentBadge appearance="tint" color="brand" className="shrink-0">
               {t('settings.tariff.calcLive')}
             </FluentBadge>
           </div>
           <div className="flex items-center gap-2">
             <input
-              className="input !h-9 !min-h-0 tabular-nums text-sm font-semibold"
+              className="input !h-9 !min-h-0 min-w-0 tabular-nums text-sm font-semibold"
               type="number"
               min="0"
               step="1"
@@ -263,7 +264,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
               simResult.rows.map((r, i) => (
                 <div
                   key={i}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-solid)] border border-[var(--border)] tabular-nums"
+                  className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-2.5 py-1.5 rounded-lg bg-[var(--surface-solid)] border border-[var(--border)] tabular-nums"
                 >
                   <span className="text-[var(--text-muted)]">{r.label}</span>
                   <span>

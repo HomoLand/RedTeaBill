@@ -84,7 +84,7 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
               key={opt.value}
               type="button"
               onClick={() => setTrafficCfg({ ...trafficCfg, mode: opt.value })}
-              className={`text-left rounded-xl border px-3.5 py-3 transition-colors cursor-pointer ${
+              className={`text-left rounded-xl border px-3 py-2.5 sm:px-3.5 sm:py-3 transition-colors cursor-pointer min-w-0 ${
                 active
                   ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/20'
                   : 'border-[var(--border)] bg-[var(--surface-2)]/35 hover:bg-[var(--surface-2)]/60'
@@ -132,14 +132,14 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
       )}
 
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[11px] text-[var(--text-muted)]">
+        <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
           {t('settings.traffic.footerHint')}
         </span>
         <button
           type="button"
           onClick={saveTrafficSource}
           disabled={saving}
-          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0"
+          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0 ml-auto"
         >
           {saving ? t('loading') : t('save')}
         </button>

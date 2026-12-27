@@ -238,7 +238,7 @@ export const Layout: React.FC<LayoutProps> = ({
       </nav>
 
       {/* Bottom account & collapse footer */}
-      <div className="p-2.5 border-t border-[var(--border)] space-y-1.5 shrink-0">
+      <div className={`border-t border-[var(--border)] space-y-1.5 shrink-0 ${isCompact ? 'px-1.5 sm:px-2.5 py-2.5' : 'p-2.5'}`}>
         {!isCompact ? (
           <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-[var(--surface-subtle)] border border-[var(--border)]">
             <div className="flex items-center gap-2 min-w-0">
@@ -266,7 +266,7 @@ export const Layout: React.FC<LayoutProps> = ({
             onClick={onLogout}
             title={isCompact ? t('logout') : undefined}
             className={`flex items-center rounded-md text-xs font-medium text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer ${
-              isCompact ? 'justify-center w-9 h-8' : 'flex-1 gap-2 px-2.5 py-1.5'
+              isCompact ? 'justify-center w-8 h-8' : 'flex-1 gap-2 px-2.5 py-1.5'
             }`}
           >
             <LogOut className="w-3.5 h-3.5 shrink-0" />
@@ -298,7 +298,7 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Docked Windows 11 NavigationView Sidebar (auto-compact rail on narrow viewports) */}
       <aside
         className={`flex flex-col shrink-0 border-r border-[var(--border)] acrylic transition-[width] duration-180 ease-out ${
-          isCompact ? 'w-[56px] sm:w-[64px]' : 'w-[260px]'
+          isCompact ? 'w-[52px] sm:w-[64px]' : 'w-[260px]'
         }`}
       >
         {renderSidebarContent()}
@@ -307,7 +307,7 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Acrylic Header Bar */}
-        <header className="h-14 border-b border-[var(--border)] acrylic flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 lg:px-6 shrink-0 z-10">
+        <header className="h-14 border-b border-[var(--border)] acrylic flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-4 lg:px-6 shrink-0 z-10">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
             <activeNav.icon className="block w-4 h-4 text-[var(--accent)] shrink-0" />
             <h1 className="text-[14.5px] sm:text-[15px] font-semibold tracking-tight text-[var(--text)] truncate">
@@ -350,8 +350,8 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto main-scroll px-3 py-4 sm:px-4 sm:py-5 lg:px-7 lg:py-6">
-          <div className="max-w-7xl mx-auto space-y-5">{children}</div>
+        <main className="flex-1 overflow-y-auto overflow-x-hidden main-scroll px-2.5 py-3.5 sm:px-4 sm:py-5 lg:px-7 lg:py-6">
+          <div className="max-w-7xl mx-auto space-y-4 sm:space-y-5 min-w-0">{children}</div>
         </main>
       </div>
     </div>

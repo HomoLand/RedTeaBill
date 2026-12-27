@@ -227,10 +227,10 @@ export const LLMTab: React.FC<LLMTabProps> = ({
         </FormField>
         {isReusingSource ? (
           <FormField label={t('settings.llm.apiKeyReusedLabel')}>
-            <div className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-secondary)]">
-              <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+            <div className="min-h-9 py-1.5 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 text-[11.5px] text-[var(--text-secondary)]">
+              <span className="inline-flex items-center gap-1.5 min-w-[140px] sm:min-w-0 flex-1">
                 <Link2 className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                <span className="truncate">
+                <span className="min-w-0 break-words sm:truncate">
                   {boundSource
                     ? openaiMissingStdKey
                       ? t('settings.llm.openaiMissingShort', { name: boundSource.name })
@@ -247,7 +247,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               <button
                 type="button"
                 onClick={() => handleSourceChange('manual')}
-                className="text-[var(--accent)] hover:underline shrink-0 cursor-pointer whitespace-nowrap"
+                className="text-[var(--accent)] hover:underline shrink-0 cursor-pointer whitespace-nowrap ml-auto sm:ml-0"
               >
                 {t('settings.llm.useStandalone')}
               </button>
@@ -301,12 +301,12 @@ export const LLMTab: React.FC<LLMTabProps> = ({
       )}
 
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[11px] text-[var(--text-muted)]">
+        <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
           {isReusingSource
             ? t('settings.llm.footerReused')
             : t('settings.llm.footerManual')}
         </span>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
           <button
             type="button"
             onClick={testLLM}

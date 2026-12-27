@@ -116,3 +116,27 @@ func TestCalendarEventsDeduplicatesDomainSubscriptions(t *testing.T) {
 		t.Fatalf("expected non-duplicate domain event for other.org, got %#v", events[1])
 	}
 }
+
+func TestMonthlyCycleWindow(t *testing.T) {
+	cases := []struct {
+		resetDay int
+		now      string
+		wantS    string
+		wantE    string
+	}{
+		{1, "2026-12-27", "2026-12-01", "2026-12-31"},
+		{10, "2026-12-27", "2026-12-10", "2027-01-09"},
+		{10, "2026-12-05", "2026-11-10", "2026-12-09"},
+		{31, "2026-02-15", "2026-01-31", "2026-02-27"},
+		{31, "2024-02-15", "2024-01-31", "2024-02-28"},
+		{0, "2026-12-27", "2026-12-01", "2026-12-31"},
+	}
+	for _, tc := range cases {
+		now, _ := time.Parse("2006-01-02", tc.now)
+		s, e := MonthlyCycleWindow(tc.resetDay, now)
+		if s.Format("2006-01-02") != tc.wantS || e.Format("2006-01-02") != tc.wantE {
+			t.Errorf("MonthlyCycleWindow(%d, %s) = %s..%s, want %s..%s",
+				tc.resetDay, tc.now, s.Format("2006-01-02"), e.Format("2006-01-02"), tc.wantS, tc.wantE)
+		}
+	}
+}

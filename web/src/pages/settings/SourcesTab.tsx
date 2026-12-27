@@ -628,8 +628,8 @@ export const SourcesTab: React.FC<{
                         <GroupIcon className="w-4 h-4" />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-semibold text-sm truncate" title={src.name}>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                          <span className="font-semibold text-sm truncate max-w-full" title={src.name}>
                             {src.name}
                           </span>
                           <FluentBadge
@@ -711,8 +711,8 @@ export const SourcesTab: React.FC<{
                     </div>
                   )}
 
-                  <div className="mt-auto pt-2.5 border-t border-[var(--border)]/70 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="mt-auto pt-2.5 border-t border-[var(--border)]/70 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 shrink-0 sm:shrink sm:min-w-0">
                       {isErr && src.last_error ? (
                         <button
                           type="button"
@@ -755,12 +755,12 @@ export const SourcesTab: React.FC<{
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 xl:gap-1.5 shrink-0 ml-auto">
                       <button
                         type="button"
                         onClick={() => testCard(src)}
                         disabled={!!testingCardIds[src.id]}
-                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-2 xl:!px-2.5 !gap-1 text-xs whitespace-nowrap"
+                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-1.5 sm:!px-2 xl:!px-2.5 !gap-1 text-[11px] sm:text-xs whitespace-nowrap"
                         title={t('testConn')}
                       >
                         <Zap
@@ -772,7 +772,7 @@ export const SourcesTab: React.FC<{
                         type="button"
                         onClick={() => syncOne(src)}
                         disabled={!!syncingIds[src.id]}
-                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-2 xl:!px-2.5 !gap-1 text-xs whitespace-nowrap"
+                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-1.5 sm:!px-2 xl:!px-2.5 !gap-1 text-[11px] sm:text-xs whitespace-nowrap"
                         title={t('manualSync')}
                       >
                         <RefreshCw
@@ -829,12 +829,12 @@ export const SourcesTab: React.FC<{
         footer={
           selectedProvider ? (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {!editingSource && (
                   <button
                     type="button"
                     onClick={() => setSelectedProvider(null)}
-                    className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+                    className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs"
                   >
                     {t('settings.sources.back')}
                   </button>
@@ -843,7 +843,7 @@ export const SourcesTab: React.FC<{
                   type="button"
                   onClick={runTest}
                   disabled={testing}
-                  className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs"
                 >
                   <Zap
                     className={`w-3.5 h-3.5 ${testing ? 'animate-pulse text-amber-500' : ''}`}
@@ -851,11 +851,11 @@ export const SourcesTab: React.FC<{
                   {testing ? t('testing') : t('testConn')}
                 </button>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setWizardOpen(false)}
-                  className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs"
                 >
                   {t('cancel')}
                 </button>
@@ -863,7 +863,7 @@ export const SourcesTab: React.FC<{
                   type="submit"
                   form="source-wizard-form"
                   disabled={saving}
-                  className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+                  className="btn-primary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs"
                 >
                   {saving ? t('loading') : t('save')}
                 </button>
@@ -907,8 +907,8 @@ export const SourcesTab: React.FC<{
                   onClick={() => pickProvider(p)}
                   className="text-left h-full flex flex-col justify-between border border-[var(--border)] rounded-xl p-3.5 bg-[var(--surface-2)]/40 hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/30 transition-all cursor-pointer group"
                 >
-                  <div className="flex items-center justify-between gap-2 w-full">
-                    <div className="font-semibold text-sm group-hover:text-[var(--accent)] transition-colors">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 w-full">
+                    <div className="font-semibold text-sm group-hover:text-[var(--accent)] transition-colors min-w-[120px] sm:min-w-0 max-w-full break-words">
                       {providerDisplayName(p, isZh)}
                     </div>
                     <FluentBadge

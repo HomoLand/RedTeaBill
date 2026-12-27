@@ -490,7 +490,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
       subtitle={t('subs.llm.subtitle')}
       footer={
         step === 'input' ? (
-          <div className="flex w-full items-center justify-end gap-2">
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
@@ -519,7 +519,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
             >
               {t('subs.llm.back')}
             </button>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {singleDraft &&
                 singleDraft.execStatus !== 'saved' &&
                 (singleDraft.action === 'create_subscription' ||
@@ -675,7 +675,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                 )}
               </div>
             ) : (
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                 <span>{t('subs.llm.visionDisabled')}</span>
                 {text && (
                   <button

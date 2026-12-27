@@ -88,7 +88,7 @@ export const FXTab: React.FC<FXTabProps> = ({
         <table className={`w-full ${isAdmin ? 'min-w-[540px]' : 'min-w-[320px]'} text-xs`}>
           <thead className="bg-[var(--surface-2)] text-[var(--text-muted)]">
             <tr>
-              <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">
+              <th className="text-left px-3 sm:px-4 py-2.5 font-medium whitespace-nowrap">
                 {t('settings.fx.colCurrency')}
               </th>
               <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">
@@ -99,7 +99,7 @@ export const FXTab: React.FC<FXTabProps> = ({
                   <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">
                     {t('settings.fx.colOverride')}
                   </th>
-                  <th className="text-right px-4 py-2.5 font-medium whitespace-nowrap">
+                  <th className="text-right px-3 sm:px-4 py-2.5 font-medium whitespace-nowrap">
                     {t('settings.fx.colAction')}
                   </th>
                 </>
@@ -109,7 +109,7 @@ export const FXTab: React.FC<FXTabProps> = ({
           <tbody className="divide-y divide-[var(--border)]">
             {rates.map((r) => (
               <tr key={r.currency} className="hover:bg-[var(--surface-hover)] transition-colors">
-                <td className="px-4 py-2.5">
+                <td className="px-3 sm:px-4 py-2.5">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">{r.currency}</span>
                     {r.currency === 'RTB' && (
@@ -145,7 +145,7 @@ export const FXTab: React.FC<FXTabProps> = ({
                         }
                       />
                     </td>
-                    <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                    <td className="px-3 sm:px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => setOverride(r.currency, ovInputs[r.currency] || '')}

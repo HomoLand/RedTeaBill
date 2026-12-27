@@ -26,11 +26,11 @@ export const SectionCard: React.FC<SectionCardProps> = ({
   bodyClassName = '',
 }) => {
   return (
-    <section className={`card p-5 sm:p-6 space-y-4 ${className}`}>
+    <section className={`card p-3.5 sm:p-6 space-y-3.5 sm:space-y-4 min-w-0 ${className}`}>
       <div
-        className={`pb-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3 ${headerClassName}`}
+        className={`pb-3.5 sm:pb-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 ${headerClassName}`}
       >
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[150px] flex-1">
           <div className="flex items-center gap-2 min-w-0">
             {Icon && <Icon className="w-4 h-4 text-[var(--accent)] shrink-0" />}
             <h2 className="text-sm font-semibold text-[var(--text)] truncate">{title}</h2>
@@ -39,9 +39,9 @@ export const SectionCard: React.FC<SectionCardProps> = ({
             <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">{subtitle}</p>
           )}
         </div>
-        {action && <div className="shrink-0 flex items-center gap-2">{action}</div>}
+        {action && <div className="flex flex-wrap items-center gap-2 max-w-full">{action}</div>}
       </div>
-      <div className={bodyClassName}>{children}</div>
+      <div className={`min-w-0 ${bodyClassName}`}>{children}</div>
     </section>
   )
 }
@@ -77,7 +77,7 @@ export const KpiCard: React.FC<KpiCardProps> = ({
   onClick,
   className = '',
 }) => {
-  const baseClass = `card p-4 h-full flex flex-col justify-between gap-2 text-left w-full ${
+  const baseClass = `card p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2 text-left w-full min-w-0 ${
     onClick
       ? 'card-interactive cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60'
       : ''
@@ -85,13 +85,13 @@ export const KpiCard: React.FC<KpiCardProps> = ({
 
   const inner = (
     <>
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex items-start justify-between gap-2 min-w-0">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-xs font-medium text-[var(--text-muted)] truncate">{label}</span>
             {badge}
           </div>
-          <div className={`text-2xl font-bold tabular-nums tracking-tight leading-tight ${valueClassName}`}>
+          <div className={`text-xl sm:text-2xl font-bold tabular-nums tracking-tight leading-tight break-words ${valueClassName}`}>
             {value}
           </div>
         </div>
@@ -152,7 +152,7 @@ export function SegmentedControl<T extends string = string>({
   return (
     <div
       role="group"
-      className={`inline-flex items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/60 p-0.5 ${
+      className={`inline-flex items-center gap-0.5 max-w-full overflow-x-auto no-scrollbar rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/60 p-0.5 ${
         size === 'sm' ? 'h-7' : 'h-9'
       } ${className}`}
     >
@@ -164,7 +164,7 @@ export function SegmentedControl<T extends string = string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(item.value)}
-            className={`inline-flex items-center justify-center gap-1 h-full whitespace-nowrap rounded-md transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
+            className={`inline-flex shrink-0 items-center justify-center gap-1 h-full whitespace-nowrap rounded-md transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
               size === 'sm' ? 'px-2 text-[11.5px]' : 'px-3 text-xs'
             } ${
               active
@@ -215,7 +215,7 @@ export const FormField: React.FC<FormFieldProps> = ({
   className = '',
 }) => {
   return (
-    <div className={className}>
+    <div className={`min-w-0 ${className}`}>
       <label
         htmlFor={htmlFor}
         className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5"

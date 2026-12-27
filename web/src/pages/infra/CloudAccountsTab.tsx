@@ -1,5 +1,5 @@
 import React from 'react'
-import { Cloud, Settings2 } from 'lucide-react'
+import { Cloud, RefreshCw, Settings2 } from 'lucide-react'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { InfraSection, PageKey, SettingsSection } from '../../components/Layout'
@@ -11,12 +11,16 @@ const POST_PAID_PROVIDERS = new Set(['aws', 'gcp', 'azure', 'hetzner', 'cloudfla
 interface CloudAccountsTabProps {
   lang: Lang
   cloudAccounts: any[]
+  busy: boolean
+  onSync: () => void
   onNavigate: (p: PageKey, subTab?: SettingsSection | InfraSection) => void
 }
 
 export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
   lang,
   cloudAccounts,
+  busy,
+  onSync,
   onNavigate,
 }) => {
   const { t } = createTranslator(lang)
@@ -27,14 +31,25 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
       title={t('infra.cloud.title')}
       subtitle={t('infra.cloud.subtitle')}
       action={
-        <button
-          type="button"
-          onClick={() => onNavigate('settings', 'sources')}
-          className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
-        >
-          <Settings2 className="w-3.5 h-3.5" />
-          <span>{t('infra.cloud.manageSources')}</span>
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={() => onNavigate('settings', 'sources')}
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            <span>{t('infra.cloud.manageSources')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSync}
+            disabled={busy}
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+            <span>{t('infra.cloud.syncBtn')}</span>
+          </button>
+        </>
       }
     >
       {cloudAccounts.length === 0 ? (
@@ -80,7 +95,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
             return (
               <div
                 key={acc.id || `${acc.source_id}-${acc.account_name}`}
-                className="h-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-4 flex flex-col gap-3"
+                className="h-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4 flex flex-col gap-3 min-w-0"
               >
                 {/* Header */}
                 <div className="flex items-start justify-between gap-2 min-h-[38px]">
@@ -110,11 +125,11 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                       {t('infra.cloud.balance')}
                     </div>
                     {isPostPaidZero ? (
-                      <div className="text-base leading-6 font-semibold text-[var(--text-muted)] tabular-nums">
+                      <div className="text-sm sm:text-base leading-6 font-semibold text-[var(--text-muted)] tabular-nums">
                         —
                       </div>
                     ) : (
-                      <div className="text-base leading-6 font-bold text-emerald-600 dark:text-emerald-400 tabular-nums truncate">
+                      <div className="text-sm sm:text-base leading-6 font-bold text-emerald-600 dark:text-emerald-400 tabular-nums truncate">
                         {fmtMoney(balance, cur, lang)}
                       </div>
                     )}
@@ -153,7 +168,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                     <div className="text-[11px] leading-4 text-[var(--text-muted)]">
                       {t('infra.cloud.mtdSpend')}
                     </div>
-                    <div className="text-base leading-6 font-bold text-[var(--text)] tabular-nums truncate">
+                    <div className="text-sm sm:text-base leading-6 font-bold text-[var(--text)] tabular-nums truncate">
                       {fmtMoney(mtd, cur, lang)}
                     </div>
                     {creditsApplied > 0 ? (
@@ -199,7 +214,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                 {/* Traffic Package Quota */}
                 {hasTraffic && (
                   <div className="space-y-1 mt-auto pt-2">
-                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)] tabular-nums">
                       <span>{t('infra.cloud.trafficRemaining')}</span>
                       <span>
                         {remGB.toFixed(0)} / {totalGB.toFixed(0)} GB

@@ -35,7 +35,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -52,9 +52,9 @@ export const Modal: React.FC<ModalProps> = ({
           backgroundColor: 'var(--surface-dialog)',
           boxShadow: 'var(--shadow-28)',
         }}
-        className={`relative z-10 w-full ${maxWidth} max-h-[90vh] flex flex-col rounded-xl border border-[var(--border-strong)] backdrop-blur-2xl overflow-hidden animate-fluent-dialog`}
+        className={`relative z-10 w-full ${maxWidth} max-h-[92dvh] flex flex-col rounded-xl border border-[var(--border-strong)] backdrop-blur-2xl overflow-hidden animate-fluent-dialog`}
       >
-        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[var(--border)] shrink-0">
+        <div className="flex items-start justify-between gap-3 sm:gap-4 px-4 py-3 sm:px-5 sm:py-4 border-b border-[var(--border)] shrink-0">
           <div className="min-w-0">
             <h3 className="font-semibold text-[15px] leading-snug text-[var(--text)] truncate">
               {title}
@@ -75,10 +75,10 @@ export const Modal: React.FC<ModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5">{children}</div>
 
         {footer && (
-          <div className="px-5 py-3.5 border-t border-[var(--border)] bg-[var(--surface-subtle)] shrink-0 flex items-center justify-end gap-2">
+          <div className="px-4 py-3 sm:px-5 sm:py-3.5 border-t border-[var(--border)] bg-[var(--surface-subtle)] shrink-0 flex flex-wrap items-center justify-end gap-2">
             {footer}
           </div>
         )}

@@ -166,7 +166,7 @@ export const BillModal: React.FC<BillModalProps> = ({
       subtitle={t('bills.modal.subtitle')}
       maxWidth="max-w-xl"
       footer={
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}

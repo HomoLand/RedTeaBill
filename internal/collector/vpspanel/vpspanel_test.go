@@ -206,3 +206,41 @@ func TestVirtualizorCollect(t *testing.T) {
 		t.Fatalf("expected redacted error without credentials, got %v", err)
 	}
 }
+
+func TestVirtualizorFallbackTrafficModeAndResetDay(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		act := r.URL.Query().Get("act")
+		if act == "listvs" {
+			_, _ = w.Write([]byte(`{"vs":{"77":{"vpsid":"77","hostname":"tw-vz-01","used_bandwidth":"47.7","bandwidth":"1000","band_reset":"10"}}}`))
+			return
+		}
+		// Return error on act=bandwidth to force listvs fallback
+		http.Error(w, "endpoint disabled", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	vz := &Virtualizor{Client: srv.Client()}
+	res, err := vz.Collect(context.Background(), map[string]any{
+		"panel_url":      srv.URL + "/index.php",
+		"vendor_label":   "Nimbus",
+		"traffic_mode":   "both",
+		"sync_instances": true,
+	}, map[string]string{"api_key": "K", "api_pass": "P"})
+	if err != nil {
+		t.Fatalf("vz fallback collect: %v", err)
+	}
+	if len(res.Traffic) != 1 {
+		t.Fatalf("expected 1 traffic item, got %#v", res.Traffic)
+	}
+	tr := res.Traffic[0]
+	if tr.TrafficMode != "both" || math.Abs(tr.UsedGB-47.7) > 1e-6 || math.Abs(tr.QuotaGB-1000) > 1e-6 {
+		t.Fatalf("expected preserved traffic_mode=both on fallback, got %#v", tr)
+	}
+	if tr.PeriodStart == "" || tr.PeriodEnd == "" {
+		t.Fatalf("expected cycle PeriodStart/PeriodEnd derived from band_reset=10, got %#v", tr)
+	}
+	if len(res.Subscriptions) != 1 || res.Subscriptions[0].TrafficResetDay != 10 {
+		t.Fatalf("expected TrafficResetDay=10 on synced sub, got %#v", res.Subscriptions)
+	}
+}

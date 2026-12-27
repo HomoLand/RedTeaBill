@@ -304,7 +304,7 @@ spec:
           </FormField>
 
           {authCfg.sso?.mode === 'header' && (
-            <div className="sm:col-span-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <FormField label={t('settings.security.headerUser')}>
                 <input
                   className="input !h-9 !min-h-0"
@@ -346,7 +346,7 @@ spec:
           )}
 
           {authCfg.sso?.mode === 'oidc' && (
-            <div className="sm:col-span-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <FormField label={t('settings.security.displayName')}>
                 <input
                   className="input !h-9 !min-h-0"
@@ -446,7 +446,7 @@ spec:
           )}
 
           {(authCfg.sso?.mode === 'header' || authCfg.sso?.mode === 'oidc') && (
-            <div className="sm:col-span-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-4 space-y-3">
+            <div className="sm:col-span-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-3 sm:p-4 space-y-3">
               <FluentToggle
                 checked={Boolean(authCfg.sso?.auto_register)}
                 onChange={(checked) =>
@@ -475,7 +475,7 @@ spec:
             >
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                 <input
-                  className="input !h-9 !min-h-0 font-mono text-[11px] flex-1 min-w-0"
+                  className="input !h-9 !min-h-0 font-mono text-[11px] flex-1 min-w-[160px] sm:min-w-0"
                   type="password"
                   placeholder={
                     String(authCfg.metrics?.bearer_token || '').includes('****')
@@ -519,8 +519,8 @@ spec:
 
         {/* Single-border YAML code card */}
         <div className="rounded-lg border border-[var(--border)] overflow-hidden bg-[var(--surface-solid)]">
-          <div className="px-4 py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2.5">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-[160px] sm:min-w-0 max-w-full">
               <span className="font-semibold text-xs text-[var(--text)]">
                 {t('settings.security.snippetTitle')}
               </span>
@@ -547,19 +547,19 @@ spec:
               <Copy className="w-3 h-3" /> {t('settings.security.copyYaml')}
             </button>
           </div>
-          <pre className="p-4 text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">
+          <pre className="p-3 sm:p-4 text-[11px] sm:text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">
             {snippetTab === 'scrape' ? scrapeConfigYaml : serviceMonitorYaml}
           </pre>
         </div>
 
         <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[11px] text-[var(--text-muted)]">
+          <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
             {t('settings.security.authFooterHint')}
           </span>
           <button
             type="button"
             onClick={saveAuth}
-            className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0"
+            className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0 ml-auto"
           >
             {t('save')}
           </button>
@@ -698,11 +698,11 @@ spec:
             {tokens.map((tok) => (
               <div
                 key={tok.id}
-                className="px-4 py-3 flex items-center justify-between gap-3"
+                className="px-3.5 py-3 sm:px-4 flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2 sm:gap-3"
               >
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="font-medium text-[var(--text)]">{tok.name}</span>
-                  <span className="font-mono text-[var(--text-muted)]">
+                <div className="flex flex-wrap items-center gap-2 min-w-[150px] sm:min-w-0 flex-1">
+                  <span className="font-medium text-[var(--text)] break-all">{tok.name}</span>
+                  <span className="font-mono text-[var(--text-muted)] shrink-0">
                     {tok.token_prefix}...
                   </span>
                   {tok.revoked_at && (
@@ -715,7 +715,7 @@ spec:
                   <button
                     type="button"
                     onClick={() => setRevokeTarget(tok)}
-                    className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10 shrink-0"
+                    className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10 shrink-0 ml-auto sm:ml-0"
                     title={t('settings.security.revokeTitle')}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -728,8 +728,8 @@ spec:
 
         {/* Per-user billing & quota Prometheus scrape snippet */}
         <div className="rounded-lg border border-[var(--border)] overflow-hidden bg-[var(--surface-solid)]">
-          <div className="px-4 py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2.5">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-[160px] sm:min-w-0 max-w-full">
               <span className="font-semibold text-xs text-[var(--text)]">
                 {t('settings.security.userMetricsSnippetTitle')}
               </span>
@@ -756,10 +756,10 @@ spec:
               <Copy className="w-3 h-3" /> {t('settings.security.copyYaml')}
             </button>
           </div>
-          <div className="px-4 pt-3 text-[11px] text-[var(--text-muted)]">
+          <div className="px-3 sm:px-4 pt-3 text-[11px] text-[var(--text-muted)]">
             {t('settings.security.userMetricsSnippetHint')}
           </div>
-          <pre className="p-4 pt-2.5 text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">
+          <pre className="p-3 sm:p-4 pt-2.5 text-[11px] sm:text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">
             {userSnippetTab === 'scrape' ? userScrapeConfigYaml : userServiceMonitorYaml}
           </pre>
         </div>
