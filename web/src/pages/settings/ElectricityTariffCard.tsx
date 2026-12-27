@@ -208,7 +208,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
               <input
                 className="input !h-9 !min-h-0 tabular-nums"
                 type="number"
-                step="0.01"
+                step="any"
                 min="0"
                 value={tariff.flat_rate}
                 onChange={(e) =>
@@ -252,7 +252,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                     <input
                       className="input !h-9 !min-h-0 min-w-0 tabular-nums"
                       type="number"
-                      step="1"
+                      step="any"
                       min="0"
                       placeholder={t('settings.tariff.unlimitedPlaceholder')}
                       value={tier.up_to_kwh}
@@ -265,7 +265,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                     <input
                       className="input !h-9 !min-h-0 min-w-0 tabular-nums"
                       type="number"
-                      step="0.01"
+                      step="any"
                       min="0"
                       placeholder={t('settings.tariff.ratePlaceholder')}
                       value={tier.rate}
@@ -300,7 +300,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                       <input
                         className="input !h-9 !min-h-0 tabular-nums"
                         type="number"
-                        step="1"
+                        step="any"
                         min="0"
                         value={tariff.ytd_base_kwh ?? 0}
                         onChange={(e) =>

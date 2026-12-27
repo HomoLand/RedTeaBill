@@ -67,7 +67,7 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		if q != "" {
-			hay := strings.ToLower(it.Name + " " + it.Vendor + " " + it.LinkedEntity + " " + it.Notes + " " + strings.Join(it.Tags, " "))
+			hay := strings.ToLower(it.Name + " " + it.Vendor + " " + it.LinkedEntity + " " + it.PrometheusNode + " " + it.Notes + " " + strings.Join(it.Tags, " "))
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -289,14 +289,14 @@ func (s *Server) handleExportSubscriptions(w http.ResponseWriter, r *http.Reques
 	if format == "csv" {
 		var buf bytes.Buffer
 		cw := csv.NewWriter(&buf)
-		_ = cw.Write([]string{"name", "category", "vendor", "billing_type", "currency", "amount", "billing_cycle", "custom_cycle_months", "next_renewal_date", "auto_renew", "status", "linked_entity", "traffic_quota_gb", "traffic_reset_day", "traffic_mode", "tags", "notes"})
+		_ = cw.Write([]string{"name", "category", "vendor", "billing_type", "currency", "amount", "billing_cycle", "custom_cycle_months", "next_renewal_date", "auto_renew", "status", "linked_entity", "prometheus_node", "traffic_quota_gb", "traffic_reset_day", "traffic_mode", "tags", "notes"})
 		for _, it := range items {
 			_ = cw.Write([]string{
 				csvCell(it.Name), csvCell(it.Category), csvCell(it.Vendor), csvCell(it.BillingType), csvCell(it.Currency),
 				strconv.FormatFloat(it.Amount, 'f', 2, 64),
 				csvCell(it.BillingCycle), strconv.Itoa(it.CustomCycleMonths),
 				csvCell(it.NextRenewalDate), strconv.FormatBool(it.AutoRenew), csvCell(it.Status),
-				csvCell(it.LinkedEntity), strconv.FormatFloat(it.TrafficQuotaGB, 'f', 2, 64),
+				csvCell(it.LinkedEntity), csvCell(it.PrometheusNode), strconv.FormatFloat(it.TrafficQuotaGB, 'f', 2, 64),
 				strconv.Itoa(it.TrafficResetDay), csvCell(it.TrafficMode),
 				csvCell(strings.Join(it.Tags, ";")), csvCell(it.Notes),
 			})
@@ -410,6 +410,7 @@ func parseSubscriptionsCSV(raw string) ([]db.Subscription, error) {
 			AutoRenew:         ar,
 			Status:            col(row, "status"),
 			LinkedEntity:      col(row, "linked_entity"),
+			PrometheusNode:    col(row, "prometheus_node"),
 			TrafficQuotaGB:    tq,
 			TrafficResetDay:   rd,
 			TrafficMode:       col(row, "traffic_mode"),

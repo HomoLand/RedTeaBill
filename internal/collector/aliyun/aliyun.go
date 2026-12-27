@@ -624,23 +624,23 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				}
 				quotaGB := inst.ResourceSpec.Flow
 				usedGB := math.Round(usageByID[id]*100) / 100
+				displayName := swasNames[id]
+				if displayName == "" {
+					displayName = bssNames[id]
+				}
+				if displayName == "" {
+					displayName = id
+				}
+				traffic = append(traffic, collector.TrafficQuotaItem{
+					ServerID:    id,
+					ServerName:  displayName,
+					UsedGB:      usedGB,
+					QuotaGB:     math.Round(quotaGB*100) / 100, // 0 means unlimited / bandwidth-billed
+					TrafficMode: "both",
+					PeriodStart: pStart,
+					PeriodEnd:   pEnd,
+				})
 				if quotaGB > 0 {
-					displayName := swasNames[id]
-					if displayName == "" {
-						displayName = bssNames[id]
-					}
-					if displayName == "" {
-						displayName = id
-					}
-					traffic = append(traffic, collector.TrafficQuotaItem{
-						ServerID:    id,
-						ServerName:  displayName,
-						UsedGB:      usedGB,
-						QuotaGB:     math.Round(quotaGB*100) / 100,
-						TrafficMode: "both",
-						PeriodStart: pStart,
-						PeriodEnd:   pEnd,
-					})
 					res.TrafficTotalGB += quotaGB
 					res.TrafficRemainingGB += math.Max(0, quotaGB-usedGB)
 				}

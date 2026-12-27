@@ -44,6 +44,7 @@ export interface SubscriptionItem {
   auto_renew: boolean
   status: string
   linked_entity: string
+  prometheus_node?: string
   traffic_quota_gb: number
   traffic_reset_day: number
   traffic_mode: string
@@ -113,6 +114,7 @@ export interface SubFormState {
   auto_renew: boolean
   status: string
   linked_entity: string
+  prometheus_node: string
   traffic_quota_gb: string | number
   traffic_reset_day: string | number
   traffic_mode: string
@@ -344,6 +346,7 @@ export function createEmptySubForm(): SubFormState {
     auto_renew: true,
     status: 'active',
     linked_entity: '',
+    prometheus_node: '',
     traffic_quota_gb: 0,
     traffic_reset_day: 1,
     traffic_mode: 'both',

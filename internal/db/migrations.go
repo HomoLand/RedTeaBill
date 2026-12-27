@@ -13,6 +13,7 @@ type sqlExecutor interface {
 
 type migration struct {
 	version    int
+	driver     string // "" = all drivers, "postgres" = PostgreSQL only
 	statements []string
 }
 
@@ -58,8 +59,8 @@ var migrations = []migration{
 			)`,
 			`CREATE TABLE IF NOT EXISTS exchange_rates (
 				currency TEXT PRIMARY KEY,
-				rate_to_usd REAL NOT NULL,
-				manual_override REAL,
+				rate_to_usd DOUBLE PRECISION NOT NULL,
+				manual_override DOUBLE PRECISION,
 				is_override INTEGER NOT NULL DEFAULT 0,
 				updated_at TEXT NOT NULL
 			)`,
@@ -84,15 +85,15 @@ var migrations = []migration{
 				source_id TEXT NOT NULL,
 				provider TEXT NOT NULL,
 				account_name TEXT NOT NULL,
-				balance REAL NOT NULL DEFAULT 0,
-				cash_balance REAL NOT NULL DEFAULT 0,
-				credit_balance REAL NOT NULL DEFAULT 0,
-				credits_applied REAL NOT NULL DEFAULT 0,
-				mtd_spend REAL NOT NULL DEFAULT 0,
+				balance DOUBLE PRECISION NOT NULL DEFAULT 0,
+				cash_balance DOUBLE PRECISION NOT NULL DEFAULT 0,
+				credit_balance DOUBLE PRECISION NOT NULL DEFAULT 0,
+				credits_applied DOUBLE PRECISION NOT NULL DEFAULT 0,
+				mtd_spend DOUBLE PRECISION NOT NULL DEFAULT 0,
 				currency TEXT NOT NULL DEFAULT 'USD',
 				services_json TEXT NOT NULL DEFAULT '[]',
-				traffic_remaining_gb REAL NOT NULL DEFAULT 0,
-				traffic_total_gb REAL NOT NULL DEFAULT 0,
+				traffic_remaining_gb DOUBLE PRECISION NOT NULL DEFAULT 0,
+				traffic_total_gb DOUBLE PRECISION NOT NULL DEFAULT 0,
 				extra_json TEXT NOT NULL DEFAULT '{}',
 				synced_at TEXT NOT NULL
 			)`,
@@ -113,8 +114,8 @@ var migrations = []migration{
 				source_id TEXT NOT NULL,
 				provider TEXT NOT NULL,
 				account_name TEXT NOT NULL,
-				remaining_balance REAL NOT NULL DEFAULT 0,
-				total_usage REAL NOT NULL DEFAULT 0,
+				remaining_balance DOUBLE PRECISION NOT NULL DEFAULT 0,
+				total_usage DOUBLE PRECISION NOT NULL DEFAULT 0,
 				currency TEXT NOT NULL DEFAULT 'USD',
 				extra_json TEXT NOT NULL DEFAULT '{}',
 				synced_at TEXT NOT NULL
@@ -127,14 +128,14 @@ var migrations = []migration{
 				vendor TEXT NOT NULL DEFAULT '',
 				billing_type TEXT NOT NULL DEFAULT 'fixed',
 				currency TEXT NOT NULL DEFAULT 'CNY',
-				amount REAL NOT NULL DEFAULT 0,
+				amount DOUBLE PRECISION NOT NULL DEFAULT 0,
 				billing_cycle TEXT NOT NULL DEFAULT 'monthly',
 				custom_cycle_months INTEGER NOT NULL DEFAULT 1,
 				next_renewal_date TEXT NOT NULL DEFAULT '',
 				auto_renew INTEGER NOT NULL DEFAULT 1,
 				status TEXT NOT NULL DEFAULT 'active',
 				linked_entity TEXT NOT NULL DEFAULT '',
-				traffic_quota_gb REAL NOT NULL DEFAULT 0,
+				traffic_quota_gb DOUBLE PRECISION NOT NULL DEFAULT 0,
 				traffic_reset_day INTEGER NOT NULL DEFAULT 1,
 				traffic_mode TEXT NOT NULL DEFAULT 'both',
 				tags_json TEXT NOT NULL DEFAULT '[]',
@@ -153,17 +154,17 @@ var migrations = []migration{
 				paid_date TEXT NOT NULL DEFAULT '',
 				period_start TEXT NOT NULL DEFAULT '',
 				period_end TEXT NOT NULL DEFAULT '',
-				list_amount REAL NOT NULL DEFAULT 0,
-				discount_amount REAL NOT NULL DEFAULT 0,
-				paid_amount REAL NOT NULL DEFAULT 0,
+				list_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+				discount_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+				paid_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
 				currency TEXT NOT NULL DEFAULT 'CNY',
-				base_amount REAL NOT NULL DEFAULT 0,
+				base_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
 				base_currency TEXT NOT NULL DEFAULT 'CNY',
-				fx_rate REAL NOT NULL DEFAULT 1,
+				fx_rate DOUBLE PRECISION NOT NULL DEFAULT 1,
 				fx_source TEXT NOT NULL DEFAULT 'auto',
 				promo_note TEXT NOT NULL DEFAULT '',
 				notes TEXT NOT NULL DEFAULT '',
-				usage_kwh REAL NOT NULL DEFAULT 0,
+				usage_kwh DOUBLE PRECISION NOT NULL DEFAULT 0,
 				created_at TEXT NOT NULL
 			)`,
 			`CREATE INDEX IF NOT EXISTS idx_bills_paid_date ON bills(paid_date DESC, created_at DESC)`,
@@ -172,9 +173,9 @@ var migrations = []migration{
 				id TEXT PRIMARY KEY,
 				subscription_id TEXT NOT NULL,
 				node_name TEXT NOT NULL,
-				used_gb REAL NOT NULL DEFAULT 0,
-				quota_gb REAL NOT NULL DEFAULT 0,
-				percent_used REAL NOT NULL DEFAULT 0,
+				used_gb DOUBLE PRECISION NOT NULL DEFAULT 0,
+				quota_gb DOUBLE PRECISION NOT NULL DEFAULT 0,
+				percent_used DOUBLE PRECISION NOT NULL DEFAULT 0,
 				period_start TEXT NOT NULL,
 				period_end TEXT NOT NULL,
 				synced_at TEXT NOT NULL,
@@ -189,9 +190,9 @@ var migrations = []migration{
 				server_id TEXT NOT NULL,
 				server_name TEXT NOT NULL,
 				hostname TEXT NOT NULL DEFAULT '',
-				used_gb REAL NOT NULL DEFAULT 0,
-				quota_gb REAL NOT NULL DEFAULT 0,
-				percent_used REAL NOT NULL DEFAULT 0,
+				used_gb DOUBLE PRECISION NOT NULL DEFAULT 0,
+				quota_gb DOUBLE PRECISION NOT NULL DEFAULT 0,
+				percent_used DOUBLE PRECISION NOT NULL DEFAULT 0,
 				period_start TEXT NOT NULL DEFAULT '',
 				period_end TEXT NOT NULL DEFAULT '',
 				synced_at TEXT NOT NULL
@@ -200,10 +201,10 @@ var migrations = []migration{
 			`CREATE TABLE IF NOT EXISTS monthly_spend_history (
 				month TEXT PRIMARY KEY,
 				currency TEXT NOT NULL DEFAULT 'CNY',
-				fixed_amount REAL NOT NULL DEFAULT 0,
-				cloud_amount REAL NOT NULL DEFAULT 0,
-				electricity_amount REAL NOT NULL DEFAULT 0,
-				total_amount REAL NOT NULL DEFAULT 0,
+				fixed_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+				cloud_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+				electricity_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+				total_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
 				updated_at TEXT NOT NULL
 			)`,
 			`CREATE TABLE IF NOT EXISTS notification_channels (
@@ -292,10 +293,10 @@ var migrations = []migration{
 				user_id TEXT NOT NULL DEFAULT '',
 				month TEXT NOT NULL,
 				currency TEXT NOT NULL DEFAULT 'CNY',
-				fixed_amount REAL NOT NULL DEFAULT 0,
-				cloud_amount REAL NOT NULL DEFAULT 0,
-				electricity_amount REAL NOT NULL DEFAULT 0,
-				total_amount REAL NOT NULL DEFAULT 0,
+				fixed_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+				cloud_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+				electricity_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+				total_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
 				updated_at TEXT NOT NULL,
 				PRIMARY KEY (user_id, month)
 			)`,
@@ -327,6 +328,56 @@ var migrations = []migration{
 			`CREATE INDEX IF NOT EXISTS idx_panel_traffic_user ON panel_traffic_snapshots(user_id, percent_used DESC)`,
 			`CREATE INDEX IF NOT EXISTS idx_channels_user ON notification_channels(user_id, created_at)`,
 			`CREATE INDEX IF NOT EXISTS idx_alert_logs_user ON alert_logs(user_id, created_at DESC)`,
+		},
+	},
+	{
+		version: 4,
+		statements: []string{
+			`ALTER TABLE subscriptions ADD COLUMN prometheus_node TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		version: 5,
+		driver:  "postgres",
+		statements: []string{
+			`SET LOCAL extra_float_digits = 1`,
+			`ALTER TABLE exchange_rates
+				ALTER COLUMN rate_to_usd TYPE DOUBLE PRECISION USING rate_to_usd::text::double precision,
+				ALTER COLUMN manual_override TYPE DOUBLE PRECISION USING manual_override::text::double precision`,
+			`ALTER TABLE cloud_snapshots
+				ALTER COLUMN balance TYPE DOUBLE PRECISION USING balance::text::double precision,
+				ALTER COLUMN cash_balance TYPE DOUBLE PRECISION USING cash_balance::text::double precision,
+				ALTER COLUMN credit_balance TYPE DOUBLE PRECISION USING credit_balance::text::double precision,
+				ALTER COLUMN credits_applied TYPE DOUBLE PRECISION USING credits_applied::text::double precision,
+				ALTER COLUMN mtd_spend TYPE DOUBLE PRECISION USING mtd_spend::text::double precision,
+				ALTER COLUMN traffic_remaining_gb TYPE DOUBLE PRECISION USING traffic_remaining_gb::text::double precision,
+				ALTER COLUMN traffic_total_gb TYPE DOUBLE PRECISION USING traffic_total_gb::text::double precision`,
+			`ALTER TABLE ai_credit_snapshots
+				ALTER COLUMN remaining_balance TYPE DOUBLE PRECISION USING remaining_balance::text::double precision,
+				ALTER COLUMN total_usage TYPE DOUBLE PRECISION USING total_usage::text::double precision`,
+			`ALTER TABLE subscriptions
+				ALTER COLUMN amount TYPE DOUBLE PRECISION USING amount::text::double precision,
+				ALTER COLUMN traffic_quota_gb TYPE DOUBLE PRECISION USING traffic_quota_gb::text::double precision`,
+			`ALTER TABLE bills
+				ALTER COLUMN list_amount TYPE DOUBLE PRECISION USING list_amount::text::double precision,
+				ALTER COLUMN discount_amount TYPE DOUBLE PRECISION USING discount_amount::text::double precision,
+				ALTER COLUMN paid_amount TYPE DOUBLE PRECISION USING paid_amount::text::double precision,
+				ALTER COLUMN base_amount TYPE DOUBLE PRECISION USING base_amount::text::double precision,
+				ALTER COLUMN fx_rate TYPE DOUBLE PRECISION USING fx_rate::text::double precision,
+				ALTER COLUMN usage_kwh TYPE DOUBLE PRECISION USING usage_kwh::text::double precision`,
+			`ALTER TABLE vps_traffic_snapshots
+				ALTER COLUMN used_gb TYPE DOUBLE PRECISION USING used_gb::text::double precision,
+				ALTER COLUMN quota_gb TYPE DOUBLE PRECISION USING quota_gb::text::double precision,
+				ALTER COLUMN percent_used TYPE DOUBLE PRECISION USING percent_used::text::double precision`,
+			`ALTER TABLE panel_traffic_snapshots
+				ALTER COLUMN used_gb TYPE DOUBLE PRECISION USING used_gb::text::double precision,
+				ALTER COLUMN quota_gb TYPE DOUBLE PRECISION USING quota_gb::text::double precision,
+				ALTER COLUMN percent_used TYPE DOUBLE PRECISION USING percent_used::text::double precision`,
+			`ALTER TABLE monthly_spend_history
+				ALTER COLUMN fixed_amount TYPE DOUBLE PRECISION USING fixed_amount::text::double precision,
+				ALTER COLUMN cloud_amount TYPE DOUBLE PRECISION USING cloud_amount::text::double precision,
+				ALTER COLUMN electricity_amount TYPE DOUBLE PRECISION USING electricity_amount::text::double precision,
+				ALTER COLUMN total_amount TYPE DOUBLE PRECISION USING total_amount::text::double precision`,
 		},
 	},
 }
@@ -369,10 +420,12 @@ func (d *DB) Migrate(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("begin migration v%d tx: %w", m.version, err)
 		}
-		for _, stmt := range m.statements {
-			if _, err := tx.ExecContext(ctx, d.Rebind(stmt)); err != nil {
-				_ = tx.Rollback()
-				return fmt.Errorf("migration v%d statement failed: %w\nSQL: %s", m.version, err, stmt)
+		if m.driver == "" || m.driver == d.Driver {
+			for _, stmt := range m.statements {
+				if _, err := tx.ExecContext(ctx, d.Rebind(stmt)); err != nil {
+					_ = tx.Rollback()
+					return fmt.Errorf("migration v%d statement failed: %w\nSQL: %s", m.version, err, stmt)
+				}
 			}
 		}
 		if _, err := tx.ExecContext(ctx, d.Rebind(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`), m.version, now); err != nil {

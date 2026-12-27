@@ -104,11 +104,13 @@ func TestAliyunSWASTrafficAndClassification(t *testing.T) {
 			]}}`))
 		case "ListInstances":
 			_, _ = w.Write([]byte(`{"Instances":[
-				{"InstanceId":"b8b54402ff2e4a81a1","InstanceName":"hz-swas-web","RegionId":"cn-hangzhou","CreationTime":"2026-04-10T06:00:00Z","ExpiredTime":"2027-04-10T16:00:00Z","ResourceSpec":{"Flow":1024}}
+				{"InstanceId":"b8b54402ff2e4a81a1","InstanceName":"hz-swas-web","RegionId":"cn-hangzhou","CreationTime":"2026-04-10T06:00:00Z","ExpiredTime":"2027-04-10T16:00:00Z","ResourceSpec":{"Flow":1024}},
+				{"InstanceId":"swas-unmetered-1","InstanceName":"sh-swas-200m","RegionId":"cn-hangzhou","CreationTime":"2026-04-12T06:00:00Z","ExpiredTime":"2027-04-12T16:00:00Z","ResourceSpec":{"Flow":0}}
 			]}`))
 		case "ListInstancesTrafficPackages":
 			_, _ = w.Write([]byte(`{"InstanceTrafficPackageUsages":[
-				{"InstanceId":"b8b54402ff2e4a81a1","TrafficUsed":107374182400,"TrafficOverflow":5368709120}
+				{"InstanceId":"b8b54402ff2e4a81a1","TrafficUsed":107374182400,"TrafficOverflow":5368709120},
+				{"InstanceId":"swas-unmetered-1","TrafficUsed":21474836480,"TrafficOverflow":0}
 			]}`))
 		case "QueryDomainList":
 			_, _ = w.Write([]byte(`{"Data":{"Domain":[{"DomainName":"ali-test.cn","ExpirationDate":"2027-09-01 00:00:00"}]}}`))
@@ -132,15 +134,18 @@ func TestAliyunSWASTrafficAndClassification(t *testing.T) {
 	if math.Abs(res.Cloud.TrafficTotalGB-1224) > 0.01 || math.Abs(res.Cloud.TrafficRemainingGB-1069) > 0.01 {
 		t.Fatalf("unexpected combined traffic totals: total=%.2f rem=%.2f", res.Cloud.TrafficTotalGB, res.Cloud.TrafficRemainingGB)
 	}
-	if len(res.Traffic) != 1 || res.Traffic[0].ServerID != "b8b54402ff2e4a81a1" || res.Traffic[0].ServerName != "hz-swas-web" || res.Traffic[0].TrafficMode != "both" || math.Abs(res.Traffic[0].UsedGB-105) > 0.01 || math.Abs(res.Traffic[0].QuotaGB-1024) > 0.01 {
+	if len(res.Traffic) != 2 || res.Traffic[0].ServerID != "b8b54402ff2e4a81a1" || res.Traffic[0].ServerName != "hz-swas-web" || res.Traffic[0].TrafficMode != "both" || math.Abs(res.Traffic[0].UsedGB-105) > 0.01 || math.Abs(res.Traffic[0].QuotaGB-1024) > 0.01 {
 		t.Fatalf("unexpected SWAS traffic snapshot: %#v", res.Traffic)
+	}
+	if res.Traffic[1].ServerID != "swas-unmetered-1" || res.Traffic[1].ServerName != "sh-swas-200m" || res.Traffic[1].QuotaGB != 0 || math.Abs(res.Traffic[1].UsedGB-20) > 0.01 {
+		t.Fatalf("expected unlimited SWAS traffic snapshot (quota=0, used=20), got: %#v", res.Traffic[1])
 	}
 	if res.SkipTrafficReplace {
 		t.Fatalf("expected SkipTrafficReplace=false")
 	}
-	// domain, 2025 expired package, and Released instance skipped; recently overdue (5d) instance kept
-	if len(res.Subscriptions) != 5 {
-		t.Fatalf("expected 5 subscriptions (domain/expired/released skipped, grace kept), got %d: %#v", len(res.Subscriptions), res.Subscriptions)
+	// domain, 2025 expired package, and Released instance skipped; recently overdue (5d) & unlimited SWAS kept
+	if len(res.Subscriptions) != 6 {
+		t.Fatalf("expected 6 subscriptions (domain/expired/released skipped, grace & unmetered SWAS kept), got %d: %#v", len(res.Subscriptions), res.Subscriptions)
 	}
 	byKey := map[string]struct {
 		name, cat, cycle string

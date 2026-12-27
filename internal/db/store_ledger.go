@@ -40,7 +40,7 @@ func hydrateTags(s *Subscription) {
 
 func (d *DB) ListSubscriptions(ctx context.Context, userID string) ([]Subscription, error) {
 	rows, err := d.Query(ctx, `SELECT id, user_id, name, category, vendor, billing_type, currency, amount, billing_cycle,
-		custom_cycle_months, next_renewal_date, auto_renew, status, linked_entity, traffic_quota_gb,
+		custom_cycle_months, next_renewal_date, auto_renew, status, linked_entity, prometheus_node, traffic_quota_gb,
 		traffic_reset_day, traffic_mode, tags_json, notes, external_ref, created_at, updated_at
 		FROM subscriptions WHERE user_id = ? ORDER BY CASE WHEN next_renewal_date = '' THEN 1 ELSE 0 END, next_renewal_date ASC, name ASC`, userID)
 	if err != nil {
@@ -52,7 +52,7 @@ func (d *DB) ListSubscriptions(ctx context.Context, userID string) ([]Subscripti
 		var s Subscription
 		var ar int
 		if err := rows.Scan(&s.ID, &s.UserID, &s.Name, &s.Category, &s.Vendor, &s.BillingType, &s.Currency, &s.Amount,
-			&s.BillingCycle, &s.CustomCycleMonths, &s.NextRenewalDate, &ar, &s.Status, &s.LinkedEntity,
+			&s.BillingCycle, &s.CustomCycleMonths, &s.NextRenewalDate, &ar, &s.Status, &s.LinkedEntity, &s.PrometheusNode,
 			&s.TrafficQuotaGB, &s.TrafficResetDay, &s.TrafficMode, &s.TagsJSON, &s.Notes, &s.ExternalRef, &s.CreatedAt, &s.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -67,11 +67,11 @@ func (d *DB) GetSubscription(ctx context.Context, userID, id string) (*Subscript
 	var s Subscription
 	var ar int
 	err := d.QueryRow(ctx, `SELECT id, user_id, name, category, vendor, billing_type, currency, amount, billing_cycle,
-		custom_cycle_months, next_renewal_date, auto_renew, status, linked_entity, traffic_quota_gb,
+		custom_cycle_months, next_renewal_date, auto_renew, status, linked_entity, prometheus_node, traffic_quota_gb,
 		traffic_reset_day, traffic_mode, tags_json, notes, external_ref, created_at, updated_at
 		FROM subscriptions WHERE id = ? AND user_id = ?`, id, userID).
 		Scan(&s.ID, &s.UserID, &s.Name, &s.Category, &s.Vendor, &s.BillingType, &s.Currency, &s.Amount,
-			&s.BillingCycle, &s.CustomCycleMonths, &s.NextRenewalDate, &ar, &s.Status, &s.LinkedEntity,
+			&s.BillingCycle, &s.CustomCycleMonths, &s.NextRenewalDate, &ar, &s.Status, &s.LinkedEntity, &s.PrometheusNode,
 			&s.TrafficQuotaGB, &s.TrafficResetDay, &s.TrafficMode, &s.TagsJSON, &s.Notes, &s.ExternalRef, &s.CreatedAt, &s.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -115,11 +115,11 @@ func (d *DB) CreateSubscription(ctx context.Context, s *Subscription) error {
 	s.UpdatedAt = now
 	_, err := d.Exec(ctx, `INSERT INTO subscriptions
 		(id, user_id, name, category, vendor, billing_type, currency, amount, billing_cycle, custom_cycle_months,
-		next_renewal_date, auto_renew, status, linked_entity, traffic_quota_gb, traffic_reset_day,
+		next_renewal_date, auto_renew, status, linked_entity, prometheus_node, traffic_quota_gb, traffic_reset_day,
 		traffic_mode, tags_json, notes, external_ref, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, s.UserID, s.Name, s.Category, s.Vendor, s.BillingType, s.Currency, s.Amount, s.BillingCycle,
-		s.CustomCycleMonths, s.NextRenewalDate, boolToInt(s.AutoRenew), s.Status, s.LinkedEntity,
+		s.CustomCycleMonths, s.NextRenewalDate, boolToInt(s.AutoRenew), s.Status, s.LinkedEntity, s.PrometheusNode,
 		s.TrafficQuotaGB, s.TrafficResetDay, s.TrafficMode, s.TagsJSON, s.Notes, s.ExternalRef, s.CreatedAt, s.UpdatedAt)
 	return err
 }
@@ -139,12 +139,12 @@ func (d *DB) UpdateSubscription(ctx context.Context, s *Subscription) error {
 	_, err := d.Exec(ctx, `UPDATE subscriptions SET
 		name = ?, category = ?, vendor = ?, billing_type = ?, currency = ?, amount = ?,
 		billing_cycle = ?, custom_cycle_months = ?, next_renewal_date = ?, auto_renew = ?,
-		status = ?, linked_entity = ?, traffic_quota_gb = ?, traffic_reset_day = ?,
+		status = ?, linked_entity = ?, prometheus_node = ?, traffic_quota_gb = ?, traffic_reset_day = ?,
 		traffic_mode = ?, tags_json = ?, notes = ?, external_ref = ?, updated_at = ?
 		WHERE id = ? AND user_id = ?`,
 		s.Name, s.Category, s.Vendor, s.BillingType, s.Currency, s.Amount,
 		s.BillingCycle, s.CustomCycleMonths, s.NextRenewalDate, boolToInt(s.AutoRenew),
-		s.Status, s.LinkedEntity, s.TrafficQuotaGB, s.TrafficResetDay,
+		s.Status, s.LinkedEntity, s.PrometheusNode, s.TrafficQuotaGB, s.TrafficResetDay,
 		s.TrafficMode, s.TagsJSON, s.Notes, s.ExternalRef, s.UpdatedAt, s.ID, s.UserID)
 	return err
 }

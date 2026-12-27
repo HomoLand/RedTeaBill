@@ -68,7 +68,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           <input
             className="input !h-9 !min-h-0 tabular-nums"
             type="number"
-            step="10"
+            step="any"
             min="0"
             value={general.monthly_budget}
             onChange={(e) =>
@@ -83,7 +83,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           <input
             className="input !h-9 !min-h-0 tabular-nums disabled:opacity-60"
             type="number"
-            step="0.5"
+            step="any"
             min="0.1"
             disabled={!isAdmin}
             value={general.redtea_unit_price_cny ?? 4}

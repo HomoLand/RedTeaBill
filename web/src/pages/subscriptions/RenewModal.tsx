@@ -147,7 +147,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
               <input
                 className="input tabular-nums"
                 type="number"
-                step="0.01"
+                step="any"
                 min="0"
                 value={form.list_amount}
                 onChange={(e) => handleListChange(e.target.value)}
@@ -157,7 +157,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
               <input
                 className="input tabular-nums"
                 type="number"
-                step="0.01"
+                step="any"
                 min="0"
                 value={form.discount_amount}
                 onChange={(e) => handleDiscountChange(e.target.value)}
@@ -167,7 +167,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
               <input
                 className="input tabular-nums font-semibold"
                 type="number"
-                step="0.01"
+                step="any"
                 min="0"
                 value={form.paid_amount}
                 onChange={(e) => handlePaidChange(e.target.value)}
@@ -201,7 +201,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                   <input
                     className="input h-8 tabular-nums text-xs font-semibold"
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     value={baseAmount}
                     onChange={(e) => handleBaseAmountChange(e.target.value)}

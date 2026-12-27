@@ -442,7 +442,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 <FormField label={t('subs.llm.preview.amount')}>
                   <input
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.amount}
@@ -518,7 +518,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 <FormField label={t('bills.modal.listAmount')}>
                   <input
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.listAmount}
@@ -529,7 +529,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 <FormField label={t('bills.modal.discount')}>
                   <input
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.discountAmount}
@@ -540,7 +540,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 <FormField label={t('bills.modal.paidAmount')}>
                   <input
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.paidAmount}
@@ -573,7 +573,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                   <FormField label={t('subs.llm.preview.usage')}>
                     <input
                       type="number"
-                      step="0.1"
+                      step="any"
                       min="0"
                       className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                       value={draft.usageKWh}

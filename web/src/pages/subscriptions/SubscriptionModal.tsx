@@ -137,7 +137,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           <input
             className="input tabular-nums"
             type="number"
-            step="0.01"
+            step="any"
             min="0"
             value={form.amount}
             onChange={(e) => onChange({ ...form, amount: e.target.value })}
@@ -152,25 +152,33 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           />
         </FormField>
 
-        <FormField label={t('subs.modal.cycle')}>
-          <FluentSelect
-            value={form.billing_cycle}
-            onChange={(v) => onChange({ ...form, billing_cycle: v })}
-            options={CYCLES.map((c) => ({ value: c, label: t(`cyc_${c}`) }))}
-          />
-        </FormField>
-
-        {form.billing_cycle === 'custom' && (
-          <FormField label={t('subs.modal.customMonths')}>
-            <input
-              className="input tabular-nums"
-              type="number"
-              min="1"
-              value={form.custom_cycle_months}
-              onChange={(e) => onChange({ ...form, custom_cycle_months: e.target.value })}
+        <div
+          className={
+            form.billing_cycle === 'custom'
+              ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'
+              : undefined
+          }
+        >
+          <FormField label={t('subs.modal.cycle')}>
+            <FluentSelect
+              value={form.billing_cycle}
+              onChange={(v) => onChange({ ...form, billing_cycle: v })}
+              options={CYCLES.map((c) => ({ value: c, label: t(`cyc_${c}`) }))}
             />
           </FormField>
-        )}
+
+          {form.billing_cycle === 'custom' && (
+            <FormField label={t('subs.modal.customMonths')}>
+              <input
+                className="input tabular-nums"
+                type="number"
+                min="1"
+                value={form.custom_cycle_months}
+                onChange={(e) => onChange({ ...form, custom_cycle_months: e.target.value })}
+              />
+            </FormField>
+          )}
+        </div>
 
         <FormField label={t('subs.modal.nextRenewal')}>
           <input
@@ -198,11 +206,14 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             className="input"
             value={form.linked_entity}
             onChange={(e) => onChange({ ...form, linked_entity: e.target.value })}
-            placeholder="jp-tyo-01 / UUID / example.com"
+            placeholder="i-bp1... / UUID / example.com"
           />
         </FormField>
 
-        <FormField label={t('subs.modal.tags')}>
+        <FormField
+          className={form.category === 'vps' ? undefined : 'sm:col-span-2'}
+          label={t('subs.modal.tags')}
+        >
           <input
             className="input"
             value={form.tagsText}
@@ -217,8 +228,9 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               <input
                 className="input tabular-nums"
                 type="number"
-                step="1"
+                step="any"
                 min="0"
+                placeholder={t('subs.modal.trafficQuotaPlaceholder')}
                 value={form.traffic_quota_gb}
                 onChange={(e) => onChange({ ...form, traffic_quota_gb: e.target.value })}
               />
@@ -247,6 +259,14 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                 />
               </FormField>
             </div>
+            <FormField label={t('subs.modal.promNode')}>
+              <input
+                className="input"
+                value={form.prometheus_node}
+                onChange={(e) => onChange({ ...form, prometheus_node: e.target.value })}
+                placeholder="jp-tyo-01 / 10.0.1.5"
+              />
+            </FormField>
           </>
         )}
 

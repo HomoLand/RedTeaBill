@@ -189,6 +189,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       auto_renew: Boolean(it.auto_renew),
       status: it.status || 'active',
       linked_entity: it.linked_entity || '',
+      prometheus_node: it.prometheus_node || '',
       traffic_quota_gb: it.traffic_quota_gb ?? 0,
       traffic_reset_day: it.traffic_reset_day || 1,
       traffic_mode: it.traffic_mode || 'both',

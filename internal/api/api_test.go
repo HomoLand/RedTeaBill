@@ -3425,3 +3425,227 @@ func TestAnnualTieredElectricityPriorYTDResolution(t *testing.T) {
 		}
 	}
 }
+
+func TestPrometheusNodeDecoupledFromLinkedEntity(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+	sw := httptest.NewRecorder()
+	handler.ServeHTTP(sw, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"strongpassword123"}`)))
+	cookie := sw.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	var queries []string
+	mockProm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("query"))
+		w.Header().Set("Content-Type", "application/json")
+		// 10 GiB
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"10737418240"]}]}}`))
+	}))
+	defer mockProm.Close()
+
+	// Configure Prometheus and prometheus_only traffic mode
+	for _, ep := range []struct{ path, body string }{
+		{"/api/v1/settings/prometheus", fmt.Sprintf(`{"enabled":true,"url":"%s","auth_type":"none"}`, mockProm.URL)},
+		{"/api/v1/settings/power-source", `{"mode":"manual"}`},
+		{"/api/v1/settings/traffic-source", `{"mode":"prometheus_only"}`},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, ep.path, bytes.NewBufferString(ep.body))
+		req.AddCookie(cookie)
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("PUT %s failed: %d %s", ep.path, w.Code, w.Body.String())
+		}
+	}
+
+	sub := &db.Subscription{
+		UserID: admin.ID, Name: "Shanghai ECS", Category: "vps", Vendor: "aliyun",
+		Currency: "CNY", Amount: 50, BillingCycle: "monthly", Status: "active",
+		LinkedEntity: "i-bp1ecs123", PrometheusNode: "sh-ecs-01",
+		TrafficQuotaGB: 1000, TrafficResetDay: 1, TrafficMode: "both",
+		ExternalRef: "source:s-ali:inst:i-bp1ecs123",
+	}
+	if err := srv.Store.CreateSubscription(ctx, sub); err != nil {
+		t.Fatalf("create sub: %v", err)
+	}
+
+	if err := srv.SyncPrometheus(ctx, admin.ID); err != nil {
+		t.Fatalf("SyncPrometheus: %v", err)
+	}
+	if len(queries) != 2 {
+		t.Fatalf("expected 2 PromQL queries (tx+rx), got %d: %v", len(queries), queries)
+	}
+	for _, q := range queries {
+		if !strings.Contains(q, "sh-ecs-01") || strings.Contains(q, "i-bp1ecs123") {
+			t.Fatalf("expected PromQL to use prometheus_node sh-ecs-01, got: %s", q)
+		}
+	}
+
+	snaps, _ := srv.Store.ListLatestVPSTrafficSnapshots(ctx, admin.ID)
+	if len(snaps) != 1 || snaps[0].NodeName != "sh-ecs-01" || math.Abs(snaps[0].UsedGB-20) > 0.01 {
+		t.Fatalf("unexpected traffic snapshot: %+v", snaps)
+	}
+
+	// Re-syncing cloud subscription must NOT wipe prometheus_node
+	if err := srv.Store.UpsertSyncedSubscription(ctx, &db.Subscription{
+		UserID: admin.ID, Name: "Shanghai ECS", Category: "vps", Vendor: "aliyun",
+		Currency: "CNY", Amount: 55, BillingCycle: "monthly", Status: "active",
+		LinkedEntity: "i-bp1ecs123", ExternalRef: "source:s-ali:inst:i-bp1ecs123",
+	}); err != nil {
+		t.Fatalf("resync sub: %v", err)
+	}
+	if got, _ := srv.Store.GetSubscription(ctx, admin.ID, sub.ID); got.PrometheusNode != "sh-ecs-01" || got.LinkedEntity != "i-bp1ecs123" {
+		t.Fatalf("expected prometheus_node preserved after resync, got %+v", got)
+	}
+
+	// Unlimited-traffic VPS (quota=0) with prometheus_node is scraped and included in infrastructure overview
+	unmetered := &db.Subscription{
+		UserID: admin.ID, Name: "Unmetered Box", Category: "vps", Vendor: "aliyun",
+		Currency: "CNY", Amount: 99, BillingCycle: "monthly", Status: "active",
+		PrometheusNode: "unmetered-01", TrafficQuotaGB: 0, TrafficResetDay: 1, TrafficMode: "both",
+	}
+	if err := srv.Store.CreateSubscription(ctx, unmetered); err != nil {
+		t.Fatalf("create unmetered sub: %v", err)
+	}
+	if err := srv.SyncPrometheus(ctx, admin.ID); err != nil {
+		t.Fatalf("SyncPrometheus unmetered: %v", err)
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("get infra overview: %d", w.Code)
+	}
+	var infra struct {
+		VPSTraffic []struct {
+			SubscriptionID string  `json:"subscription_id"`
+			NodeName       string  `json:"node_name"`
+			QuotaGB        float64 `json:"quota_gb"`
+			UsedGB         float64 `json:"used_gb"`
+			PercentUsed    float64 `json:"percent_used"`
+		} `json:"vps_traffic"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &infra)
+	foundUnmetered := false
+	for _, item := range infra.VPSTraffic {
+		if item.SubscriptionID == unmetered.ID {
+			foundUnmetered = true
+			if item.NodeName != "unmetered-01" || item.QuotaGB != 0 || item.PercentUsed != 0 || math.Abs(item.UsedGB-20) > 0.01 {
+				t.Fatalf("unexpected unmetered traffic view: %+v", item)
+			}
+		}
+	}
+	if !foundUnmetered {
+		t.Fatalf("expected unmetered VPS in vps_traffic overview, got %+v", infra.VPSTraffic)
+	}
+}
+
+func TestTencentRazorspeedPrometheusTakeover(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Header.Get("X-TC-Action") {
+		case "DescribeAccountBalance":
+			_, _ = w.Write([]byte(`{"Response":{"RealBalance":5000}}`))
+		case "DescribeRenewInstances":
+			_, _ = w.Write([]byte(`{"Response":{"InstanceList":[
+				{"InstanceId":"lhins-razor1","InstanceName":"sh-锐驰","ProductCode":"p_lighthouse","RegionCode":"ap-shanghai","ExpireTime":"2027-08-01 00:00:00","Fee":40,"RenewPeriod":1,"RenewPeriodUnit":"m"}
+			]}}`))
+		case "DescribeInstances":
+			_, _ = w.Write([]byte(`{"Response":{"TotalCount":1,"InstanceSet":[
+				{"InstanceId":"lhins-razor1","InstanceName":"sh-锐驰","InstanceState":"RUNNING","CreatedTime":"2026-04-12T05:00:00Z","ExpiredTime":"2027-08-01T00:00:00Z"}
+			]}}`))
+		case "DescribeInstancesTrafficPackages":
+			// 锐驰型 omitted from TrafficPackages
+			_, _ = w.Write([]byte(`{"Response":{"TotalCount":0,"InstanceTrafficPackageSet":[]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"Response":{}}`))
+		}
+	}))
+	defer txSrv.Close()
+
+	srv.Registry.Register(&tencent.Collector{
+		Client:             txSrv.Client(),
+		BillingEndpoint:    txSrv.URL,
+		LighthouseEndpoint: txSrv.URL,
+		DomainEndpoint:     txSrv.URL,
+	})
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup admin failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	dsBody := `{"name":"TX Main","provider":"tencent","config":{"enable_lighthouse":true,"lighthouse_regions":"ap-shanghai","sync_instances":true,"sync_domains":false,"include_credits":false},"secrets":{"secret_id":"sid","secret_key":"skey"}}`
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(dsBody))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create tencent source failed: %d %s", w.Code, w.Body.String())
+	}
+	var dsCreated struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &dsCreated)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/"+dsCreated.ID+"/sync", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("sync tencent source failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 1. Before Prometheus reports usage, the 0-byte Tencent 锐驰型 provider card MUST appear.
+	getInfra := func() []vpsTrafficView {
+		rw := httptest.NewRecorder()
+		rr := httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+		rr.AddCookie(cookie)
+		handler.ServeHTTP(rw, rr)
+		if rw.Code != http.StatusOK {
+			t.Fatalf("get infra overview: %d %s", rw.Code, rw.Body.String())
+		}
+		var out struct {
+			VPSTraffic []vpsTrafficView `json:"vps_traffic"`
+		}
+		_ = json.Unmarshal(rw.Body.Bytes(), &out)
+		return out.VPSTraffic
+	}
+
+	list1 := getInfra()
+	if len(list1) != 1 || list1[0].Provider != "tencent" || list1[0].Source != "provider" || list1[0].QuotaGB != 0 || list1[0].UsedGB != 0 || list1[0].Name != "sh-锐驰" {
+		t.Fatalf("expected 1 Tencent 锐驰型 provider card with 0 quota/used, got %+v", list1)
+	}
+
+	// 2. Once Prometheus records real UsedGB > 0 for the matched subscription in provider_first mode,
+	// Prometheus seamlessly takes over with NO duplicate cards.
+	subs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
+	if len(subs) != 1 {
+		t.Fatalf("expected 1 synced sub, got %+v", subs)
+	}
+	sub := subs[0]
+	sub.PrometheusNode = "tx-razor-01"
+	if err := srv.Store.UpdateSubscription(ctx, &sub); err != nil {
+		t.Fatalf("update sub prometheus_node: %v", err)
+	}
+	if err := srv.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: admin.ID, SubscriptionID: sub.ID, NodeName: "tx-razor-01",
+		UsedGB: 42.5, QuotaGB: 0, PercentUsed: 0,
+		PeriodStart: "2026-12-12", PeriodEnd: "2027-01-11",
+		SyncedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("insert prom traffic snapshot: %v", err)
+	}
+
+	list2 := getInfra()
+	if len(list2) != 1 || list2[0].Source != "prometheus" || list2[0].Provider != "prometheus" || list2[0].NodeName != "tx-razor-01" || math.Abs(list2[0].UsedGB-42.5) > 0.01 || list2[0].QuotaGB != 0 {
+		t.Fatalf("expected Prometheus to take over 0-byte Tencent 锐驰型 without duplicates, got %+v", list2)
+	}
+}

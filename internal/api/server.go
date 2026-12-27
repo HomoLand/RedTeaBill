@@ -1045,11 +1045,11 @@ func (s *Server) SyncPrometheus(ctx context.Context, userID string) error {
 		subs, err := s.Store.ListSubscriptions(ctx, userID)
 		if err == nil {
 			for _, sub := range subs {
-				if sub.Status != "active" || sub.Category != "vps" || sub.TrafficQuotaGB <= 0 || strings.TrimSpace(sub.LinkedEntity) == "" {
+				node := sub.EffectivePrometheusNode()
+				if sub.Status != "active" || sub.Category != "vps" || node == "" {
 					continue
 				}
 				pStart, pEnd, win := promcol.BillingCycleWindow(sub.TrafficResetDay, now)
-				node := strings.TrimSpace(sub.LinkedEntity)
 				var txBytes, rxBytes float64
 				mode := strings.ToLower(sub.TrafficMode)
 				needTX := mode != "rx"

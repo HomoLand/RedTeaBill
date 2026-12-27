@@ -70,12 +70,17 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 					}
 				}
 				panelSourceIDs[pt.SourceID] = true
+				matchedSub := db.MatchPanelSubscription(pt, subs)
+				if trafficCfg.Mode == "provider_first" && pt.QuotaGB <= 0 && pt.UsedGB <= 0 && matchedSub != nil {
+					if snap, hasSnap := snapBySub[matchedSub.ID]; hasSnap && snap.UsedGB > 0 {
+						continue
+					}
+				}
 				for _, raw := range []string{pt.Hostname, pt.ServerName} {
 					if key := strings.ToLower(strings.TrimSpace(raw)); key != "" {
 						panelIDs[key] = true
 					}
 				}
-				matchedSub := db.MatchPanelSubscription(pt, subs)
 				if matchedSub != nil {
 					matchedSubIDs[matchedSub.ID] = true
 				}
@@ -148,7 +153,11 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 	}
 	if trafficCfg.Mode == "provider_first" || trafficCfg.Mode == "prometheus_only" {
 		for _, sub := range subs {
-			if sub.Status != "active" || sub.Category != "vps" || sub.TrafficQuotaGB <= 0 {
+			if sub.Status != "active" || sub.Category != "vps" {
+				continue
+			}
+			snap, hasSnap := snapBySub[sub.ID]
+			if sub.TrafficQuotaGB <= 0 && !hasSnap && strings.TrimSpace(sub.PrometheusNode) == "" {
 				continue
 			}
 			if trafficCfg.Mode == "provider_first" {
@@ -168,6 +177,9 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 				if le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity)); le != "" && panelIDs[le] {
 					continue
 				}
+				if pn := strings.ToLower(strings.TrimSpace(sub.PrometheusNode)); pn != "" && panelIDs[pn] {
+					continue
+				}
 				if nm := strings.ToLower(strings.TrimSpace(sub.Name)); nm != "" && panelIDs[nm] {
 					continue
 				}
@@ -177,7 +189,7 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 				SubscriptionID: sub.ID,
 				Name:           sub.Name,
 				Vendor:         sub.Vendor,
-				NodeName:       sub.LinkedEntity,
+				NodeName:       sub.EffectivePrometheusNode(),
 				QuotaGB:        sub.TrafficQuotaGB,
 				ResetDay:       sub.TrafficResetDay,
 				TrafficMode:    sub.TrafficMode,
@@ -186,7 +198,7 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 				Source:         "prometheus",
 				Provider:       "prometheus",
 			}
-			if snap, ok := snapBySub[sub.ID]; ok {
+			if hasSnap {
 				item.UsedGB = snap.UsedGB
 				item.PercentUsed = snap.PercentUsed
 				item.SyncedAt = snap.SyncedAt
@@ -194,7 +206,15 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 			vpsList = append(vpsList, item)
 		}
 	}
-	sort.Slice(vpsList, func(i, j int) bool { return vpsList[i].PercentUsed > vpsList[j].PercentUsed })
+	sort.Slice(vpsList, func(i, j int) bool {
+		if vpsList[i].PercentUsed != vpsList[j].PercentUsed {
+			return vpsList[i].PercentUsed > vpsList[j].PercentUsed
+		}
+		if vpsList[i].UsedGB != vpsList[j].UsedGB {
+			return vpsList[i].UsedGB > vpsList[j].UsedGB
+		}
+		return strings.ToLower(vpsList[i].Name) < strings.ToLower(vpsList[j].Name)
+	})
 	if vpsList == nil {
 		vpsList = []vpsTrafficView{}
 	}

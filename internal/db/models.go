@@ -1,5 +1,7 @@
 package db
 
+import "strings"
+
 // User represents a local or SSO user.
 type User struct {
 	ID           string `json:"id"`
@@ -134,6 +136,7 @@ type Subscription struct {
 	AutoRenew         bool     `json:"auto_renew"`
 	Status            string   `json:"status"` // active | paused | retired
 	LinkedEntity      string   `json:"linked_entity"`
+	PrometheusNode    string   `json:"prometheus_node"`
 	TrafficQuotaGB    float64  `json:"traffic_quota_gb"`
 	TrafficResetDay   int      `json:"traffic_reset_day"`
 	TrafficMode       string   `json:"traffic_mode"` // both | tx | rx | max
@@ -143,6 +146,15 @@ type Subscription struct {
 	ExternalRef       string   `json:"external_ref,omitempty"`
 	CreatedAt         string   `json:"created_at"`
 	UpdatedAt         string   `json:"updated_at"`
+}
+
+// EffectivePrometheusNode returns the Prometheus {{node}} identifier for this subscription,
+// preferring the dedicated PrometheusNode and falling back to LinkedEntity when unset.
+func (s Subscription) EffectivePrometheusNode() string {
+	if n := strings.TrimSpace(s.PrometheusNode); n != "" {
+		return n
+	}
+	return strings.TrimSpace(s.LinkedEntity)
 }
 
 // Bill records an actual payment (subscription renewal or standalone one-off expense).

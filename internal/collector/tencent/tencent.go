@@ -13,11 +13,63 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
+
+type tcError struct {
+	Code    string `json:"Code"`
+	Message string `json:"Message"`
+}
+
+type lhInstance struct {
+	InstanceId    string `json:"InstanceId"`
+	InstanceName  string `json:"InstanceName"`
+	InstanceState string `json:"InstanceState"`
+	BundleId      string `json:"BundleId"`
+	CreatedTime   string `json:"CreatedTime"`
+	ExpiredTime   string `json:"ExpiredTime"`
+	RenewFlag     string `json:"RenewFlag"`
+}
+
+type lhTrafficPkg struct {
+	TrafficPackageTotal     float64 `json:"TrafficPackageTotal"`
+	TrafficPackageRemaining float64 `json:"TrafficPackageRemaining"`
+	TrafficUsed             float64 `json:"TrafficUsed"`
+	StartTime               string  `json:"StartTime"`
+	EndTime                 string  `json:"EndTime"`
+}
+
+type lhInstanceTraffic struct {
+	InstanceId        string         `json:"InstanceId"`
+	TrafficPackageSet []lhTrafficPkg `json:"TrafficPackageSet"`
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+func isValidTencentRegion(reg string) bool {
+	r := strings.TrimSpace(reg)
+	return r != "" && !strings.EqualFold(r, "ap-others")
+}
+
+func isLighthouseTerminalState(state string) bool {
+	s := strings.ToLower(strings.TrimSpace(state))
+	if collector.IsTerminalInstanceStatus(s) {
+		return true
+	}
+	switch s {
+	case "shutdown", "terminating", "launch_failed":
+		return true
+	default:
+		return false
+	}
+}
 
 type Collector struct {
 	Client             *http.Client
@@ -193,13 +245,30 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 
 	// 3. Optional Renew Instances Sync (run before Lighthouse traffic so names & regions can be attached)
 	syncDomains := collector.CfgBool(cfg, "sync_domains", true)
+	syncInstances := collector.CfgBool(cfg, "sync_instances", true)
 	instNameByID := map[string]string{}
 	instSubIdx := map[string]int{}
-	lhRegionSet := map[string]bool{}
-	if collector.CfgBool(cfg, "sync_instances", true) {
-		if rRaw, err := c.callTC3(ctx, billingURL, "billing", "2018-07-09", "DescribeRenewInstances", "", sid, skey, `{"MaxResults":100}`, now); err == nil {
+	knownRegions := map[string]bool{}
+	if syncInstances {
+		nextToken := ""
+		for page := 0; page < 5; page++ {
+			payload := `{"MaxResults":100}`
+			if nextToken != "" {
+				b, _ := json.Marshal(map[string]any{"MaxResults": 100, "NextToken": nextToken})
+				payload = string(b)
+			}
+			rRaw, err := c.callTC3(ctx, billingURL, "billing", "2018-07-09", "DescribeRenewInstances", "", sid, skey, payload, now)
+			if err != nil {
+				warnings = append(warnings, "instances: "+err.Error())
+				break
+			}
+			if len(bytes.TrimSpace(rRaw)) == 0 {
+				break
+			}
 			var rResp struct {
 				Response struct {
+					NextToken    string   `json:"NextToken"`
+					Error        *tcError `json:"Error"`
 					InstanceList []struct {
 						InstanceId      string  `json:"InstanceId"`
 						InstanceName    string  `json:"InstanceName"`
@@ -218,60 +287,69 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					} `json:"InstanceList"`
 				} `json:"Response"`
 			}
-			if json.Unmarshal(rRaw, &rResp) == nil {
-				for _, inst := range rResp.Response.InstanceList {
-					if inst.InstanceId == "" {
-						continue
-					}
-					if collector.IsTerminalInstanceStatus(inst.Status) || collector.IsExpiredBeyondGrace(inst.ExpireTime, now, 30) {
-						continue
-					}
-					cat := classifyTencentCategory(inst.ProductCode, inst.SubProductCode, inst.ProductName, inst.InstanceId)
-					if cat == "domain" && syncDomains {
-						continue
-					}
-					name := inst.InstanceName
-					if name == "" {
-						name = inst.ProductName
-					}
-					if name == "" {
-						name = inst.InstanceId
-					}
-					instNameByID[inst.InstanceId] = name
-					if reg := strings.TrimSpace(inst.RegionCode); reg != "" && isTencentLighthouse(inst.ProductCode, inst.SubProductCode, inst.ProductName, inst.InstanceId) {
-						lhRegionSet[reg] = true
-					}
-					expDate := ""
-					if len(inst.ExpireTime) >= 10 {
-						expDate = inst.ExpireTime[:10]
-					}
-					cycleSpan := inst.RenewPeriod
-					cycleUnit := inst.RenewPeriodUnit
-					if cycleSpan <= 0 || strings.TrimSpace(cycleUnit) == "" {
-						cycleSpan = inst.TimeSpan
-						cycleUnit = inst.TimeUnit
-					}
-					instSubIdx[inst.InstanceId] = len(syncedSubs)
-					syncedSubs = append(syncedSubs, collector.SyncedSubscription{
-						ExternalKey:     "inst:" + inst.InstanceId,
-						Name:            name,
-						Category:        cat,
-						Vendor:          "tencent",
-						Currency:        "CNY",
-						Amount:          inst.Fee,
-						BillingCycle:    mapTencentCycle(cycleSpan, cycleUnit),
-						NextRenewalDate: expDate,
-						AutoRenew:       strings.EqualFold(inst.RenewFlag, "NOTIFY_AND_AUTO_RENEW"),
-						LinkedEntity:    inst.InstanceId,
-					})
-				}
+			if err := json.Unmarshal(rRaw, &rResp); err != nil {
+				warnings = append(warnings, "instances: "+err.Error())
+				break
 			}
-		} else {
-			warnings = append(warnings, "instances: "+err.Error())
+			if rResp.Response.Error != nil {
+				warnings = append(warnings, fmt.Sprintf("instances: %s: %s", rResp.Response.Error.Code, rResp.Response.Error.Message))
+				break
+			}
+			for _, inst := range rResp.Response.InstanceList {
+				if inst.InstanceId == "" {
+					continue
+				}
+				if collector.IsTerminalInstanceStatus(inst.Status) || collector.IsExpiredBeyondGrace(inst.ExpireTime, now, 30) {
+					continue
+				}
+				cat := classifyTencentCategory(inst.ProductCode, inst.SubProductCode, inst.ProductName, inst.InstanceId)
+				if cat == "domain" && syncDomains {
+					continue
+				}
+				name := inst.InstanceName
+				if name == "" {
+					name = inst.ProductName
+				}
+				if name == "" {
+					name = inst.InstanceId
+				}
+				instNameByID[inst.InstanceId] = name
+				if reg := strings.TrimSpace(inst.RegionCode); isValidTencentRegion(reg) && isTencentLighthouse(inst.ProductCode, inst.SubProductCode, inst.ProductName, inst.InstanceId) {
+					knownRegions[reg] = true
+				}
+				expDate := ""
+				if len(inst.ExpireTime) >= 10 {
+					expDate = inst.ExpireTime[:10]
+				}
+				cycleSpan := inst.RenewPeriod
+				cycleUnit := inst.RenewPeriodUnit
+				if cycleSpan <= 0 || strings.TrimSpace(cycleUnit) == "" {
+					cycleSpan = inst.TimeSpan
+					cycleUnit = inst.TimeUnit
+				}
+				instSubIdx[inst.InstanceId] = len(syncedSubs)
+				syncedSubs = append(syncedSubs, collector.SyncedSubscription{
+					ExternalKey:     "inst:" + inst.InstanceId,
+					Name:            name,
+					Category:        cat,
+					Vendor:          "tencent",
+					Currency:        "CNY",
+					Amount:          inst.Fee,
+					BillingCycle:    mapTencentCycle(cycleSpan, cycleUnit),
+					NextRenewalDate: expDate,
+					AutoRenew:       strings.EqualFold(inst.RenewFlag, "NOTIFY_AND_AUTO_RENEW"),
+					LinkedEntity:    inst.InstanceId,
+				})
+			}
+			nt := strings.TrimSpace(rResp.Response.NextToken)
+			if nt == "" || len(rResp.Response.InstanceList) == 0 {
+				break
+			}
+			nextToken = nt
 		}
 	}
 
-	// 4. Optional Lighthouse Traffic Packages (account rollup + per-instance TrafficQuotaItem)
+	// 4. Optional Lighthouse Instances + Traffic Packages (supports unlimited-traffic / 锐驰型 plans)
 	var traffic []collector.TrafficQuotaItem
 	enableLH := collector.CfgBool(cfg, "enable_lighthouse", true)
 	skipTrafficReplace := !enableLH
@@ -280,103 +358,365 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		if lhURL == "" {
 			lhURL = "https://lighthouse.tencentcloudapi.com/"
 		}
+		explicitRegions := false
 		for _, r := range strings.Split(collector.CfgString(cfg, "lighthouse_regions", ""), ",") {
 			if r = strings.TrimSpace(r); r != "" {
-				lhRegionSet[r] = true
+				explicitRegions = true
+				knownRegions[r] = true
 			}
 		}
-		regions := make([]string, 0, len(lhRegionSet))
-		for r := range lhRegionSet {
-			regions = append(regions, r)
-		}
-		sort.Strings(regions)
-
-		const gib = 1024.0 * 1024.0 * 1024.0
-		seenRegion := map[string]bool{}
-		seenInst := map[string]bool{}
-		lhSuccessRegions := 0
-		for _, reg := range regions {
-			regKey := strings.ToLower(reg)
-			if seenRegion[regKey] {
-				continue
+		scanRegionSet := map[string]string{} // lowercase -> original
+		knownRegionLower := map[string]bool{}
+		for r := range knownRegions {
+			key := strings.ToLower(strings.TrimSpace(r))
+			if key != "" {
+				knownRegionLower[key] = true
+				if _, ok := scanRegionSet[key]; !ok {
+					scanRegionSet[key] = strings.TrimSpace(r)
+				}
 			}
-			seenRegion[regKey] = true
-			lhRaw, err := c.callTC3(ctx, lhURL, "lighthouse", "2020-03-24", "DescribeInstancesTrafficPackages", reg, sid, skey, `{"Limit":100}`, now)
+		}
+		if !explicitRegions {
+			regRaw, err := c.callTC3(ctx, lhURL, "lighthouse", "2020-03-24", "DescribeRegions", "", sid, skey, "{}", now)
 			if err != nil {
-				warnings = append(warnings, "lighthouse("+reg+"): "+err.Error())
-				continue
-			}
-			var lhResp struct {
-				Response struct {
-					InstanceTrafficPackageSet []struct {
-						InstanceId        string `json:"InstanceId"`
-						TrafficPackageSet []struct {
-							TrafficPackageTotal     float64 `json:"TrafficPackageTotal"`
-							TrafficPackageRemaining float64 `json:"TrafficPackageRemaining"`
-							TrafficUsed             float64 `json:"TrafficUsed"`
-							StartTime               string  `json:"StartTime"`
-							EndTime                 string  `json:"EndTime"`
-						} `json:"TrafficPackageSet"`
-					} `json:"InstanceTrafficPackageSet"`
-				} `json:"Response"`
-			}
-			if err := json.Unmarshal(lhRaw, &lhResp); err != nil {
-				warnings = append(warnings, "lighthouse("+reg+"): "+err.Error())
-				continue
-			}
-			lhSuccessRegions++
-			for _, inst := range lhResp.Response.InstanceTrafficPackageSet {
-				instID := strings.TrimSpace(inst.InstanceId)
-				if instID != "" {
-					if seenInst[instID] {
-						continue
-					}
-					seenInst[instID] = true
+				if len(scanRegionSet) == 0 {
+					warnings = append(warnings, "lighthouse_regions: "+err.Error())
 				}
-				var instTotal, instUsed float64
-				var pStart, pEnd string
-				for _, tp := range inst.TrafficPackageSet {
-					res.TrafficTotalGB += tp.TrafficPackageTotal / gib
-					res.TrafficRemainingGB += tp.TrafficPackageRemaining / gib
-					instTotal += tp.TrafficPackageTotal / gib
-					if tp.TrafficUsed > 0 {
-						instUsed += tp.TrafficUsed / gib
-					} else {
-						instUsed += math.Max(0, tp.TrafficPackageTotal-tp.TrafficPackageRemaining) / gib
-					}
-					if pStart == "" && len(tp.StartTime) >= 10 {
-						pStart = tp.StartTime[:10]
-					}
-					if pEnd == "" && len(tp.EndTime) >= 10 {
-						pEnd = tp.EndTime[:10]
-					}
+			} else if len(bytes.TrimSpace(regRaw)) > 0 {
+				var regResp struct {
+					Response struct {
+						Error     *tcError `json:"Error"`
+						RegionSet []struct {
+							Region      string `json:"Region"`
+							RegionState string `json:"RegionState"`
+						} `json:"RegionSet"`
+					} `json:"Response"`
 				}
-				if instID != "" && instTotal > 0 {
-					sName := instNameByID[instID]
-					if sName == "" {
-						sName = instID
+				if err := json.Unmarshal(regRaw, &regResp); err != nil {
+					if len(scanRegionSet) == 0 {
+						warnings = append(warnings, "lighthouse_regions: "+err.Error())
 					}
-					roundedQuota := math.Round(instTotal*100) / 100
-					traffic = append(traffic, collector.TrafficQuotaItem{
-						ServerID:    instID,
-						ServerName:  sName,
-						UsedGB:      math.Round(instUsed*100) / 100,
-						QuotaGB:     roundedQuota,
-						TrafficMode: "both",
-						PeriodStart: pStart,
-						PeriodEnd:   pEnd,
-					})
-					if idx, ok := instSubIdx[instID]; ok {
-						syncedSubs[idx].Category = "vps"
-						syncedSubs[idx].TrafficQuotaGB = roundedQuota
-						if rd := parseResetDay(pStart); rd > 0 {
-							syncedSubs[idx].TrafficResetDay = rd
+				} else if regResp.Response.Error != nil {
+					if len(scanRegionSet) == 0 {
+						warnings = append(warnings, fmt.Sprintf("lighthouse_regions: %s: %s", regResp.Response.Error.Code, regResp.Response.Error.Message))
+					}
+				} else {
+					for _, ri := range regResp.Response.RegionSet {
+						reg := strings.TrimSpace(ri.Region)
+						if reg == "" {
+							continue
+						}
+						if ri.RegionState != "" && !strings.EqualFold(ri.RegionState, "AVAILABLE") {
+							continue
+						}
+						key := strings.ToLower(reg)
+						if _, ok := scanRegionSet[key]; !ok {
+							scanRegionSet[key] = reg
 						}
 					}
 				}
 			}
 		}
-		if len(seenRegion) > 0 && lhSuccessRegions == 0 {
+
+		regions := make([]string, 0, len(scanRegionSet))
+		for _, r := range scanRegionSet {
+			regions = append(regions, r)
+		}
+		sort.Strings(regions)
+
+		type regionScanResult struct {
+			region      string
+			instances   []lhInstance
+			instOK      bool
+			instErr     error
+			trafficSets []lhInstanceTraffic
+			tpOK        bool
+			tpErr       error
+		}
+		regionResults := make([]regionScanResult, len(regions))
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		for i, reg := range regions {
+			wg.Add(1)
+			go func(idx int, region string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+
+				rr := regionScanResult{region: region}
+				isKnown := knownRegionLower[strings.ToLower(region)]
+
+				// 4a. Query DescribeInstances so unlimited-traffic (锐驰型) instances without traffic packages are discovered
+				for page := 0; page < 5; page++ {
+					offset := page * 100
+					payload := fmt.Sprintf(`{"Limit":100,"Offset":%d}`, offset)
+					instRaw, err := c.callTC3(ctx, lhURL, "lighthouse", "2020-03-24", "DescribeInstances", region, sid, skey, payload, now)
+					if err != nil {
+						rr.instOK = false
+						rr.instErr = err
+						break
+					}
+					if len(bytes.TrimSpace(instRaw)) == 0 {
+						// Minimal mocks without a DescribeInstances handler fall back quietly to traffic packages.
+						rr.instOK = false
+						break
+					}
+					var instResp struct {
+						Response struct {
+							TotalCount  int          `json:"TotalCount"`
+							Error       *tcError     `json:"Error"`
+							InstanceSet []lhInstance `json:"InstanceSet"`
+						} `json:"Response"`
+					}
+					if err := json.Unmarshal(instRaw, &instResp); err != nil {
+						rr.instOK = false
+						rr.instErr = err
+						break
+					}
+					if instResp.Response.Error != nil {
+						rr.instOK = false
+						rr.instErr = fmt.Errorf("tencent API %s: %s", instResp.Response.Error.Code, instResp.Response.Error.Message)
+						break
+					}
+					rr.instOK = true
+					for _, inst := range instResp.Response.InstanceSet {
+						if strings.TrimSpace(inst.InstanceId) == "" {
+							continue
+						}
+						if isLighthouseTerminalState(inst.InstanceState) || collector.IsExpiredBeyondGrace(inst.ExpiredTime, now, 30) {
+							continue
+						}
+						rr.instances = append(rr.instances, inst)
+					}
+					if len(instResp.Response.InstanceSet) == 0 {
+						break
+					}
+					if instResp.Response.TotalCount > 0 {
+						if offset+len(instResp.Response.InstanceSet) >= instResp.Response.TotalCount {
+							break
+						}
+					} else if len(instResp.Response.InstanceSet) < 100 {
+						break
+					}
+				}
+
+				// 4b. Skip empty regions discovered solely via DescribeRegions to minimize API calls
+				if len(rr.instances) > 0 || !rr.instOK || isKnown {
+					for page := 0; page < 5; page++ {
+						offset := page * 100
+						payload := `{"Limit":100}`
+						if offset > 0 {
+							payload = fmt.Sprintf(`{"Limit":100,"Offset":%d}`, offset)
+						}
+						lhRaw, err := c.callTC3(ctx, lhURL, "lighthouse", "2020-03-24", "DescribeInstancesTrafficPackages", region, sid, skey, payload, now)
+						if err != nil {
+							rr.tpOK = false
+							rr.tpErr = err
+							break
+						}
+						var lhResp struct {
+							Response struct {
+								TotalCount                int                 `json:"TotalCount"`
+								Error                     *tcError            `json:"Error"`
+								InstanceTrafficPackageSet []lhInstanceTraffic `json:"InstanceTrafficPackageSet"`
+							} `json:"Response"`
+						}
+						if err := json.Unmarshal(lhRaw, &lhResp); err != nil {
+							rr.tpOK = false
+							rr.tpErr = err
+							break
+						}
+						if lhResp.Response.Error != nil {
+							rr.tpOK = false
+							rr.tpErr = fmt.Errorf("tencent API %s: %s", lhResp.Response.Error.Code, lhResp.Response.Error.Message)
+							break
+						}
+						rr.tpOK = true
+						rr.trafficSets = append(rr.trafficSets, lhResp.Response.InstanceTrafficPackageSet...)
+						if len(lhResp.Response.InstanceTrafficPackageSet) == 0 {
+							break
+						}
+						if lhResp.Response.TotalCount > 0 {
+							if offset+len(lhResp.Response.InstanceTrafficPackageSet) >= lhResp.Response.TotalCount {
+								break
+							}
+						} else if len(lhResp.Response.InstanceTrafficPackageSet) < 100 {
+							break
+						}
+					}
+				}
+
+				regionResults[idx] = rr
+			}(i, reg)
+		}
+		wg.Wait()
+
+		const gib = 1024.0 * 1024.0 * 1024.0
+		aggregatePackages := func(pkgs []lhTrafficPkg) (instTotal, instUsed float64, pStart, pEnd string) {
+			for _, tp := range pkgs {
+				if tp.TrafficPackageTotal > 0 {
+					res.TrafficTotalGB += tp.TrafficPackageTotal / gib
+					instTotal += tp.TrafficPackageTotal / gib
+				}
+				if tp.TrafficPackageRemaining > 0 {
+					res.TrafficRemainingGB += tp.TrafficPackageRemaining / gib
+				}
+				if tp.TrafficUsed > 0 {
+					instUsed += tp.TrafficUsed / gib
+				} else if tp.TrafficPackageTotal > 0 {
+					instUsed += math.Max(0, tp.TrafficPackageTotal-tp.TrafficPackageRemaining) / gib
+				}
+				if pStart == "" && len(tp.StartTime) >= 10 {
+					pStart = tp.StartTime[:10]
+				}
+				if pEnd == "" && len(tp.EndTime) >= 10 {
+					pEnd = tp.EndTime[:10]
+				}
+			}
+			return instTotal, instUsed, pStart, pEnd
+		}
+
+		seenInst := map[string]bool{}
+		lhSuccessRegions := 0
+		lhFailedRegions := 0
+		for _, r := range regionResults {
+			if r.tpErr != nil {
+				warnings = append(warnings, "lighthouse("+r.region+"): "+r.tpErr.Error())
+			} else if r.instErr != nil {
+				warnings = append(warnings, "lighthouse_instances("+r.region+"): "+r.instErr.Error())
+			}
+			if r.tpOK || (r.instOK && len(r.instances) > 0) {
+				lhSuccessRegions++
+			} else if r.tpErr != nil || r.instErr != nil {
+				lhFailedRegions++
+			}
+
+			tpByInst := map[string][]lhTrafficPkg{}
+			tpOrder := make([]string, 0, len(r.trafficSets))
+			for _, ts := range r.trafficSets {
+				id := strings.TrimSpace(ts.InstanceId)
+				if id == "" {
+					continue
+				}
+				if _, exists := tpByInst[id]; !exists {
+					tpOrder = append(tpOrder, id)
+				}
+				tpByInst[id] = append(tpByInst[id], ts.TrafficPackageSet...)
+			}
+
+			// First pass: every active instance from DescribeInstances (includes 锐驰型 / unlimited plans omitted from TrafficPackages)
+			for _, inst := range r.instances {
+				instID := strings.TrimSpace(inst.InstanceId)
+				if instID == "" || seenInst[instID] {
+					continue
+				}
+				seenInst[instID] = true
+
+				instTotal, instUsed, pStart, pEnd := aggregatePackages(tpByInst[instID])
+				resetDay := parseResetDay(pStart)
+				if resetDay == 0 {
+					resetDay = parseResetDay(inst.CreatedTime)
+				}
+				if resetDay == 0 {
+					resetDay = 1
+				}
+				if pStart == "" || pEnd == "" {
+					ps, pe := renewal.MonthlyCycleWindow(resetDay, now)
+					if pStart == "" {
+						pStart = ps.Format("2006-01-02")
+					}
+					if pEnd == "" {
+						pEnd = pe.Format("2006-01-02")
+					}
+				}
+				displayName := strings.TrimSpace(instNameByID[instID])
+				if displayName == "" || strings.EqualFold(displayName, instID) {
+					if n := strings.TrimSpace(inst.InstanceName); n != "" {
+						displayName = n
+					}
+				}
+				if displayName == "" {
+					displayName = instID
+				}
+				roundedQuota := round2(instTotal)
+				traffic = append(traffic, collector.TrafficQuotaItem{
+					ServerID:    instID,
+					ServerName:  displayName,
+					UsedGB:      round2(instUsed),
+					QuotaGB:     roundedQuota, // 0 means unlimited / bandwidth-billed (e.g. 锐驰型)
+					TrafficMode: "both",
+					PeriodStart: pStart,
+					PeriodEnd:   pEnd,
+				})
+				expDate := ""
+				if len(inst.ExpiredTime) >= 10 {
+					expDate = inst.ExpiredTime[:10]
+				}
+				if idx, ok := instSubIdx[instID]; ok {
+					syncedSubs[idx].Category = "vps"
+					if (strings.TrimSpace(syncedSubs[idx].Name) == "" || strings.EqualFold(strings.TrimSpace(syncedSubs[idx].Name), instID)) && displayName != "" {
+						syncedSubs[idx].Name = displayName
+					}
+					if roundedQuota > 0 {
+						syncedSubs[idx].TrafficQuotaGB = roundedQuota
+					}
+					if resetDay > 0 {
+						syncedSubs[idx].TrafficResetDay = resetDay
+					}
+					if syncedSubs[idx].NextRenewalDate == "" && expDate != "" {
+						syncedSubs[idx].NextRenewalDate = expDate
+					}
+				} else if syncInstances {
+					instSubIdx[instID] = len(syncedSubs)
+					syncedSubs = append(syncedSubs, collector.SyncedSubscription{
+						ExternalKey:     "inst:" + instID,
+						Name:            displayName,
+						Category:        "vps",
+						Vendor:          "tencent",
+						Currency:        "CNY",
+						NextRenewalDate: expDate,
+						AutoRenew:       strings.EqualFold(inst.RenewFlag, "NOTIFY_AND_AUTO_RENEW"),
+						LinkedEntity:    instID,
+						TrafficQuotaGB:  roundedQuota,
+						TrafficResetDay: resetDay,
+					})
+				}
+			}
+
+			// Second pass: instances returned by DescribeInstancesTrafficPackages not seen in DescribeInstances
+			for _, instID := range tpOrder {
+				if seenInst[instID] {
+					continue
+				}
+				seenInst[instID] = true
+
+				instTotal, instUsed, pStart, pEnd := aggregatePackages(tpByInst[instID])
+				sName := strings.TrimSpace(instNameByID[instID])
+				if sName == "" {
+					sName = instID
+				}
+				roundedQuota := round2(instTotal)
+				traffic = append(traffic, collector.TrafficQuotaItem{
+					ServerID:    instID,
+					ServerName:  sName,
+					UsedGB:      round2(instUsed),
+					QuotaGB:     roundedQuota, // 0 means unlimited / bandwidth-billed
+					TrafficMode: "both",
+					PeriodStart: pStart,
+					PeriodEnd:   pEnd,
+				})
+				if idx, ok := instSubIdx[instID]; ok {
+					syncedSubs[idx].Category = "vps"
+					if roundedQuota > 0 {
+						syncedSubs[idx].TrafficQuotaGB = roundedQuota
+					}
+					if rd := parseResetDay(pStart); rd > 0 {
+						syncedSubs[idx].TrafficResetDay = rd
+					}
+				}
+			}
+		}
+		if lhSuccessRegions == 0 && lhFailedRegions > 0 {
 			skipTrafficReplace = true
 		}
 	}
@@ -390,6 +730,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		if domRaw, err := c.callTC3(ctx, domURL, "domain", "2018-08-08", "DescribeDomainNameList", "", sid, skey, `{"Limit":100,"Offset":0}`, now); err == nil {
 			var domResp struct {
 				Response struct {
+					Error     *tcError `json:"Error"`
 					DomainSet []struct {
 						DomainName     string `json:"DomainName"`
 						ExpirationDate string `json:"ExpirationDate"`
@@ -398,20 +739,24 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				} `json:"Response"`
 			}
 			if json.Unmarshal(domRaw, &domResp) == nil {
-				for _, d := range domResp.Response.DomainSet {
-					if d.DomainName == "" {
-						continue
+				if domResp.Response.Error != nil {
+					warnings = append(warnings, fmt.Sprintf("domains: %s: %s", domResp.Response.Error.Code, domResp.Response.Error.Message))
+				} else {
+					for _, d := range domResp.Response.DomainSet {
+						if d.DomainName == "" {
+							continue
+						}
+						exp := d.ExpirationDate
+						if len(exp) >= 10 && !strings.Contains(exp, "T") {
+							exp = exp[:10] + "T00:00:00Z"
+						}
+						domains = append(domains, collector.DomainItem{
+							Domain:    strings.ToLower(d.DomainName),
+							Registrar: "tencent",
+							ExpiresAt: exp,
+							AutoRenew: d.AutoRenewFlag == 1,
+						})
 					}
-					exp := d.ExpirationDate
-					if len(exp) >= 10 && !strings.Contains(exp, "T") {
-						exp = exp[:10] + "T00:00:00Z"
-					}
-					domains = append(domains, collector.DomainItem{
-						Domain:    strings.ToLower(d.DomainName),
-						Registrar: "tencent",
-						ExpiresAt: exp,
-						AutoRenew: d.AutoRenewFlag == 1,
-					})
 				}
 			}
 		} else {
@@ -451,7 +796,8 @@ func isTencentLighthouse(productCode, subProductCode, productName, instanceID st
 	return strings.Contains(code, "lighthouse") ||
 		strings.Contains(sub, "lighthouse") ||
 		strings.HasPrefix(id, "lhins-") ||
-		strings.Contains(name, "轻量")
+		strings.Contains(name, "轻量") ||
+		strings.Contains(name, "锐驰")
 }
 
 func classifyTencentCategory(productCode, subProductCode, productName, instanceID string) string {

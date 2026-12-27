@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -716,5 +718,146 @@ func TestNormalizeVendorAndAutoHeal(t *testing.T) {
 	}
 	if got, _ := d.GetSubscription(ctx, u.ID, customPanelSub.ID); got.Vendor != "CustomBrand" {
 		t.Fatalf("expected custom panel sub vendor preserved, got %q", got.Vendor)
+	}
+
+	// prometheus_node persists independently from linked_entity and survives UpsertSyncedSubscription
+	promSub := &Subscription{
+		UserID: u.ID, Name: "sh-ecs", Category: "vps", Vendor: "aliyun",
+		Currency: "CNY", Amount: 50, BillingCycle: "monthly",
+		LinkedEntity: "i-bp1ecs123", ExternalRef: "source:src-ali:inst:i-bp1ecs123",
+	}
+	if promSub.EffectivePrometheusNode() != "i-bp1ecs123" {
+		t.Fatalf("expected fallback to LinkedEntity, got %q", promSub.EffectivePrometheusNode())
+	}
+	if err := d.CreateSubscription(ctx, promSub); err != nil {
+		t.Fatalf("create promSub: %v", err)
+	}
+	promSub.PrometheusNode = "sh-ecs-01"
+	if err := d.UpdateSubscription(ctx, promSub); err != nil {
+		t.Fatalf("update promSub: %v", err)
+	}
+	if err := d.UpsertSyncedSubscription(ctx, &Subscription{
+		UserID: u.ID, Name: "sh-ecs", Category: "vps", Vendor: "aliyun",
+		Currency: "CNY", Amount: 60, BillingCycle: "monthly",
+		LinkedEntity: "i-bp1ecs123", ExternalRef: "source:src-ali:inst:i-bp1ecs123",
+	}); err != nil {
+		t.Fatalf("resync promSub: %v", err)
+	}
+	gotProm, _ := d.GetSubscription(ctx, u.ID, promSub.ID)
+	if gotProm.LinkedEntity != "i-bp1ecs123" || gotProm.PrometheusNode != "sh-ecs-01" || gotProm.EffectivePrometheusNode() != "sh-ecs-01" || gotProm.Amount != 60 {
+		t.Fatalf("expected prometheus_node preserved across cloud sync, got %+v", gotProm)
+	}
+}
+
+func TestFloat64PrecisionAndPostgresV5Migration(t *testing.T) {
+	realRe := regexp.MustCompile(`(?i)\bREAL\b`)
+	for _, m := range migrations {
+		for _, stmt := range m.statements {
+			if realRe.MatchString(stmt) {
+				t.Fatalf("migration v%d still contains REAL column type: %s", m.version, stmt)
+			}
+		}
+	}
+
+	var v5 *migration
+	for i := range migrations {
+		if migrations[i].version == 5 {
+			v5 = &migrations[i]
+			break
+		}
+	}
+	if v5 == nil {
+		t.Fatalf("expected migration v5 to exist")
+	}
+	if v5.driver != "postgres" {
+		t.Fatalf("expected migration v5 driver=postgres, got %q", v5.driver)
+	}
+	if len(v5.statements) == 0 || v5.statements[0] != "SET LOCAL extra_float_digits = 1" {
+		t.Fatalf("expected migration v5 to start with SET LOCAL extra_float_digits = 1, got %#v", v5.statements)
+	}
+	joined := strings.Join(v5.statements, "\n")
+	wantCols := map[string][]string{
+		"exchange_rates":          {"rate_to_usd", "manual_override"},
+		"cloud_snapshots":         {"balance", "cash_balance", "credit_balance", "credits_applied", "mtd_spend", "traffic_remaining_gb", "traffic_total_gb"},
+		"ai_credit_snapshots":     {"remaining_balance", "total_usage"},
+		"subscriptions":           {"amount", "traffic_quota_gb"},
+		"bills":                   {"list_amount", "discount_amount", "paid_amount", "base_amount", "fx_rate", "usage_kwh"},
+		"vps_traffic_snapshots":   {"used_gb", "quota_gb", "percent_used"},
+		"panel_traffic_snapshots": {"used_gb", "quota_gb", "percent_used"},
+		"monthly_spend_history":   {"fixed_amount", "cloud_amount", "electricity_amount", "total_amount"},
+	}
+	for tbl, cols := range wantCols {
+		if !strings.Contains(joined, "ALTER TABLE "+tbl) {
+			t.Fatalf("migration v5 missing ALTER TABLE %s", tbl)
+		}
+		for _, col := range cols {
+			clause := "ALTER COLUMN " + col + " TYPE DOUBLE PRECISION USING " + col + "::text::double precision"
+			if !strings.Contains(joined, clause) {
+				t.Fatalf("migration v5 missing clause for %s.%s: %s", tbl, col, clause)
+			}
+		}
+	}
+
+	ctx := context.Background()
+	d, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "float64.db"))
+	if err != nil {
+		t.Fatalf("open sqlite db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	var v5Count int
+	if err := d.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 5`).Scan(&v5Count); err != nil || v5Count != 1 {
+		t.Fatalf("expected schema_migrations to record v5 on sqlite, count=%d err=%v", v5Count, err)
+	}
+	// Idempotent re-migrate
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatalf("re-migrate: %v", err)
+	}
+
+	u := &User{Username: "fp-user", Role: "admin", Enabled: true}
+	if err := d.CreateUser(ctx, u); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	sub := &Subscription{
+		UserID: u.ID, Name: "Exact Sub", Category: "vps", Currency: "USD",
+		Amount: 11.94, BillingCycle: "monthly", Status: "active",
+	}
+	if err := d.CreateSubscription(ctx, sub); err != nil {
+		t.Fatalf("create sub: %v", err)
+	}
+	gotSub, err := d.GetSubscription(ctx, u.ID, sub.ID)
+	if err != nil || gotSub == nil || gotSub.Amount != 11.94 {
+		t.Fatalf("expected exact subscription amount 11.94, got %+v err=%v", gotSub, err)
+	}
+	bill := &Bill{
+		UserID: u.ID, SubscriptionID: sub.ID, Title: "Exact Bill", Category: "vps",
+		PaidDate: "2026-12-28", ListAmount: 11.94, PaidAmount: 11.94, Currency: "USD",
+		BaseAmount: 11.94, BaseCurrency: "USD", FXRate: 1, FXSource: "auto",
+	}
+	if err := d.CreateBill(ctx, bill); err != nil {
+		t.Fatalf("create bill: %v", err)
+	}
+	gotBills, err := d.ListBills(ctx, u.ID, sub.ID)
+	if err != nil || len(gotBills) != 1 || gotBills[0].PaidAmount != 11.94 {
+		t.Fatalf("expected exact bill paid_amount 11.94, got %+v err=%v", gotBills, err)
+	}
+	if err := d.UpsertExchangeRate(ctx, "VND", 0.00003937); err != nil {
+		t.Fatalf("upsert exchange rate: %v", err)
+	}
+	rates, err := d.ListExchangeRates(ctx)
+	if err != nil {
+		t.Fatalf("list exchange rates: %v", err)
+	}
+	foundVND := false
+	for _, r := range rates {
+		if r.Currency == "VND" {
+			foundVND = true
+			if r.RateToUSD != 0.00003937 {
+				t.Fatalf("expected exact VND rate 0.00003937, got %.12f", r.RateToUSD)
+			}
+		}
+	}
+	if !foundVND {
+		t.Fatalf("expected VND rate to be persisted")
 	}
 }
