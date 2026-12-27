@@ -127,7 +127,10 @@ export const FXTab: React.FC<FXTabProps> = ({
                 <td className="px-3 py-2.5 text-right tabular-nums font-medium">
                   <span className="text-[var(--text-muted)] mr-1">1 USD =</span>
                   <span>
-                    {Number(r.rate_to_usd).toFixed(4)} {r.currency}
+                    {Number(r.rate_to_usd) >= 100
+                      ? Number(r.rate_to_usd).toFixed(2)
+                      : Number(r.rate_to_usd).toFixed(4)}{' '}
+                    {r.currency}
                   </span>
                 </td>
                 {isAdmin && (

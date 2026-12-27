@@ -150,7 +150,7 @@ Item JSON fields:
 - "category" (string, REQUIRED): one of "vps", "domain", "cloud_fixed", "ai_member", "telecom", "saas", "media", "hardware", "electricity", "other".
 - "vendor" (string): provider or vendor name.
 - "billing_type" (string): one of "fixed", "usage", "prepaid", "metered".
-- "currency" (string, REQUIRED): ISO 4217 currency code e.g. "USD", "CNY", "EUR", "HKD", "JPY".
+- "currency" (string, REQUIRED): ISO 4217 currency code e.g. "USD", "CNY", "EUR", "HKD", "JPY", "AUD", "VND", "GBP", "SGD".
 - "amount" (number, REQUIRED): regular recurring billing cycle amount (or paid amount for standalone bills).
 - "billing_cycle" (string, REQUIRED): one of "monthly", "quarterly", "semiannual", "annual", "biennial", "triennial", "custom".
 - "custom_cycle_months" (integer): number of months when billing_cycle is "custom".

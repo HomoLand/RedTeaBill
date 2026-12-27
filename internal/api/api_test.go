@@ -2880,3 +2880,60 @@ func TestScopedSyncAllAndPanelTrafficUnification(t *testing.T) {
 		t.Fatalf("unexpected domains sync response: %+v", domRes)
 	}
 }
+
+func TestBillFXSmallUnitVND(t *testing.T) {
+	_, handler := newTestServer(t)
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// VND bill converted to CNY (default base currency: 1 USD = 7.25 CNY, 25400 VND)
+	billCNY := `{"title":"vHost VN","category":"vps","currency":"VND","paid_date":"2026-12-27","list_amount":599000,"discount_amount":0,"paid_amount":599000}`
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(billCNY))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create VND->CNY bill failed: %d %s", w.Code, w.Body.String())
+	}
+	var gotCNY db.Bill
+	_ = json.Unmarshal(w.Body.Bytes(), &gotCNY)
+	wantCNYRate := 7.25 / 25400.0
+	wantCNYAmt := math.Round((599000.0*wantCNYRate)*100) / 100
+	if gotCNY.FXRate <= 0 || math.Abs(gotCNY.FXRate-wantCNYRate) > 1e-7 {
+		t.Fatalf("VND->CNY fx_rate = %.10f, want ~%.10f", gotCNY.FXRate, wantCNYRate)
+	}
+	if math.Abs(gotCNY.BaseAmount-wantCNYAmt) > 0.01 {
+		t.Fatalf("VND->CNY base_amount = %.2f, want %.2f", gotCNY.BaseAmount, wantCNYAmt)
+	}
+
+	// Switch base currency to USD and verify tiny VND->USD rate does not round to 0
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"base_currency":"USD"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("switch base_currency to USD failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(billCNY))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create VND->USD bill failed: %d %s", w.Code, w.Body.String())
+	}
+	var gotUSD db.Bill
+	_ = json.Unmarshal(w.Body.Bytes(), &gotUSD)
+	wantUSDRate := 1.0 / 25400.0
+	wantUSDAmt := math.Round((599000.0*wantUSDRate)*100) / 100
+	if gotUSD.FXRate <= 0 || math.Abs(gotUSD.FXRate-wantUSDRate) > 1e-7 {
+		t.Fatalf("VND->USD fx_rate = %.10f, want ~%.10f", gotUSD.FXRate, wantUSDRate)
+	}
+	if math.Abs(gotUSD.BaseAmount-wantUSDAmt) > 0.01 {
+		t.Fatalf("VND->USD base_amount = %.2f, want %.2f", gotUSD.BaseAmount, wantUSDAmt)
+	}
+}

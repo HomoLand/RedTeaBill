@@ -8,6 +8,7 @@ import {
   computeLiveRate,
   createEmptyBillForm,
   createEmptySubForm,
+  formatRateInput,
   round2,
   todayISO,
   type BillFormState,
@@ -260,7 +261,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       update_default_amount: false,
     })
     setRenewFxDirty(false)
-    setRenewFxRate(rate > 0 ? String(rate) : '')
+    setRenewFxRate(rate > 0 ? formatRateInput(rate) : '')
     setRenewBaseAmount(rate > 0 ? String(round2(amt * rate)) : '')
   }
 
@@ -310,7 +311,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     const rate = getLiveRate(draft.currency, baseCur)
     setBillForm(draft)
     setBillFxDirty(false)
-    setBillFxRate(rate > 0 ? String(rate) : '')
+    setBillFxRate(rate > 0 ? formatRateInput(rate) : '')
     setBillBaseAmount(rate > 0 ? String(round2((Number(draft.paid_amount) || 0) * rate)) : '')
     setBillModalOpen(true)
   }
@@ -338,7 +339,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       notes: b.notes || '',
     })
     setBillFxDirty(false)
-    setBillFxRate(rate > 0 ? String(rate) : '')
+    setBillFxRate(rate > 0 ? formatRateInput(rate) : '')
     setBillBaseAmount(baseAmt > 0 ? String(baseAmt) : '')
     setBillModalOpen(true)
   }
@@ -517,7 +518,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
           const rate = getLiveRate(draft.currency, baseCur)
           setBillForm(draft)
           setBillFxDirty(false)
-          setBillFxRate(rate > 0 ? String(rate) : '')
+          setBillFxRate(rate > 0 ? formatRateInput(rate) : '')
           setBillBaseAmount(rate > 0 ? String(round2((Number(draft.paid_amount) || 0) * rate)) : '')
           setActiveTab('bills')
           setBillModalOpen(true)

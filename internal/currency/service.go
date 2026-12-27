@@ -27,10 +27,29 @@ var DefaultRatesToUSD = map[string]float64{
 	"CAD": 1.40,
 	"TWD": 32.5,
 	"KRW": 1410.0,
+	"VND": 25400.0,
+	"MYR": 4.45,
+	"THB": 34.5,
+	"IDR": 15900.0,
+	"PHP": 58.0,
+	"NZD": 1.70,
+	"MOP": 8.02,
 	"CHF": 0.88,
 	"INR": 84.5,
 	"RUB": 100.0,
 	"TRY": 34.5,
+	"BRL": 5.80,
+	"MXN": 20.0,
+	"PLN": 4.05,
+	"SEK": 10.8,
+	"NOK": 11.0,
+	"DKK": 6.85,
+	"AED": 3.6725,
+	"SAR": 3.75,
+	"ZAR": 18.0,
+	"ARS": 1020.0,
+	"NGN": 1550.0,
+	"UAH": 41.5,
 	"RTB": 1.8125, // 1 USD = 7.25 CNY / 4.00 CNY per bottle of iced black tea
 }
 
@@ -173,8 +192,18 @@ func (s *Service) SyncRates(ctx context.Context) error {
 	}
 	rates["RTB"] = math.Round((cnyRate/s.RedTeaPriceCNY())*10000) / 10000
 
-	now := db.NowRFC3339()
+	targets := make(map[string]struct{}, len(DefaultRatesToUSD)+len(s.rates))
 	for code := range DefaultRatesToUSD {
+		targets[code] = struct{}{}
+	}
+	s.mu.RLock()
+	for code := range s.rates {
+		targets[strings.ToUpper(strings.TrimSpace(code))] = struct{}{}
+	}
+	s.mu.RUnlock()
+
+	now := db.NowRFC3339()
+	for code := range targets {
 		val, ok := rates[code]
 		if !ok || val <= 0 {
 			continue

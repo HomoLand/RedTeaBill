@@ -471,14 +471,14 @@ func (s *Server) resolveBillFX(ctx context.Context, userID string, paidAmt float
 	if reqBaseAmt != nil && *reqBaseAmt > 0 {
 		baseAmt = round2(*reqBaseAmt)
 		if reqFXRate != nil && *reqFXRate > 0 {
-			fxRate = round4(*reqFXRate)
+			fxRate = roundRate(*reqFXRate)
 		} else if paidAmt > 0 {
-			fxRate = round4(baseAmt / paidAmt)
+			fxRate = roundRate(baseAmt / paidAmt)
 		}
 		return baseCur, fxRate, baseAmt, "manual"
 	}
 	if reqFXRate != nil && *reqFXRate > 0 {
-		fxRate = round4(*reqFXRate)
+		fxRate = roundRate(*reqFXRate)
 		baseAmt = round2(paidAmt * fxRate)
 		return baseCur, fxRate, baseAmt, "manual"
 	}
@@ -489,8 +489,8 @@ func (s *Server) resolveBillFX(ctx context.Context, userID string, paidAmt float
 		}
 		return baseCur, existing.FXRate, round2(paidAmt * existing.FXRate), src
 	}
-	fxRate = round4(s.FX.Convert(1, cur, baseCur))
-	baseAmt = round2(paidAmt * fxRate)
+	fxRate = roundRate(s.FX.Convert(1, cur, baseCur))
+	baseAmt = round2(s.FX.Convert(paidAmt, cur, baseCur))
 	return baseCur, fxRate, baseAmt, "auto"
 }
 
@@ -1073,4 +1073,14 @@ func round2(v float64) float64 {
 
 func round4(v float64) float64 {
 	return math.Round(v*10000) / 10000
+}
+
+func roundRate(v float64) float64 {
+	if v == 0 {
+		return 0
+	}
+	if math.Abs(v) < 0.001 {
+		return math.Round(v*1e8) / 1e8
+	}
+	return math.Round(v*1e6) / 1e6
 }

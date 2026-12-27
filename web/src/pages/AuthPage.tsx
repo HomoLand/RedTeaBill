@@ -185,7 +185,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoE
                 <FluentSelect
                   value={currency}
                   onChange={setCurrency}
-                  options={getCurrencyOptions(lang)}
+                  options={getCurrencyOptions(lang, true, currency)}
                 />
               </div>
             )}

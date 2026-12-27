@@ -317,6 +317,19 @@ export function round4(v: number): number {
   return Math.round(v * 10000) / 10000
 }
 
+export function roundRate(v: number): number {
+  if (!Number.isFinite(v) || v === 0) return 0
+  if (Math.abs(v) < 0.001) return Math.round(v * 1e8) / 1e8
+  return Math.round(v * 1e6) / 1e6
+}
+
+export function formatRateInput(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return ''
+  const r = roundRate(v)
+  const digits = Math.abs(r) < 0.001 ? 8 : 6
+  return r.toFixed(digits).replace(/\.?0+$/, '')
+}
+
 export function createEmptySubForm(): SubFormState {
   return {
     name: '',
@@ -375,5 +388,5 @@ export function computeLiveRate(fxRates: any[], fromCur: string, toCur: string):
   const rFrom = rateToUSD(f)
   const rTo = rateToUSD(tCur)
   if (rFrom <= 0 || rTo <= 0) return 0
-  return round4(rTo / rFrom)
+  return roundRate(rTo / rFrom)
 }

@@ -36,6 +36,8 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
   return data as T
 }
 
+const ZERO_DECIMAL_CURRENCIES = new Set(['VND', 'JPY', 'KRW', 'IDR'])
+
 export function fmtMoney(
   val: number | undefined | null,
   currency = 'CNY',
@@ -43,22 +45,34 @@ export function fmtMoney(
 ): string {
   const num = Number.isFinite(val as number) ? (val as number) : 0
   const locale = getIntlLocale(lang)
-  if (currency.toUpperCase() === 'RTB') {
+  const code = currency.toUpperCase()
+  if (code === 'RTB') {
     return `${num.toLocaleString(locale, {
       minimumFractionDigits: 1,
       maximumFractionDigits: 1,
     })} ${translate(lang, 'currency.rtbUnit')}`
   }
+  const digits =
+    ZERO_DECIMAL_CURRENCIES.has(code) && Math.abs(num - Math.round(num)) < 1e-6 ? 0 : 2
   try {
     return new Intl.NumberFormat(locale, {
       style: 'currency',
-      currency: currency.toUpperCase(),
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
+      currency: code,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(num)
   } catch {
-    return `${currency.toUpperCase()} ${num.toFixed(2)}`
+    return `${code} ${num.toFixed(digits)}`
   }
+}
+
+export function fmtFXRate(rate: number | undefined | null): string {
+  const n = Number(rate)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  if (n >= 1) return n.toFixed(2)
+  if (n >= 0.01) return n.toFixed(4)
+  if (n >= 0.0001) return n.toFixed(6).replace(/0+$/, '')
+  return n.toFixed(8).replace(/0+$/, '')
 }
 
 export function fmtBytes(bytes: number): string {

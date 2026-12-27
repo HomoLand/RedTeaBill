@@ -6,8 +6,9 @@ import { FluentSelect } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
 import {
   BILL_CATEGORIES,
+  formatRateInput,
   round2,
-  round4,
+  roundRate,
   type BillFormState,
   type SubscriptionItem,
 } from './types'
@@ -46,7 +47,10 @@ export const BillModal: React.FC<BillModalProps> = ({
   onClose,
 }) => {
   const { t } = createTranslator(lang)
-  const currencyOptions = useMemo(() => getCurrencyOptions(lang), [lang])
+  const currencyOptions = useMemo(
+    () => getCurrencyOptions(lang, true, form.currency),
+    [lang, form.currency],
+  )
 
   const syncBaseFromPaid = (paidVal: number, cur = form.currency, rateStr = fxRate) => {
     if (cur === baseCur) return
@@ -76,7 +80,7 @@ export const BillModal: React.FC<BillModalProps> = ({
           discount_amount: '0',
           paid_amount: amt,
         })
-        onFxChange(rate > 0 ? String(rate) : '', rate > 0 ? String(round2(amtNum * rate)) : '', false)
+        onFxChange(rate > 0 ? formatRateInput(rate) : '', rate > 0 ? String(round2(amtNum * rate)) : '', false)
         return
       }
     }
@@ -88,7 +92,7 @@ export const BillModal: React.FC<BillModalProps> = ({
     const rate = getLiveRate(cur, baseCur)
     const paid = Number(form.paid_amount)
     onFxChange(
-      rate > 0 ? String(rate) : '',
+      rate > 0 ? formatRateInput(rate) : '',
       rate > 0 && Number.isFinite(paid) && paid >= 0 ? String(round2(paid * rate)) : '',
       false,
     )
@@ -153,7 +157,7 @@ export const BillModal: React.FC<BillModalProps> = ({
     const paid = Number(form.paid_amount)
     const nextRate =
       Number.isFinite(baseAmt) && baseAmt > 0 && Number.isFinite(paid) && paid > 0
-        ? String(round4(baseAmt / paid))
+        ? formatRateInput(roundRate(baseAmt / paid))
         : fxRate
     onFxChange(nextRate, val, true)
   }
@@ -304,7 +308,7 @@ export const BillModal: React.FC<BillModalProps> = ({
                 <input
                   className="input h-8 tabular-nums text-xs"
                   type="number"
-                  step="0.0001"
+                  step="any"
                   min="0"
                   value={fxRate}
                   onChange={(e) => handleFxRateChange(e.target.value)}

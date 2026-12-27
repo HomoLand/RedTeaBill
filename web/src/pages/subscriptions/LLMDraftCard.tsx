@@ -8,6 +8,7 @@ import {
   ExternalLink,
 } from 'lucide-react'
 import { fmtMoney, formatCloudVendor } from '../../lib/api'
+import { getCurrencyOptions } from '../../lib/currencies'
 import { Lang, createTranslator } from '../../i18n'
 import { FluentBadge, FluentSelect, FluentToggle } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
@@ -344,6 +345,8 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
             <div className="space-y-2">
               <FormField label={t('bills.modal.linkedSub')}>
                 <FluentSelect
+                  size="sm"
+                  disabled={saving}
                   value={draft.matchedSubId}
                   onChange={(val) =>
                     onChange({
@@ -384,12 +387,12 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
           )}
 
           {/* Common Core Fields */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className={`grid grid-cols-1 sm:grid-cols-2 ${draft.action === 'update_subscription' ? 'lg:grid-cols-3' : 'lg:grid-cols-4'} gap-2.5`}>
             {draft.action !== 'update_subscription' && (
               <FormField label={t('subs.llm.preview.name')}>
                 <input
                   type="text"
-                  className="input !h-8 !py-1 text-xs"
+                  className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs"
                   value={draft.name}
                   disabled={saving}
                   onChange={(e) => onChange({ name: e.target.value })}
@@ -399,7 +402,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
             <FormField label={t('subs.llm.preview.vendor')}>
               <input
                 type="text"
-                className="input !h-8 !py-1 text-xs"
+                className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs"
                 value={draft.vendor}
                 disabled={saving}
                 onChange={(e) => onChange({ vendor: e.target.value })}
@@ -407,6 +410,8 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
             </FormField>
             <FormField label={t('subs.llm.preview.category')}>
               <FluentSelect
+                size="sm"
+                disabled={saving}
                 value={draft.category}
                 onChange={(val) => onChange({ category: val })}
                 options={BILL_CATEGORIES.filter((c) => c !== 'all').map((c) => ({
@@ -416,13 +421,12 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
               />
             </FormField>
             <FormField label={t('subs.llm.preview.currency')}>
-              <input
-                type="text"
-                className="input !h-8 !py-1 text-xs uppercase tabular-nums"
-                value={draft.currency}
+              <FluentSelect
+                size="sm"
                 disabled={saving}
-                maxLength={5}
-                onChange={(e) => onChange({ currency: e.target.value.toUpperCase() })}
+                value={(draft.currency || 'CNY').toUpperCase()}
+                onChange={(val) => onChange({ currency: val })}
+                options={getCurrencyOptions(lang, true, draft.currency)}
               />
             </FormField>
           </div>
@@ -439,7 +443,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                     type="number"
                     step="0.01"
                     min="0"
-                    className="input !h-8 !py-1 text-xs tabular-nums"
+                    className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.amount}
                     disabled={saving}
                     onChange={(e) => onChange({ amount: e.target.value })}
@@ -447,6 +451,8 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 </FormField>
                 <FormField label={t('subs.llm.preview.cycle')}>
                   <FluentSelect
+                    size="sm"
+                    disabled={saving}
                     value={draft.billingCycle}
                     onChange={(val) => onChange({ billingCycle: val })}
                     options={CYCLES.map((c) => ({ value: c, label: t(`cyc_${c}`) }))}
@@ -455,7 +461,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 <FormField label={t('subs.llm.preview.nextRenewal')}>
                   <input
                     type="date"
-                    className="input !h-8 !py-1 text-xs tabular-nums"
+                    className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.nextRenewalDate}
                     disabled={saving}
                     onChange={(e) => onChange({ nextRenewalDate: e.target.value })}
@@ -463,12 +469,14 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 </FormField>
                 <FormField label={t('subs.llm.preview.status')}>
                   <FluentSelect
+                    size="sm"
+                    disabled={saving}
                     value={draft.status || 'active'}
                     onChange={(val) => onChange({ status: val })}
                     options={[
-                      { value: 'active', label: t('st_active') },
-                      { value: 'paused', label: t('st_paused') },
-                      { value: 'retired', label: t('st_retired') },
+                      { value: 'active', label: t('subs.plans.statusActive') },
+                      { value: 'paused', label: t('subs.plans.statusPaused') },
+                      { value: 'retired', label: t('subs.plans.statusRetired') },
                     ]}
                   />
                 </FormField>
@@ -511,7 +519,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                     type="number"
                     step="0.01"
                     min="0"
-                    className="input !h-8 !py-1 text-xs tabular-nums"
+                    className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.listAmount}
                     disabled={saving}
                     onChange={(e) => onChange({ listAmount: e.target.value })}
@@ -522,7 +530,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                     type="number"
                     step="0.01"
                     min="0"
-                    className="input !h-8 !py-1 text-xs tabular-nums"
+                    className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.discountAmount}
                     disabled={saving}
                     onChange={(e) => onChange({ discountAmount: e.target.value })}
@@ -533,7 +541,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                     type="number"
                     step="0.01"
                     min="0"
-                    className="input !h-8 !py-1 text-xs tabular-nums"
+                    className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.paidAmount}
                     disabled={saving}
                     onChange={(e) => onChange({ paidAmount: e.target.value })}
@@ -542,7 +550,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 <FormField label={t('bills.modal.paidDate')}>
                   <input
                     type="date"
-                    className="input !h-8 !py-1 text-xs tabular-nums"
+                    className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.paidDate}
                     disabled={saving}
                     onChange={(e) => onChange({ paidDate: e.target.value })}
@@ -553,7 +561,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 <FormField label={t('bills.colNotes')}>
                   <input
                     type="text"
-                    className="input !h-8 !py-1 text-xs"
+                    className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs"
                     value={draft.promoNote}
                     disabled={saving}
                     placeholder={t('subs.renew.promoPh')}
@@ -566,7 +574,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                       type="number"
                       step="0.1"
                       min="0"
-                      className="input !h-8 !py-1 text-xs tabular-nums"
+                      className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                       value={draft.usageKWh}
                       disabled={saving}
                       onChange={(e) => onChange({ usageKWh: e.target.value })}
@@ -576,7 +584,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                   <FormField label={t('bills.modal.notes')}>
                     <input
                       type="text"
-                      className="input !h-8 !py-1 text-xs"
+                      className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs"
                       value={draft.notes}
                       disabled={saving}
                       onChange={(e) => onChange({ notes: e.target.value })}

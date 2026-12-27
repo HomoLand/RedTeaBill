@@ -42,6 +42,12 @@ function resolveAction(raw: LLMParseItem): LLMAction {
   return 'create_subscription'
 }
 
+const SUB_STATUS_I18N_KEY: Record<string, string> = {
+  active: 'subs.plans.statusActive',
+  paused: 'subs.plans.statusPaused',
+  retired: 'subs.plans.statusRetired',
+}
+
 export function computeSubDiffs(
   draft: LLMDraftItem,
   existing: SubscriptionItem,
@@ -98,8 +104,8 @@ export function computeSubDiffs(
   if (nextStatus && nextStatus !== prevStatus) {
     diffs.push({
       key: 'status',
-      from: t(`st_${prevStatus}`),
-      to: t(`st_${nextStatus}`),
+      from: SUB_STATUS_I18N_KEY[prevStatus] ? t(SUB_STATUS_I18N_KEY[prevStatus]) : prevStatus,
+      to: SUB_STATUS_I18N_KEY[nextStatus] ? t(SUB_STATUS_I18N_KEY[nextStatus]) : nextStatus,
     })
   }
 

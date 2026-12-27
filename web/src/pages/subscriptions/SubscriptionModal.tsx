@@ -34,7 +34,10 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   onClose,
 }) => {
   const { t } = createTranslator(lang)
-  const currencyOptions = useMemo(() => getCurrencyOptions(lang), [lang])
+  const currencyOptions = useMemo(
+    () => getCurrencyOptions(lang, true, form.currency),
+    [lang, form.currency],
+  )
 
   return (
     <Modal

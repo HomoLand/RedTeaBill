@@ -4,7 +4,7 @@ import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import { FluentInfoBar, FluentToggle } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
-import { round2, round4, type RenewFormState, type SubscriptionItem } from './types'
+import { formatRateInput, round2, roundRate, type RenewFormState, type SubscriptionItem } from './types'
 
 interface RenewModalProps {
   lang: Lang
@@ -94,7 +94,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
     const paid = Number(form.paid_amount)
     const nextRate =
       Number.isFinite(baseAmt) && baseAmt > 0 && Number.isFinite(paid) && paid > 0
-        ? String(round4(baseAmt / paid))
+        ? formatRateInput(roundRate(baseAmt / paid))
         : fxRate
     onFxChange(nextRate, val, true)
   }
@@ -188,7 +188,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                   <input
                     className="input h-8 tabular-nums text-xs"
                     type="number"
-                    step="0.0001"
+                    step="any"
                     min="0"
                     value={fxRate}
                     onChange={(e) => handleFxRateChange(e.target.value)}

@@ -59,7 +59,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           <FluentSelect
             value={general.base_currency}
             onChange={(val) => setGeneral({ ...general, base_currency: val })}
-            options={getCurrencyOptions(lang)}
+            options={getCurrencyOptions(lang, true, general.base_currency)}
           />
         </FormField>
         <FormField

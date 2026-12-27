@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, RefreshCw, Coffee, CalendarDays } from 'lucide-react'
-import { api, fmtMoney, formatCloudVendor, localDateISO } from '../lib/api'
+import { api, fmtFXRate, fmtMoney, formatCloudVendor, localDateISO } from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
 import { Modal } from '../components/Modal'
 import { FluentInfoBar, FluentBadge, type ToastFn } from '../components/FluentUI'
@@ -546,7 +546,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                     {ev.currency && ev.currency !== baseCur && Number(ev.base_amount) > 0 && (
                       <div className="text-[10px] text-[var(--text-muted)]">
                         ≈ {fmtMoney(ev.base_amount, baseCur, lang)}
-                        {Number(ev.fx_rate) > 0 ? ` @${Number(ev.fx_rate).toFixed(2)}` : ''}
+                        {Number(ev.fx_rate) > 0 ? ` @${fmtFXRate(ev.fx_rate)}` : ''}
                       </div>
                     )}
                   </div>

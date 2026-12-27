@@ -11,7 +11,7 @@ import {
   Tag,
   Receipt,
 } from 'lucide-react'
-import { fmtMoney, formatCloudVendor, localMonthISO, toRedTeaBottles } from '../../lib/api'
+import { fmtFXRate, fmtMoney, formatCloudVendor, localMonthISO, toRedTeaBottles } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { FluentBadge, FluentSelect, EmptyState } from '../../components/FluentUI'
 import { KpiCard } from '../../components/PagePrimitives'
@@ -555,7 +555,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                             }
                           >
                             ≈ {fmtMoney(b.base_amount, baseCur, lang)}
-                            {Number(b.fx_rate) > 0 ? ` @${Number(b.fx_rate).toFixed(2)}` : ''}
+                            {Number(b.fx_rate) > 0 ? ` @${fmtFXRate(b.fx_rate)}` : ''}
                           </div>
                         )}
                       </td>
