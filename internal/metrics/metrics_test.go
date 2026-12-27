@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -15,44 +16,54 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/db"
 )
 
-func TestMetricsExpositionAndNoSecretLeak(t *testing.T) {
+func TestSystemMetricsExposition(t *testing.T) {
 	ctx := context.Background()
-	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "metrics.db"))
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "sys_metrics.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	defer func() { _ = store.Close() }()
-	fx := currency.NewService(store)
 
-	_ = store.CreateDataSource(ctx, &db.DataSource{
-		Name: "AWS-Prod", Provider: "aws", Category: "cloud", Enabled: true,
-		SecretsEnc: "enc:v1:SUPERSECRETKEY12345",
-	})
-	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: "s1", Provider: "aws", AccountName: "AWS-Prod", Balance: 150, CashBalance: 0, CreditBalance: 150, CreditsApplied: 12.5, MTDSpend: 0, Currency: "USD",
-	})
-	// Duplicate display name must NOT cause HTTP 500 in promhttp
-	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: "s2", Provider: "aws", AccountName: "AWS-Prod", Balance: 200, MTDSpend: 5, Currency: "USD",
-	})
-	_ = store.ReplacePanelTrafficSnapshots(ctx, "vf1", []db.PanelTrafficSnapshot{
-		{SourceID: "vf1", Provider: "virtfusion", AccountName: "VF", ServerID: "1", ServerName: "panel-node", Hostname: "vf-hk-01", UsedGB: 90, QuotaGB: 100, PercentUsed: 90},
-	})
-	_ = store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
-		SourceID: "a1", Provider: "openrouter", AccountName: "Main", RemainingBalance: 45.2, Currency: "USD",
-	})
-	_ = store.UpsertDomainRecord(ctx, &db.DomainRecord{
-		Domain: "example.com", Registrar: "Cloudflare", ExpiresAt: "2027-06-01T00:00:00Z",
-	})
+	admin := &db.User{Username: "admin-secret-name", Role: "admin", Enabled: true}
+	bob := &db.User{Username: "bob-tenant", Role: "user", Enabled: true}
+	disabled := &db.User{Username: "disabled-user", Role: "user", Enabled: false}
+	_ = store.CreateUser(ctx, admin)
+	_ = store.CreateUser(ctx, bob)
+	_ = store.CreateUser(ctx, disabled)
+
+	_ = store.CreateSession(ctx, admin.ID, "sess-1", time.Now().UTC().Add(time.Hour))
+	_ = store.CreateSession(ctx, bob.ID, "sess-exp", time.Now().UTC().Add(-time.Hour))
+
+	_ = store.CreateAPIToken(ctx, &db.APIToken{UserID: admin.ID, Name: "tok-active", TokenPrefix: "rtb_1", TokenHash: "h1"})
+	rev := &db.APIToken{UserID: bob.ID, Name: "tok-rev", TokenPrefix: "rtb_2", TokenHash: "h2"}
+	_ = store.CreateAPIToken(ctx, rev)
+	_, _ = store.RevokeAPIToken(ctx, bob.ID, rev.ID)
+
+	dsOK := &db.DataSource{UserID: admin.ID, Name: "AWS-Private-Acct", Provider: "aws", Category: "cloud", Enabled: true, SecretsEnc: "enc:v1:TOPSECRET999"}
+	dsErr := &db.DataSource{UserID: bob.ID, Name: "GCP-Private-Acct", Provider: "gcp", Category: "cloud", Enabled: true}
+	dsPend := &db.DataSource{UserID: bob.ID, Name: "Ali-Private-Acct", Provider: "aliyun", Category: "cloud", Enabled: true}
+	dsDis := &db.DataSource{UserID: bob.ID, Name: "Az-Disabled", Provider: "azure", Category: "cloud", Enabled: false}
+	for _, ds := range []*db.DataSource{dsOK, dsErr, dsPend, dsDis} {
+		_ = store.CreateDataSource(ctx, ds)
+	}
+	_, _ = store.Exec(ctx, `UPDATE data_sources SET last_status = 'ok' WHERE id = ?`, dsOK.ID)
+	_, _ = store.Exec(ctx, `UPDATE data_sources SET last_status = 'error' WHERE id = ?`, dsErr.ID)
+	_, _ = store.Exec(ctx, `UPDATE data_sources SET last_status = 'pending' WHERE id = ?`, dsPend.ID)
+
+	_ = store.UpsertExchangeRate(ctx, "USD", 1.0)
+	_ = store.UpsertExchangeRate(ctx, "CNY", 7.2)
+
+	// Tenant financial records MUST NOT appear in system /metrics
+	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{UserID: admin.ID, SourceID: dsOK.ID, Provider: "aws", AccountName: "AWS-Private-Acct", Balance: 999, MTDSpend: 123, Currency: "USD"})
+	_ = store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{UserID: admin.ID, SourceID: "a1", Provider: "openrouter", AccountName: "OR-Main", RemainingBalance: 45, Currency: "USD"})
+	_ = store.UpsertDomainRecord(ctx, &db.DomainRecord{UserID: admin.ID, Domain: "private-domain.example", Registrar: "Cloudflare", ExpiresAt: "2027-06-01T00:00:00Z"})
+	_ = store.CreateSubscription(ctx, &db.Subscription{UserID: admin.ID, Name: "Secret-VPS", Category: "vps", Vendor: "hidden", Currency: "USD", Amount: 20, BillingCycle: "monthly", NextRenewalDate: "2027-01-01", Status: "active"})
 
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(NewCollector(&Provider{
-		Store:       store,
-		FX:          fx,
-		BaseCur:     func(context.Context) string { return "CNY" },
-		MonthlyBudg: func(context.Context) float64 { return 500 },
-		ElecKWh30d:  func(context.Context) float64 { return 180 },
-		ElecCost30d: func(context.Context) float64 { return 95.4 },
+	reg.MustRegister(NewSystemCollector(&SystemProvider{
+		Store:     store,
+		Version:   "1.0.0",
+		StartedAt: time.Now().UTC().Add(-10 * time.Second),
 	}))
 
 	w := httptest.NewRecorder()
@@ -62,6 +73,123 @@ func TestMetricsExpositionAndNoSecretLeak(t *testing.T) {
 	}
 	body := w.Body.String()
 	expected := []string{
+		`redteabill_build_info{db_driver="sqlite",version="1.0.0"} 1`,
+		`redteabill_start_time_seconds`,
+		`redteabill_uptime_seconds`,
+		`redteabill_db_up 1`,
+		`redteabill_users_total{status="enabled"} 2`,
+		`redteabill_users_total{status="disabled"} 1`,
+		`redteabill_users_by_role{role="admin"} 1`,
+		`redteabill_users_by_role{role="user"} 2`,
+		`redteabill_active_sessions 1`,
+		`redteabill_api_tokens_active 1`,
+		`redteabill_data_sources_total{status="enabled"} 3`,
+		`redteabill_data_sources_total{status="disabled"} 1`,
+		`redteabill_data_sources_by_sync_status{status="ok"} 1`,
+		`redteabill_data_sources_by_sync_status{status="error"} 1`,
+		`redteabill_data_sources_by_sync_status{status="pending"} 1`,
+		`redteabill_fx_rates_total 2`,
+		`redteabill_fx_last_sync_timestamp_seconds`,
+	}
+	for _, m := range expected {
+		if !strings.Contains(body, m) {
+			t.Errorf("missing system metric %q in output:\n%s", m, body)
+		}
+	}
+	forbidden := []string{
+		"finops_",
+		"cloud_",
+		"domain_",
+		"ai_credit_",
+		"admin-secret-name",
+		"bob-tenant",
+		"AWS-Private-Acct",
+		"GCP-Private-Acct",
+		"private-domain.example",
+		"Secret-VPS",
+		"TOPSECRET999",
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(body, bad) {
+			t.Errorf("unexpected tenant/secret data %q leaked in system /metrics:\n%s", bad, body)
+		}
+	}
+}
+
+func TestUserMetricsIsolationAndNoSecretLeak(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "metrics.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	fx := currency.NewService(store)
+
+	alice := &db.User{Username: "alice", Role: "admin", Enabled: true}
+	bob := &db.User{Username: "bob", Role: "user", Enabled: true}
+	_ = store.CreateUser(ctx, alice)
+	_ = store.CreateUser(ctx, bob)
+
+	_ = store.CreateDataSource(ctx, &db.DataSource{
+		UserID: alice.ID, Name: "AWS-Prod", Provider: "aws", Category: "cloud", Enabled: true,
+		SecretsEnc: "enc:v1:SUPERSECRETKEY12345",
+	})
+	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: alice.ID, SourceID: "s1", Provider: "aws", AccountName: "AWS-Prod", Balance: 150, CashBalance: 0, CreditBalance: 150, CreditsApplied: 12.5, MTDSpend: 0, Currency: "USD",
+	})
+	// Duplicate display name must NOT cause HTTP 500 in promhttp
+	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: alice.ID, SourceID: "s2", Provider: "aws", AccountName: "AWS-Prod", Balance: 200, MTDSpend: 5, Currency: "USD",
+	})
+	_ = store.ReplacePanelTrafficSnapshots(ctx, alice.ID, "vf1", []db.PanelTrafficSnapshot{
+		{UserID: alice.ID, SourceID: "vf1", Provider: "virtfusion", AccountName: "VF", ServerID: "1", ServerName: "panel-node", Hostname: "vf-hk-01", UsedGB: 90, QuotaGB: 100, PercentUsed: 90},
+	})
+	_ = store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		UserID: alice.ID, SourceID: "a1", Provider: "openrouter", AccountName: "Main", RemainingBalance: 45.2, Currency: "USD",
+	})
+	_ = store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID: alice.ID, Domain: "alice.example.com", Registrar: "Cloudflare", ExpiresAt: "2027-06-01T00:00:00Z",
+	})
+	_ = store.CreateSubscription(ctx, &db.Subscription{
+		UserID: alice.ID, Name: "Alice-VPS", Category: "vps", Vendor: "alice-vendor", Currency: "USD", Amount: 12, BillingCycle: "monthly", NextRenewalDate: "2027-01-10", Status: "active",
+	})
+
+	// Bob's isolated data
+	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: bob.ID, SourceID: "b-s1", Provider: "gcp", AccountName: "Bob-GCP", Balance: 88, MTDSpend: 11, Currency: "USD",
+	})
+	_ = store.ReplacePanelTrafficSnapshots(ctx, bob.ID, "b-vf1", []db.PanelTrafficSnapshot{
+		{UserID: bob.ID, SourceID: "b-vf1", Provider: "virtfusion", AccountName: "Bob-VF", ServerID: "9", ServerName: "bob-node", Hostname: "bob-sg-01", UsedGB: 12, QuotaGB: 500, PercentUsed: 2.4},
+	})
+	_ = store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID: bob.ID, Domain: "bob.example.org", Registrar: "Spaceship", ExpiresAt: "2027-08-01T00:00:00Z",
+	})
+	_ = store.CreateSubscription(ctx, &db.Subscription{
+		UserID: bob.ID, Name: "Bob-Sub", Category: "saas", Vendor: "bob-vendor", Currency: "USD", Amount: 30, BillingCycle: "monthly", NextRenewalDate: "2027-01-15", Status: "active",
+	})
+
+	provider := &UserProvider{
+		Store:       store,
+		FX:          fx,
+		BaseCur:     func(context.Context, string) string { return "CNY" },
+		MonthlyBudg: func(context.Context, string) float64 { return 500 },
+		ElecKWh30d:  func(context.Context, string) float64 { return 180 },
+		ElecCost30d: func(context.Context, string) float64 { return 95.4 },
+	}
+
+	scrape := func(uid string) string {
+		reg := prometheus.NewRegistry()
+		reg.MustRegister(NewUserCollector(ctx, provider, uid))
+		w := httptest.NewRecorder()
+		promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		return w.Body.String()
+	}
+
+	aliceBody := scrape(alice.ID)
+	expectedAlice := []string{
 		"finops_monthly_total_cost",
 		"finops_monthly_budget",
 		"finops_electricity_kwh_30d",
@@ -70,15 +198,17 @@ func TestMetricsExpositionAndNoSecretLeak(t *testing.T) {
 		"cloud_account_balance",
 		"cloud_credit_balance",
 		"cloud_mtd_spend",
+		`domain="alice.example.com"`,
+		`name="Alice-VPS"`,
 		"domain_days_until_expiry",
 		"ai_credit_balance",
 	}
-	for _, m := range expected {
-		if !strings.Contains(body, m) {
-			t.Errorf("missing metric %q in output", m)
+	for _, m := range expectedAlice {
+		if !strings.Contains(aliceBody, m) {
+			t.Errorf("missing metric %q in alice output", m)
 		}
 	}
-	forbidden := []string{
+	forbiddenAlice := []string{
 		"cloudflare_tunnel_up",
 		"cloudflare_zone_waf_blocked_24h",
 		"cloudflare_zone_requests_24h",
@@ -87,13 +217,130 @@ func TestMetricsExpositionAndNoSecretLeak(t *testing.T) {
 		"cloudflare_r2_buckets_count",
 		"cloudflare_workers_scripts_count",
 		"domain_dnssec_enabled",
+		"Bob-GCP",
+		"bob-sg-01",
+		"bob.example.org",
+		"Bob-Sub",
+		"SUPERSECRETKEY12345",
 	}
-	for _, m := range forbidden {
-		if strings.Contains(body, m) {
-			t.Errorf("unexpected removed metric %q in output", m)
+	for _, m := range forbiddenAlice {
+		if strings.Contains(aliceBody, m) {
+			t.Errorf("unexpected metric/data %q in alice output", m)
 		}
 	}
-	if strings.Contains(body, "SUPERSECRETKEY12345") {
-		t.Fatalf("secret leaked into /metrics output!")
+
+	bobBody := scrape(bob.ID)
+	for _, m := range []string{`account="Bob-GCP"`, `node="bob-sg-01"`, `domain="bob.example.org"`, `name="Bob-Sub"`} {
+		if !strings.Contains(bobBody, m) {
+			t.Errorf("missing bob metric %q in bob output", m)
+		}
+	}
+	for _, m := range []string{"AWS-Prod", "vf-hk-01", "alice.example.com", "Alice-VPS", "SUPERSECRETKEY12345"} {
+		if strings.Contains(bobBody, m) {
+			t.Errorf("alice data %q leaked into bob output", m)
+		}
+	}
+}
+
+func TestUserCollectorDefensiveGuardsAndElecStats(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Nil providers must not panic
+	for _, col := range []prometheus.Collector{
+		NewSystemCollector(nil),
+		NewUserCollector(ctx, nil, "u1"),
+		NewUserCollector(ctx, &UserProvider{}, "u1"),
+	} {
+		nilReg := prometheus.NewRegistry()
+		nilReg.MustRegister(col)
+		wNil := httptest.NewRecorder()
+		promhttp.HandlerFor(nilReg, promhttp.HandlerOpts{}).ServeHTTP(wNil, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if wNil.Code != http.StatusOK {
+			t.Fatalf("expected 200 on nil provider, got %d", wNil.Code)
+		}
+	}
+
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "guards.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	u := &db.User{Username: "guard-user", Role: "user", Enabled: true}
+	_ = store.CreateUser(ctx, u)
+	_ = store.CreateSubscription(ctx, &db.Subscription{
+		UserID: u.ID, Name: "Native-CNY", Category: "saas", Currency: "CNY", Amount: 50, BillingCycle: "monthly", Status: "active",
+	})
+	_ = store.CreateSubscription(ctx, &db.Subscription{
+		UserID: u.ID, Name: "Foreign-USD", Category: "saas", Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
+	})
+	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: u.ID, SourceID: "cs1", Provider: "aliyun", AccountName: "Ali", Balance: 100, MTDSpend: 25, Currency: "CNY",
+	})
+	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: u.ID, SourceID: "cs2", Provider: "aws", AccountName: "AWS", Balance: 10, MTDSpend: 5, Currency: "USD",
+	})
+
+	// 2. Nil FX must not panic and ElecStats must be called once (preferred over ElecKWh30d/ElecCost30d)
+	elecStatsCalls := 0
+	fallbackCalls := 0
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(NewUserCollector(ctx, &UserProvider{
+		Store: store,
+		FX:    nil,
+		BaseCur: func(context.Context, string) string {
+			return "CNY"
+		},
+		ElecStats: func(context.Context, string) (float64, float64) {
+			elecStatsCalls++
+			return 120, 60
+		},
+		ElecKWh30d: func(context.Context, string) float64 {
+			fallbackCalls++
+			return 999
+		},
+		ElecCost30d: func(context.Context, string) float64 {
+			fallbackCalls++
+			return 999
+		},
+	}, u.ID))
+	w := httptest.NewRecorder()
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 with nil FX, got %d", w.Code)
+	}
+	body := w.Body.String()
+	if elecStatsCalls != 1 || fallbackCalls != 0 {
+		t.Fatalf("expected ElecStats called once and fallbacks 0, got elecStats=%d fallback=%d", elecStatsCalls, fallbackCalls)
+	}
+	// Native CNY total: 50 (sub) + 25 (cloud) + 60 (elec) = 135; USD entries skipped cleanly without FX
+	for _, want := range []string{
+		`finops_electricity_kwh_30d 120`,
+		`finops_electricity_cost_30d{currency="CNY"} 60`,
+		`finops_monthly_total_cost{currency="CNY"} 135`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in output:\n%s", want, body)
+		}
+	}
+
+	// 3. Canceled context must short-circuit without emitting bogus 0 totals
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	cReg := prometheus.NewRegistry()
+	cReg.MustRegister(NewUserCollector(canceledCtx, &UserProvider{
+		Store: store,
+		ElecStats: func(context.Context, string) (float64, float64) {
+			t.Fatalf("ElecStats must not run on canceled context")
+			return 0, 0
+		},
+	}, u.ID))
+	wCancel := httptest.NewRecorder()
+	promhttp.HandlerFor(cReg, promhttp.HandlerOpts{}).ServeHTTP(wCancel, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+	if wCancel.Code != http.StatusOK {
+		t.Fatalf("expected 200 on canceled ctx scrape, got %d", wCancel.Code)
+	}
+	if strings.Contains(wCancel.Body.String(), "finops_monthly_total_cost") || strings.Contains(wCancel.Body.String(), "finops_electricity_kwh_30d") {
+		t.Fatalf("expected no emitted metrics on canceled context, got:\n%s", wCancel.Body.String())
 	}
 }

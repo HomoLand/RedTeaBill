@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
@@ -40,23 +40,23 @@ func (s *Server) NewRouter() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": "1.0.0"})
 	})
 
-	// Native Prometheus /metrics endpoint
-	reg := prometheus.NewRegistry()
-	reg.MustRegister(metrics.NewCollector(&metrics.Provider{
+	// Native system-level Prometheus /metrics endpoint (no tenant billing or PII data)
+	sysReg := prometheus.NewRegistry()
+	sysReg.MustRegister(collectors.NewGoCollector())
+	sysReg.MustRegister(metrics.NewSystemCollector(&metrics.SystemProvider{
+		Store:     s.Store,
+		Version:   "1.0.0",
+		StartedAt: s.StartedAt,
+	}))
+	r.With(s.Auth.MetricsAuth).Handle("/metrics", promhttp.HandlerFor(sysReg, promhttp.HandlerOpts{}))
+
+	userMetricsProvider := &metrics.UserProvider{
 		Store:       s.Store,
 		FX:          s.FX,
 		BaseCur:     s.GetBaseCurrency,
 		MonthlyBudg: s.GetMonthlyBudget,
-		ElecKWh30d: func(ctx context.Context) float64 {
-			kwh, _ := s.GetElectricityStats(ctx)
-			return kwh
-		},
-		ElecCost30d: func(ctx context.Context) float64 {
-			_, cost := s.GetElectricityStats(ctx)
-			return cost
-		},
-	}))
-	r.With(s.Auth.MetricsAuth).Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+		ElecStats:   s.GetElectricityStats,
+	}
 
 	// OpenAPI spec & embedded lightweight docs viewer
 	r.Get("/api/v1/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
@@ -76,8 +76,8 @@ func (s *Server) NewRouter() http.Handler {
 	// Public auth routes
 	r.Route("/api/v1/auth", func(ar chi.Router) {
 		ar.Get("/status", s.handleAuthStatus)
-		ar.With(authRateLimitMiddleware(loginLimiter, s.Auth)).Post("/setup", s.handleAuthSetup)
-		ar.With(authRateLimitMiddleware(loginLimiter, s.Auth)).Post("/login", s.handleAuthLogin)
+		ar.With(auth.RequireSameOrigin, authRateLimitMiddleware(loginLimiter, s.Auth)).Post("/setup", s.handleAuthSetup)
+		ar.With(auth.RequireSameOrigin, authRateLimitMiddleware(loginLimiter, s.Auth)).Post("/login", s.handleAuthLogin)
 		ar.With(auth.RequireSameOrigin).Post("/logout", s.handleAuthLogout)
 		ar.Get("/oidc/login", s.Auth.HandleOIDCLogin)
 		ar.Get("/oidc/callback", s.Auth.HandleOIDCCallback)
@@ -94,6 +94,18 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Get("/api/v1/tokens", s.handleListTokens)
 		pr.Post("/api/v1/tokens", s.handleCreateToken)
 		pr.Delete("/api/v1/tokens/{id}", s.handleRevokeToken)
+
+		// Per-user Prometheus billing & quota metrics (isolated to authenticated user)
+		pr.Get("/api/v1/metrics", func(w http.ResponseWriter, r *http.Request) {
+			u := auth.UserFromContext(r.Context())
+			if u == nil {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			uReg := prometheus.NewRegistry()
+			uReg.MustRegister(metrics.NewUserCollector(r.Context(), userMetricsProvider, u.ID))
+			promhttp.HandlerFor(uReg, promhttp.HandlerOpts{}).ServeHTTP(w, r)
+		})
 
 		// Dashboard & Calendar
 		pr.Get("/api/v1/dashboard/overview", s.handleDashboardOverview)
@@ -147,12 +159,10 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Post("/api/v1/alerts/evaluate", s.handleEvaluateAlerts)
 		pr.Get("/api/v1/alerts/logs", s.handleListAlertLogs)
 
-		// Settings & Currency
+		// Settings & Currency (per-user except FX mutation & auth)
 		pr.Get("/api/v1/settings/general", s.handleGetGeneralSettings)
 		pr.Put("/api/v1/settings/general", s.handleUpdateGeneralSettings)
 		pr.Get("/api/v1/currency/rates", s.handleListRates)
-		pr.Post("/api/v1/currency/sync", s.handleSyncRates)
-		pr.Put("/api/v1/currency/override", s.handleOverrideRate)
 		pr.Get("/api/v1/settings/prometheus", s.handleGetPrometheusSettings)
 		pr.Put("/api/v1/settings/prometheus", s.handleUpdatePrometheusSettings)
 		pr.Post("/api/v1/settings/prometheus/test", s.handleTestPrometheusSettings)
@@ -166,8 +176,19 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Get("/api/v1/settings/llm", s.handleGetLLMSettings)
 		pr.Put("/api/v1/settings/llm", s.handleUpdateLLMSettings)
 		pr.Post("/api/v1/settings/llm/test", s.handleTestLLMSettings)
-		pr.Get("/api/v1/settings/auth", s.handleGetAuthSettings)
-		pr.Put("/api/v1/settings/auth", s.handleUpdateAuthSettings)
+
+		// Admin-only system controls
+		pr.Group(func(ar chi.Router) {
+			ar.Use(s.Auth.RequireAdmin)
+			ar.Get("/api/v1/users", s.handleListUsers)
+			ar.Post("/api/v1/users", s.handleCreateUser)
+			ar.Put("/api/v1/users/{id}", s.handleUpdateUser)
+			ar.Delete("/api/v1/users/{id}", s.handleDeleteUser)
+			ar.Post("/api/v1/currency/sync", s.handleSyncRates)
+			ar.Put("/api/v1/currency/override", s.handleOverrideRate)
+			ar.Get("/api/v1/settings/auth", s.handleGetAuthSettings)
+			ar.Put("/api/v1/settings/auth", s.handleUpdateAuthSettings)
+		})
 	})
 
 	// Embedded React SPA fallback
@@ -185,7 +206,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/metrics" {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)

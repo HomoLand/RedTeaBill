@@ -66,7 +66,7 @@ func Load() Config {
 		SSOMode:            strings.ToLower(getEnv("SSO_MODE", "disabled")),
 		SSOHeaderUser:      getEnv("SSO_HEADER_USER", "Remote-User"),
 		SSOHeaderEmail:     getEnv("SSO_HEADER_EMAIL", "Remote-Email"),
-		SSOTrustedProxies:  getEnv("SSO_TRUSTED_PROXIES", "127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"),
+		SSOTrustedProxies:  getEnv("SSO_TRUSTED_PROXIES", "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7"),
 		SyncTickSeconds:    tick,
 		LogLevel:           strings.ToLower(getEnv("LOG_LEVEL", "info")),
 		DemoMode:           demoMode,

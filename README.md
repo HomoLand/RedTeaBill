@@ -113,12 +113,12 @@ make build
 | `ADMIN_USERNAME` | *(empty)* | Optional bootstrap admin username (otherwise use Web setup wizard) |
 | `ADMIN_PASSWORD` | *(empty)* | Optional bootstrap admin password |
 | `COOKIE_SECURE` | `auto` | Session cookie `Secure` flag (`auto` \| `true` \| `false`) |
-| `METRICS_AUTH_MODE` | `none` | `/metrics` auth mode (`none` \| `bearer`) |
-| `METRICS_BEARER_TOKEN` | *(empty)* | Bearer token required when `METRICS_AUTH_MODE=bearer` |
+| `METRICS_AUTH_MODE` | `none` | System `/metrics` auth mode (`none` \| `bearer`) |
+| `METRICS_BEARER_TOKEN` | *(empty)* | Bearer token required for system `/metrics` when `METRICS_AUTH_MODE=bearer` |
 | `SSO_MODE` | `disabled` | SSO mode (`disabled` \| `header` \| `oidc`) |
 | `SSO_HEADER_USER` | `Remote-User` | ForwardAuth username header |
 | `SSO_HEADER_EMAIL` | `Remote-Email` | ForwardAuth email header |
-| `SSO_TRUSTED_PROXIES` | `127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | CIDRs trusted to pass proxy/ForwardAuth headers |
+| `SSO_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7` | CIDRs trusted to pass proxy/ForwardAuth headers (narrow to your reverse-proxy IP/CIDR when using `SSO_MODE=header`) |
 | `SYNC_TICK_SECONDS` | `60` | Scheduler tick interval in seconds (min `5`) |
 | `LOG_LEVEL` | `info` | Structured log level (`debug` \| `info` \| `warn` \| `error`) |
 | `DEMO_MODE` | `false` | Seed realistic sample data on an empty DB |
@@ -126,16 +126,22 @@ make build
 </details>
 
 <details>
-<summary>Expand Prometheus <code>/metrics</code> groups & OpenAPI notes</summary>
+<summary>Expand Prometheus <code>/metrics</code> &amp; <code>/api/v1/metrics</code> groups &amp; OpenAPI notes</summary>
 
 <br />
 
-| Group | Labels | Description |
-| --- | --- | --- |
-| `finops_*` | `currency`, `category`, `name`, `vendor`, `node` | Monthly spend/budget, amortized costs, renewal countdowns, electricity, VPS traffic (panels + Prometheus) |
-| `cloud_*` | `provider`, `account`, `currency`, `category` | Cloud cash/credit balances, MTD spend, and billing source sync status |
-| `domain_*` | `domain`, `registrar` | Domain expiration countdown |
-| `ai_credit_*` | `provider`, `account`, `currency` | Remaining AI API credit balances |
+Metrics are split into two endpoints for multi-user isolation:
+
+- **System metrics (`GET /metrics`)**: Guarded by `METRICS_AUTH_MODE` (`none` or `bearer`). Exposes instance telemetry only — zero user billing, account, domain, or secret data.
+- **Per-user billing &amp; quota metrics (`GET /api/v1/metrics`)**: Authenticated per user via Personal API Token (`Authorization: Bearer rtb_...` or `X-API-Key`), session cookie, or trusted ForwardAuth header. Returns strictly the caller's own metrics.
+
+| Endpoint | Group | Labels | Description |
+| --- | --- | --- | --- |
+| `/metrics` | `redteabill_*` / `go_*` | `version`, `db_driver`, `status`, `role` | Build info, uptime, DB ping, aggregate user/session/token/source/FX counts, Go runtime |
+| `/api/v1/metrics` | `finops_*` | `currency`, `category`, `name`, `vendor`, `node` | Monthly spend/budget, amortized costs, renewal countdowns, electricity, VPS traffic (panels + Prometheus) |
+| `/api/v1/metrics` | `cloud_*` | `provider`, `account`, `currency`, `category` | Cloud cash/credit balances, MTD spend, and billing source sync status |
+| `/api/v1/metrics` | `domain_*` | `domain`, `registrar` | Domain expiration countdown |
+| `/api/v1/metrics` | `ai_credit_*` | `provider`, `account`, `currency` | Remaining AI API credit balances |
 
 The complete OpenAPI spec is embedded locally at `/api/v1/openapi.yaml` (works air-gapped); `/api/docs` loads Swagger UI from CDN for interactive browsing.
 

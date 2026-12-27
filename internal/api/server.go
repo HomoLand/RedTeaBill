@@ -35,6 +35,13 @@ type ElectricityEstimate struct {
 	Breakdown   []promcol.TierUsage `json:"breakdown,omitempty"`
 }
 
+type userElecState struct {
+	lastKWh     float64
+	lastAt      string
+	lastErr     string
+	staleReason string
+}
+
 // Server wires together DB, cipher, FX, collectors, auth, notifier, and scheduler.
 type Server struct {
 	Store          *db.DB
@@ -45,15 +52,15 @@ type Server struct {
 	RDAP           *registrar.RDAP
 	Notifier       *notify.Evaluator
 	BaseCurDefault string
+	StartedAt      time.Time
 
-	syncMu  sync.Mutex
-	running map[string]bool
+	syncMu      sync.Mutex
+	running     map[string]bool
+	promRunning map[string]bool
+	evalRunning map[string]bool
 
-	elecMu              sync.RWMutex
-	lastElecKWh         float64
-	lastElecAt          string
-	lastElecErr         string
-	lastElecStaleReason string
+	elecMu    sync.RWMutex
+	elecState map[string]*userElecState
 }
 
 func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSvc *auth.Service, reg *collector.Registry, rdap *registrar.RDAP, baseCur string) *Server {
@@ -65,7 +72,11 @@ func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSv
 		Registry:       reg,
 		RDAP:           rdap,
 		BaseCurDefault: baseCur,
+		StartedAt:      time.Now().UTC(),
 		running:        map[string]bool{},
+		promRunning:    map[string]bool{},
+		evalRunning:    map[string]bool{},
+		elecState:      map[string]*userElecState{},
 	}
 	s.Notifier = &notify.Evaluator{
 		Store:        store,
@@ -78,8 +89,36 @@ func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSv
 	return s
 }
 
-func (s *Server) GetBaseCurrency(ctx context.Context) string {
-	if st, ok, err := s.Store.GetSetting(ctx, "base_currency"); err == nil && ok && strings.TrimSpace(st.ValueText) != "" {
+func (s *Server) clearUserElecState(userID string) {
+	s.elecMu.Lock()
+	delete(s.elecState, userID)
+	s.elecMu.Unlock()
+}
+
+func (s *Server) getUserElecSnapshot(userID string) userElecState {
+	s.elecMu.RLock()
+	st := s.elecState[userID]
+	var cp userElecState
+	if st != nil {
+		cp = *st
+	}
+	s.elecMu.RUnlock()
+	return cp
+}
+
+func (s *Server) setUserElecState(userID string, fn func(*userElecState)) {
+	s.elecMu.Lock()
+	st := s.elecState[userID]
+	if st == nil {
+		st = &userElecState{}
+		s.elecState[userID] = st
+	}
+	fn(st)
+	s.elecMu.Unlock()
+}
+
+func (s *Server) GetBaseCurrency(ctx context.Context, userID string) string {
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "base_currency"); err == nil && ok && strings.TrimSpace(st.ValueText) != "" {
 		return strings.ToUpper(strings.TrimSpace(st.ValueText))
 	}
 	if s.BaseCurDefault != "" {
@@ -88,8 +127,8 @@ func (s *Server) GetBaseCurrency(ctx context.Context) string {
 	return "CNY"
 }
 
-func (s *Server) GetMonthlyBudget(ctx context.Context) float64 {
-	if st, ok, err := s.Store.GetSetting(ctx, "monthly_budget"); err == nil && ok && st.ValueText != "" {
+func (s *Server) GetMonthlyBudget(ctx context.Context, userID string) float64 {
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "monthly_budget"); err == nil && ok && st.ValueText != "" {
 		var v float64
 		if _, err := fmt.Sscanf(st.ValueText, "%f", &v); err == nil && v >= 0 {
 			return v
@@ -98,12 +137,12 @@ func (s *Server) GetMonthlyBudget(ctx context.Context) float64 {
 	return 0
 }
 
-func (s *Server) GetPrometheusConfig(ctx context.Context) promcol.Config {
+func (s *Server) GetPrometheusConfig(ctx context.Context, userID string) promcol.Config {
 	cfg := promcol.DefaultConfig()
-	if st, ok, err := s.Store.GetSetting(ctx, "prometheus_config"); err == nil && ok && st.ValueText != "" {
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "prometheus_config"); err == nil && ok && st.ValueText != "" {
 		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
 	}
-	if sec, ok, err := s.Store.GetSetting(ctx, "prometheus_secrets"); err == nil && ok && sec.ValueText != "" {
+	if sec, ok, err := s.Store.GetUserSetting(ctx, userID, "prometheus_secrets"); err == nil && ok && sec.ValueText != "" {
 		if m, err := s.Cipher.DecryptMap(sec.ValueText); err == nil {
 			if p := m["password"]; p != "" {
 				cfg.Password = p
@@ -116,10 +155,10 @@ func (s *Server) GetPrometheusConfig(ctx context.Context) promcol.Config {
 	return cfg
 }
 
-func (s *Server) GetPowerSourceConfig(ctx context.Context) promcol.PowerSourceConfig {
+func (s *Server) GetPowerSourceConfig(ctx context.Context, userID string) promcol.PowerSourceConfig {
 	def := promcol.DefaultPowerSourceConfig()
 	cfg := def
-	if st, ok, err := s.Store.GetSetting(ctx, "power_source_config"); err == nil && ok && st.ValueText != "" {
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "power_source_config"); err == nil && ok && st.ValueText != "" {
 		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
 	}
 	switch cfg.Mode {
@@ -136,10 +175,10 @@ func (s *Server) GetPowerSourceConfig(ctx context.Context) promcol.PowerSourceCo
 	return cfg
 }
 
-func (s *Server) GetTrafficSourceConfig(ctx context.Context) promcol.TrafficSourceConfig {
+func (s *Server) GetTrafficSourceConfig(ctx context.Context, userID string) promcol.TrafficSourceConfig {
 	def := promcol.DefaultTrafficSourceConfig()
 	cfg := def
-	if st, ok, err := s.Store.GetSetting(ctx, "traffic_source_config"); err == nil && ok && st.ValueText != "" {
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "traffic_source_config"); err == nil && ok && st.ValueText != "" {
 		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
 	}
 	switch cfg.Mode {
@@ -156,20 +195,20 @@ func (s *Server) GetTrafficSourceConfig(ctx context.Context) promcol.TrafficSour
 	return cfg
 }
 
-func (s *Server) GetElectricityTariff(ctx context.Context) promcol.ElectricityTariff {
+func (s *Server) GetElectricityTariff(ctx context.Context, userID string) promcol.ElectricityTariff {
 	t := promcol.DefaultTariff()
-	if st, ok, err := s.Store.GetSetting(ctx, "electricity_tariff"); err == nil && ok && st.ValueText != "" {
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "electricity_tariff"); err == nil && ok && st.ValueText != "" {
 		_ = json.Unmarshal([]byte(st.ValueText), &t)
 	}
 	if t.Currency == "" {
-		t.Currency = s.GetBaseCurrency(ctx)
+		t.Currency = s.GetBaseCurrency(ctx, userID)
 	}
 	return t
 }
 
-func (s *Server) resolveLLMSourceKey(ctx context.Context, sourceID string) (string, error) {
+func (s *Server) resolveLLMSourceKey(ctx context.Context, userID, sourceID string) (string, error) {
 	id := strings.TrimSpace(sourceID)
-	ds, err := s.Store.GetDataSource(ctx, id)
+	ds, err := s.Store.GetDataSource(ctx, userID, id)
 	if err != nil {
 		return "", err
 	}
@@ -193,20 +232,20 @@ func (s *Server) resolveLLMSourceKey(ctx context.Context, sourceID string) (stri
 	return apiKey, nil
 }
 
-func (s *Server) GetLLMConfig(ctx context.Context) llm.Config {
+func (s *Server) GetLLMConfig(ctx context.Context, userID string) llm.Config {
 	cfg := llm.DefaultConfig()
-	if st, ok, err := s.Store.GetSetting(ctx, "llm_config"); err == nil && ok && st.ValueText != "" {
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "llm_config"); err == nil && ok && st.ValueText != "" {
 		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
 	}
 	if strings.TrimSpace(cfg.SourceID) != "" {
-		if key, err := s.resolveLLMSourceKey(ctx, cfg.SourceID); err == nil {
+		if key, err := s.resolveLLMSourceKey(ctx, userID, cfg.SourceID); err == nil {
 			cfg.APIKey = key
 		} else {
 			cfg.APIKey = ""
 		}
 		return cfg
 	}
-	if sec, ok, err := s.Store.GetSetting(ctx, "llm_api_key"); err == nil && ok && sec.ValueText != "" {
+	if sec, ok, err := s.Store.GetUserSetting(ctx, userID, "llm_api_key"); err == nil && ok && sec.ValueText != "" {
 		if plain, err := s.Cipher.DecryptString(sec.ValueText); err == nil {
 			cfg.APIKey = plain
 		}
@@ -214,8 +253,8 @@ func (s *Server) GetLLMConfig(ctx context.Context) llm.Config {
 	return cfg
 }
 
-func (s *Server) loadLastGoodElectricity(ctx context.Context) (float64, string) {
-	st, ok, err := s.Store.GetSetting(ctx, "last_good_electricity")
+func (s *Server) loadLastGoodElectricity(ctx context.Context, userID string) (float64, string) {
+	st, ok, err := s.Store.GetUserSetting(ctx, userID, "last_good_electricity")
 	if err != nil || !ok || strings.TrimSpace(st.ValueText) == "" {
 		return 0, ""
 	}
@@ -229,7 +268,7 @@ func (s *Server) loadLastGoodElectricity(ctx context.Context) (float64, string) 
 	return payload.KWh, payload.SyncedAt
 }
 
-func (s *Server) saveLastGoodElectricity(ctx context.Context, kwh float64, syncedAt string) {
+func (s *Server) saveLastGoodElectricity(ctx context.Context, userID string, kwh float64, syncedAt string) {
 	b, err := json.Marshal(map[string]any{
 		"kwh":       kwh,
 		"synced_at": syncedAt,
@@ -237,12 +276,12 @@ func (s *Server) saveLastGoodElectricity(ctx context.Context, kwh float64, synce
 	if err != nil {
 		return
 	}
-	_ = s.Store.SetSetting(ctx, "last_good_electricity", string(b), false)
+	_ = s.Store.SetUserSetting(ctx, userID, "last_good_electricity", string(b), false)
 }
 
-func (s *Server) sumCurrentMonthElectricityBills(ctx context.Context, now time.Time, baseCur string, tariff promcol.ElectricityTariff) (float64, float64, []promcol.TierUsage, bool) {
+func (s *Server) sumCurrentMonthElectricityBills(ctx context.Context, userID string, now time.Time, baseCur string, tariff promcol.ElectricityTariff) (float64, float64, []promcol.TierUsage, bool) {
 	month := now.Format("2006-01")
-	bills, err := s.Store.ListBills(ctx, "")
+	bills, err := s.Store.ListBills(ctx, userID, "")
 	if err != nil {
 		return 0, 0, nil, false
 	}
@@ -264,11 +303,11 @@ func (s *Server) sumCurrentMonthElectricityBills(ctx context.Context, now time.T
 	return mKWh, mCost, bd, true
 }
 
-func (s *Server) ResolveElectricityEstimate(ctx context.Context) ElectricityEstimate {
-	tariff := s.GetElectricityTariff(ctx)
-	baseCur := s.GetBaseCurrency(ctx)
-	promCfg := s.GetPrometheusConfig(ctx)
-	powerCfg := s.GetPowerSourceConfig(ctx)
+func (s *Server) ResolveElectricityEstimate(ctx context.Context, userID string) ElectricityEstimate {
+	tariff := s.GetElectricityTariff(ctx, userID)
+	baseCur := s.GetBaseCurrency(ctx, userID)
+	promCfg := s.GetPrometheusConfig(ctx, userID)
+	powerCfg := s.GetPowerSourceConfig(ctx, userID)
 	now := time.Now().UTC()
 
 	calcBase := func(kwh float64) (float64, []promcol.TierUsage) {
@@ -291,7 +330,7 @@ func (s *Server) ResolveElectricityEstimate(ctx context.Context) ElectricityEsti
 	}
 
 	if powerCfg.Mode == "manual" {
-		if mKWh, mCost, bd, ok := s.sumCurrentMonthElectricityBills(ctx, now, baseCur, tariff); ok {
+		if mKWh, mCost, bd, ok := s.sumCurrentMonthElectricityBills(ctx, userID, now, baseCur, tariff); ok {
 			return ElectricityEstimate{
 				KWh:       mKWh,
 				Cost:      mCost,
@@ -302,12 +341,11 @@ func (s *Server) ResolveElectricityEstimate(ctx context.Context) ElectricityEsti
 		return ElectricityEstimate{Source: "none"}
 	}
 
-	s.elecMu.RLock()
-	memKWh := s.lastElecKWh
-	memAt := s.lastElecAt
-	memErr := s.lastElecErr
-	memStale := s.lastElecStaleReason
-	s.elecMu.RUnlock()
+	st := s.getUserElecSnapshot(userID)
+	memKWh := st.lastKWh
+	memAt := st.lastAt
+	memErr := st.lastErr
+	memStale := st.staleReason
 
 	// 1. Live Prometheus sample
 	if memKWh > 0 && memStale == "" && memErr == "" {
@@ -324,7 +362,7 @@ func (s *Server) ResolveElectricityEstimate(ctx context.Context) ElectricityEsti
 	// 2. Last-known-good cached Prometheus reading (memory or persisted)
 	candKWh, candAt := memKWh, memAt
 	if candKWh <= 0 && promCfg.Enabled && strings.TrimSpace(promCfg.URL) != "" {
-		candKWh, candAt = s.loadLastGoodElectricity(ctx)
+		candKWh, candAt = s.loadLastGoodElectricity(ctx, userID)
 	}
 	if candKWh > 0 && candAt != "" {
 		if t, err := time.Parse(time.RFC3339, candAt); err == nil && now.Sub(t) <= maxCachedElectricityAge {
@@ -350,7 +388,7 @@ func (s *Server) ResolveElectricityEstimate(ctx context.Context) ElectricityEsti
 	}
 
 	// 3. Current-month unified electricity bills
-	if mKWh, mCost, bd, ok := s.sumCurrentMonthElectricityBills(ctx, now, baseCur, tariff); ok {
+	if mKWh, mCost, bd, ok := s.sumCurrentMonthElectricityBills(ctx, userID, now, baseCur, tariff); ok {
 		return ElectricityEstimate{
 			KWh:         mKWh,
 			Cost:        mCost,
@@ -385,20 +423,20 @@ func (s *Server) ResolveElectricityEstimate(ctx context.Context) ElectricityEsti
 	}
 }
 
-func (s *Server) GetElectricityStats(ctx context.Context) (float64, float64) {
-	est := s.ResolveElectricityEstimate(ctx)
+func (s *Server) GetElectricityStats(ctx context.Context, userID string) (float64, float64) {
+	est := s.ResolveElectricityEstimate(ctx, userID)
 	return est.KWh, est.Cost
 }
 
-func (s *Server) ComputeCurrentMonthlyTotal(ctx context.Context) float64 {
-	fixed, cloud, elec := s.computeBreakdown(ctx)
+func (s *Server) ComputeCurrentMonthlyTotal(ctx context.Context, userID string) float64 {
+	fixed, cloud, elec := s.computeBreakdown(ctx, userID)
 	return fixed + cloud + elec
 }
 
-func (s *Server) computeBreakdown(ctx context.Context) (fixed, cloud, elec float64) {
-	baseCur := s.GetBaseCurrency(ctx)
-	activeBills := s.activeBillsBySub(ctx, time.Now().UTC())
-	if subs, err := s.Store.ListSubscriptions(ctx); err == nil {
+func (s *Server) computeBreakdown(ctx context.Context, userID string) (fixed, cloud, elec float64) {
+	baseCur := s.GetBaseCurrency(ctx, userID)
+	activeBills := s.activeBillsBySub(ctx, userID, time.Now().UTC())
+	if subs, err := s.Store.ListSubscriptions(ctx, userID); err == nil {
 		for _, sub := range subs {
 			if sub.Status != "active" {
 				continue
@@ -407,24 +445,24 @@ func (s *Server) computeBreakdown(ctx context.Context) (fixed, cloud, elec float
 			fixed += renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
 		}
 	}
-	if snaps, err := s.Store.ListLatestCloudSnapshots(ctx); err == nil {
+	if snaps, err := s.Store.ListLatestCloudSnapshots(ctx, userID); err == nil {
 		for _, cs := range snaps {
 			cloud += s.FX.Convert(cs.MTDSpend, cs.Currency, baseCur)
 		}
 	}
-	_, elec = s.GetElectricityStats(ctx)
+	_, elec = s.GetElectricityStats(ctx, userID)
 	return fixed, cloud, elec
 }
 
 // resolveBillFX locks settlement exchange rate and base-currency amount for a bill.
-func (s *Server) resolveBillFX(ctx context.Context, paidAmt float64, cur, reqBaseCur string, reqFXRate, reqBaseAmt *float64, existing *db.Bill) (baseCur string, fxRate, baseAmt float64, fxSource string) {
+func (s *Server) resolveBillFX(ctx context.Context, userID string, paidAmt float64, cur, reqBaseCur string, reqFXRate, reqBaseAmt *float64, existing *db.Bill) (baseCur string, fxRate, baseAmt float64, fxSource string) {
 	cur = strings.ToUpper(strings.TrimSpace(cur))
 	baseCur = strings.ToUpper(strings.TrimSpace(reqBaseCur))
 	if baseCur == "" {
 		if existing != nil && strings.TrimSpace(existing.BaseCurrency) != "" && strings.EqualFold(existing.Currency, cur) {
 			baseCur = strings.ToUpper(strings.TrimSpace(existing.BaseCurrency))
 		} else {
-			baseCur = s.GetBaseCurrency(ctx)
+			baseCur = s.GetBaseCurrency(ctx, userID)
 		}
 	}
 	if strings.EqualFold(cur, baseCur) {
@@ -477,10 +515,10 @@ func (s *Server) billBaseAmounts(_ context.Context, b db.Bill, targetBaseCur str
 }
 
 // activeBillsBySub returns the most recent bill covering today's service period per subscription.
-func (s *Server) activeBillsBySub(ctx context.Context, now time.Time) map[string]db.Bill {
+func (s *Server) activeBillsBySub(ctx context.Context, userID string, now time.Time) map[string]db.Bill {
 	today := now.UTC().Format("2006-01-02")
 	out := map[string]db.Bill{}
-	bills, err := s.Store.ListBills(ctx, "")
+	bills, err := s.Store.ListBills(ctx, userID, "")
 	if err != nil {
 		return out
 	}
@@ -507,11 +545,12 @@ func (s *Server) effectiveSubBaseAmount(ctx context.Context, sub db.Subscription
 	return s.FX.Convert(sub.Amount, sub.Currency, baseCur), false
 }
 
-func (s *Server) RollupCurrentMonth(ctx context.Context) {
-	fixed, cloud, elec := s.computeBreakdown(ctx)
-	baseCur := s.GetBaseCurrency(ctx)
+func (s *Server) RollupCurrentMonth(ctx context.Context, userID string) {
+	fixed, cloud, elec := s.computeBreakdown(ctx, userID)
+	baseCur := s.GetBaseCurrency(ctx, userID)
 	month := time.Now().UTC().Format("2006-01")
 	_ = s.Store.UpsertMonthlySpend(ctx, &db.MonthlySpendHistory{
+		UserID:            userID,
 		Month:             month,
 		Currency:          baseCur,
 		FixedAmount:       round2(fixed),
@@ -522,37 +561,37 @@ func (s *Server) RollupCurrentMonth(ctx context.Context) {
 }
 
 // SyncDataSource executes a single data source collector and persists its snapshot.
-func (s *Server) SyncDataSource(ctx context.Context, sourceID string) (*collector.CollectResult, error) {
-	s.syncMu.Lock()
-	if s.running[sourceID] {
-		s.syncMu.Unlock()
-		return nil, fmt.Errorf("sync already in progress")
-	}
-	s.running[sourceID] = true
-	s.syncMu.Unlock()
-	defer func() {
-		s.syncMu.Lock()
-		delete(s.running, sourceID)
-		s.syncMu.Unlock()
-	}()
-
-	ds, err := s.Store.GetDataSource(ctx, sourceID)
+func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*collector.CollectResult, error) {
+	ds, err := s.Store.GetDataSource(ctx, userID, sourceID)
 	if err != nil || ds == nil {
 		return nil, fmt.Errorf("data source not found")
 	}
+	runKey := userID + ":" + sourceID
+	s.syncMu.Lock()
+	if s.running[runKey] {
+		s.syncMu.Unlock()
+		return nil, fmt.Errorf("sync already in progress")
+	}
+	s.running[runKey] = true
+	s.syncMu.Unlock()
+	defer func() {
+		s.syncMu.Lock()
+		delete(s.running, runKey)
+		s.syncMu.Unlock()
+	}()
 	col, ok := s.Registry.Get(ds.Provider)
 	if !ok {
 		return nil, fmt.Errorf("unknown provider %q", ds.Provider)
 	}
 	secrets, err := s.Cipher.DecryptMap(ds.SecretsEnc)
 	if err != nil {
-		_ = s.Store.UpdateDataSourceSyncResult(ctx, ds.ID, "error", "decrypt secrets: "+err.Error(), ds.ConsecutiveFailures+1)
+		_ = s.Store.UpdateDataSourceSyncResult(ctx, userID, ds.ID, "error", "decrypt secrets: "+err.Error(), ds.ConsecutiveFailures+1)
 		return nil, err
 	}
 	cfg := collector.ParseJSONConfig(ds.ConfigJSON)
 	res, err := col.Collect(ctx, cfg, secrets)
 	if err != nil {
-		_ = s.Store.UpdateDataSourceSyncResult(ctx, ds.ID, "error", err.Error(), ds.ConsecutiveFailures+1)
+		_ = s.Store.UpdateDataSourceSyncResult(ctx, userID, ds.ID, "error", err.Error(), ds.ConsecutiveFailures+1)
 		return nil, err
 	}
 
@@ -561,6 +600,7 @@ func (s *Server) SyncDataSource(ctx context.Context, sourceID string) (*collecto
 		svcJSON, _ := json.Marshal(res.Cloud.Services)
 		extraJSON, _ := json.Marshal(res.Cloud.Extra)
 		if err := s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+			UserID:             userID,
 			SourceID:           ds.ID,
 			Provider:           ds.Provider,
 			AccountName:        ds.Name,
@@ -602,6 +642,7 @@ func (s *Server) SyncDataSource(ctx context.Context, sourceID string) (*collecto
 				cycle = "monthly"
 			}
 			if err := s.Store.UpsertSyncedSubscription(ctx, &db.Subscription{
+				UserID:          userID,
 				Name:            item.Name,
 				Category:        cat,
 				Vendor:          vendor,
@@ -629,6 +670,7 @@ func (s *Server) SyncDataSource(ctx context.Context, sourceID string) (*collecto
 				pct = round2((tr.UsedGB / tr.QuotaGB) * 100.0)
 			}
 			items = append(items, db.PanelTrafficSnapshot{
+				UserID:      userID,
 				SourceID:    ds.ID,
 				Provider:    ds.Provider,
 				AccountName: ds.Name,
@@ -644,7 +686,7 @@ func (s *Server) SyncDataSource(ctx context.Context, sourceID string) (*collecto
 				SyncedAt:    now,
 			})
 		}
-		if err := s.Store.ReplacePanelTrafficSnapshots(ctx, ds.ID, items); err != nil {
+		if err := s.Store.ReplacePanelTrafficSnapshots(ctx, userID, ds.ID, items); err != nil {
 			slog.Warn("replace panel traffic snapshots failed", "source_id", ds.ID, "err", err)
 		}
 	}
@@ -652,6 +694,7 @@ func (s *Server) SyncDataSource(ctx context.Context, sourceID string) (*collecto
 		for _, dom := range res.Domains {
 			stJSON, _ := json.Marshal(dom.Status)
 			if err := s.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+				UserID:     userID,
 				SourceID:   ds.ID,
 				Domain:     dom.Domain,
 				Registrar:  dom.Registrar,
@@ -668,6 +711,7 @@ func (s *Server) SyncDataSource(ctx context.Context, sourceID string) (*collecto
 	if res.AI != nil {
 		extraJSON, _ := json.Marshal(res.AI.Extra)
 		if err := s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+			UserID:           userID,
 			SourceID:         ds.ID,
 			Provider:         ds.Provider,
 			AccountName:      ds.Name,
@@ -686,56 +730,56 @@ func (s *Server) SyncDataSource(ctx context.Context, sourceID string) (*collecto
 	if len(res.Warnings) > 0 {
 		warnMsg = strings.Join(res.Warnings, "; ")
 	}
-	if err := s.Store.UpdateDataSourceSyncResult(ctx, ds.ID, status, warnMsg, 0); err != nil {
+	if err := s.Store.UpdateDataSourceSyncResult(ctx, userID, ds.ID, status, warnMsg, 0); err != nil {
 		slog.Warn("update data source sync result failed", "source_id", ds.ID, "err", err)
 	}
-	s.RollupCurrentMonth(ctx)
+	s.RollupCurrentMonth(ctx, userID)
 	return res, nil
 }
 
-func (s *Server) pollPrometheusElectricity(ctx context.Context, cli *promcol.Client, expr string, now time.Time) {
+func (s *Server) pollPrometheusElectricity(ctx context.Context, userID string, cli *promcol.Client, expr string, now time.Time) {
 	kwh, found, err := cli.QueryScalarOptional(ctx, expr)
 	var persistAt string
-	s.elecMu.Lock()
-	switch {
-	case err != nil:
-		s.lastElecErr = err.Error()
-		s.lastElecStaleReason = "query_error"
-	case !found || kwh <= 0:
-		s.lastElecErr = ""
-		s.lastElecStaleReason = "no_data"
-	default:
-		persistAt = now.Format(time.RFC3339)
-		s.lastElecKWh = kwh
-		s.lastElecAt = persistAt
-		s.lastElecErr = ""
-		s.lastElecStaleReason = ""
-	}
-	s.elecMu.Unlock()
+	s.setUserElecState(userID, func(st *userElecState) {
+		switch {
+		case err != nil:
+			st.lastErr = err.Error()
+			st.staleReason = "query_error"
+		case !found || kwh <= 0:
+			st.lastErr = ""
+			st.staleReason = "no_data"
+		default:
+			persistAt = now.Format(time.RFC3339)
+			st.lastKWh = kwh
+			st.lastAt = persistAt
+			st.lastErr = ""
+			st.staleReason = ""
+		}
+	})
 	if persistAt != "" {
-		s.saveLastGoodElectricity(ctx, kwh, persistAt)
+		s.saveLastGoodElectricity(ctx, userID, kwh, persistAt)
 	}
 }
 
-// SyncPrometheus polls external Prometheus for homelab electricity & VPS traffic quotas.
-func (s *Server) SyncPrometheus(ctx context.Context) error {
-	cfg := s.GetPrometheusConfig(ctx)
+// SyncPrometheus polls external Prometheus for homelab electricity & VPS traffic quotas for one user.
+func (s *Server) SyncPrometheus(ctx context.Context, userID string) error {
+	cfg := s.GetPrometheusConfig(ctx, userID)
 	if !cfg.Enabled || strings.TrimSpace(cfg.URL) == "" {
 		return nil
 	}
 	cli := promcol.NewClient(cfg)
-	powerCfg := s.GetPowerSourceConfig(ctx)
-	trafficCfg := s.GetTrafficSourceConfig(ctx)
+	powerCfg := s.GetPowerSourceConfig(ctx, userID)
+	trafficCfg := s.GetTrafficSourceConfig(ctx, userID)
 	now := time.Now().UTC()
 
 	// 1. Homelab electricity
 	if (powerCfg.Mode == "prometheus" || powerCfg.Mode == "prometheus_fallback") && strings.TrimSpace(powerCfg.PromQLExpr) != "" {
-		s.pollPrometheusElectricity(ctx, cli, powerCfg.PromQLExpr, now)
+		s.pollPrometheusElectricity(ctx, userID, cli, powerCfg.PromQLExpr, now)
 	}
 
 	// 2. Small-vendor VPS monthly traffic quotas
 	if trafficCfg.Mode != "provider_only" {
-		subs, err := s.Store.ListSubscriptions(ctx)
+		subs, err := s.Store.ListSubscriptions(ctx, userID)
 		if err == nil {
 			for _, sub := range subs {
 				if sub.Status != "active" || sub.Category != "vps" || sub.TrafficQuotaGB <= 0 || strings.TrimSpace(sub.LinkedEntity) == "" {
@@ -744,14 +788,25 @@ func (s *Server) SyncPrometheus(ctx context.Context) error {
 				pStart, pEnd, win := promcol.BillingCycleWindow(sub.TrafficResetDay, now)
 				node := strings.TrimSpace(sub.LinkedEntity)
 				var txBytes, rxBytes float64
-				if trafficCfg.VPSTXExpr != "" {
-					txBytes, _ = cli.QueryScalar(ctx, promcol.RenderVPSTrafficExpr(trafficCfg.VPSTXExpr, node, win))
+				mode := strings.ToLower(sub.TrafficMode)
+				needTX := mode != "rx"
+				needRX := mode != "tx"
+				if needTX && strings.TrimSpace(trafficCfg.VPSTXExpr) != "" {
+					v, found, err := cli.QueryScalarOptional(ctx, promcol.RenderVPSTrafficExpr(trafficCfg.VPSTXExpr, node, win))
+					if err != nil || !found {
+						continue
+					}
+					txBytes = v
 				}
-				if trafficCfg.VPSRXExpr != "" {
-					rxBytes, _ = cli.QueryScalar(ctx, promcol.RenderVPSTrafficExpr(trafficCfg.VPSRXExpr, node, win))
+				if needRX && strings.TrimSpace(trafficCfg.VPSRXExpr) != "" {
+					v, found, err := cli.QueryScalarOptional(ctx, promcol.RenderVPSTrafficExpr(trafficCfg.VPSRXExpr, node, win))
+					if err != nil || !found {
+						continue
+					}
+					rxBytes = v
 				}
 				var usedBytes float64
-				switch strings.ToLower(sub.TrafficMode) {
+				switch mode {
 				case "tx":
 					usedBytes = txBytes
 				case "rx":
@@ -767,6 +822,7 @@ func (s *Server) SyncPrometheus(ctx context.Context) error {
 					pct = (usedGB / sub.TrafficQuotaGB) * 100.0
 				}
 				_ = s.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+					UserID:         userID,
 					SubscriptionID: sub.ID,
 					NodeName:       node,
 					UsedGB:         round2(usedGB),
@@ -779,15 +835,15 @@ func (s *Server) SyncPrometheus(ctx context.Context) error {
 			}
 		}
 	}
-	s.RollupCurrentMonth(ctx)
+	s.RollupCurrentMonth(ctx, userID)
 	return nil
 }
 
-// SyncRDAPDomains runs zero-key RDAP checks for all known domains & domain-category subscriptions.
-func (s *Server) SyncRDAPDomains(ctx context.Context) (int, []string) {
+// SyncRDAPDomains runs zero-key RDAP checks for one user's known domains & domain-category subscriptions.
+func (s *Server) SyncRDAPDomains(ctx context.Context, userID string) (int, []string) {
 	seen := map[string]bool{}
 	var domains []string
-	if doms, err := s.Store.ListDomainRecords(ctx); err == nil {
+	if doms, err := s.Store.ListDomainRecords(ctx, userID); err == nil {
 		for _, d := range doms {
 			name := strings.ToLower(strings.TrimSpace(d.Domain))
 			if name != "" && strings.Contains(name, ".") && !seen[name] {
@@ -796,7 +852,7 @@ func (s *Server) SyncRDAPDomains(ctx context.Context) (int, []string) {
 			}
 		}
 	}
-	if subs, err := s.Store.ListSubscriptions(ctx); err == nil {
+	if subs, err := s.Store.ListSubscriptions(ctx, userID); err == nil {
 		for _, sub := range subs {
 			if sub.Status != "active" || sub.Category != "domain" {
 				continue
@@ -821,6 +877,7 @@ func (s *Server) SyncRDAPDomains(ctx context.Context) (int, []string) {
 		}
 		stJSON, _ := json.Marshal(item.Status)
 		_ = s.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+			UserID:     userID,
 			Domain:     item.Domain,
 			Registrar:  item.Registrar,
 			ExpiresAt:  item.ExpiresAt,
@@ -833,18 +890,26 @@ func (s *Server) SyncRDAPDomains(ctx context.Context) (int, []string) {
 	return checked, warnings
 }
 
-// StartScheduler runs periodic background syncs until ctx is canceled.
-func (s *Server) StartScheduler(ctx context.Context, tickSeconds int) {
+// StartScheduler runs periodic background syncs until ctx is canceled and returns a channel closed once all in-flight jobs finish.
+func (s *Server) StartScheduler(ctx context.Context, tickSeconds int) <-chan struct{} {
 	if tickSeconds < 10 {
 		tickSeconds = 60
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		var wg sync.WaitGroup
 		defer wg.Wait()
 
-		// Initial async FX & monthly rollup.
-		_ = s.FX.SyncRates(ctx)
-		s.RollupCurrentMonth(ctx)
+		// Initial async FX & monthly rollup for every enabled user (bounded timeout).
+		fxCtx, fxCancel := context.WithTimeout(ctx, 15*time.Second)
+		_ = s.FX.SyncRates(fxCtx)
+		fxCancel()
+		if users, err := s.Store.ListEnabledUsers(ctx); err == nil {
+			for _, u := range users {
+				s.RollupCurrentMonth(ctx, u.ID)
+			}
+		}
 
 		ticker := time.NewTicker(time.Duration(tickSeconds) * time.Second)
 		defer ticker.Stop()
@@ -859,6 +924,12 @@ func (s *Server) StartScheduler(ctx context.Context, tickSeconds int) {
 				utc := now.UTC()
 				today := utc.Format("2006-01-02")
 
+				users, err := s.Store.ListEnabledUsers(ctx)
+				if err != nil {
+					slog.Warn("list enabled users failed in scheduler", "err", err)
+					continue
+				}
+
 				// Daily FX, session/snapshot/alert retention cleanup & RDAP check
 				if today != lastFXDay {
 					lastFXDay = today
@@ -872,64 +943,117 @@ func (s *Server) StartScheduler(ctx context.Context, tickSeconds int) {
 					if err := s.Store.PruneOldAlertLogs(ctx, cutoff); err != nil {
 						slog.Warn("prune old alert logs failed", "err", err)
 					}
-					if err := s.FX.SyncRates(ctx); err != nil {
+					fxCtx, fxCancel := context.WithTimeout(ctx, 15*time.Second)
+					if err := s.FX.SyncRates(fxCtx); err != nil {
 						slog.Warn("scheduled fx sync failed", "err", err)
 					}
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-						defer cancel()
-						_, _ = s.SyncRDAPDomains(rCtx)
-					}()
+					fxCancel()
+					for _, u := range users {
+						uid := u.ID
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							rCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+							defer cancel()
+							_, _ = s.SyncRDAPDomains(rCtx, uid)
+						}()
+					}
 				}
 
-				// Poll enabled data sources whose interval elapsed
-				if sources, err := s.Store.ListDataSources(ctx); err == nil {
-					for _, ds := range sources {
-						if !ds.Enabled {
-							continue
-						}
-						due := ds.LastSyncAt == ""
-						if !due {
-							if last, err := time.Parse(time.RFC3339, ds.LastSyncAt); err == nil {
-								interval := time.Duration(ds.SyncIntervalMinutes) * time.Minute
-								if interval < time.Minute {
-									interval = time.Minute
+				pollProm := utc.Sub(lastPromAt) >= 5*time.Minute
+				if pollProm {
+					lastPromAt = utc
+				}
+
+				for _, u := range users {
+					uid := u.ID
+					// Poll enabled data sources whose interval elapsed
+					if sources, err := s.Store.ListDataSources(ctx, uid); err == nil {
+						for _, ds := range sources {
+							if !ds.Enabled {
+								continue
+							}
+							due := ds.LastSyncAt == ""
+							if !due {
+								if last, err := time.Parse(time.RFC3339, ds.LastSyncAt); err == nil {
+									interval := time.Duration(ds.SyncIntervalMinutes) * time.Minute
+									if interval < time.Minute {
+										interval = time.Minute
+									}
+									due = utc.Sub(last) >= interval
+								} else {
+									due = true
 								}
-								due = utc.Sub(last) >= interval
-							} else {
-								due = true
+							}
+							if due {
+								id := ds.ID
+								wg.Add(1)
+								go func() {
+									defer wg.Done()
+									sCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+									defer cancel()
+									if _, err := s.SyncDataSource(sCtx, uid, id); err != nil {
+										slog.Warn("data source sync failed", "user_id", uid, "source_id", id, "err", err)
+									}
+								}()
 							}
 						}
-						if due {
-							id := ds.ID
+					}
+
+					// Poll Prometheus every 5 minutes when enabled (async, per-user guarded & bounded)
+					if pollProm {
+						s.syncMu.Lock()
+						busy := s.promRunning[uid]
+						if !busy {
+							s.promRunning[uid] = true
+						}
+						s.syncMu.Unlock()
+						if !busy {
 							wg.Add(1)
 							go func() {
 								defer wg.Done()
-								sCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+								defer func() {
+									s.syncMu.Lock()
+									delete(s.promRunning, uid)
+									s.syncMu.Unlock()
+								}()
+								pCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 								defer cancel()
-								if _, err := s.SyncDataSource(sCtx, id); err != nil {
-									slog.Warn("data source sync failed", "source_id", id, "err", err)
+								if err := s.SyncPrometheus(pCtx, uid); err != nil {
+									slog.Warn("prometheus sync failed", "user_id", uid, "err", err)
 								}
 							}()
 						}
 					}
-				}
 
-				// Poll Prometheus every 5 minutes when enabled
-				if utc.Sub(lastPromAt) >= 5*time.Minute {
-					lastPromAt = utc
-					_ = s.SyncPrometheus(ctx)
-				}
-
-				// Evaluate alert rules with daily dedup
-				if _, err := s.Notifier.Evaluate(ctx, utc); err != nil {
-					slog.Warn("alert evaluation failed", "err", err)
+					// Evaluate alert rules with daily dedup (async, per-user guarded & bounded)
+					s.syncMu.Lock()
+					evalBusy := s.evalRunning[uid]
+					if !evalBusy {
+						s.evalRunning[uid] = true
+					}
+					s.syncMu.Unlock()
+					if !evalBusy {
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							defer func() {
+								s.syncMu.Lock()
+								delete(s.evalRunning, uid)
+								s.syncMu.Unlock()
+							}()
+							eCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+							defer cancel()
+							if _, err := s.Notifier.Evaluate(eCtx, uid, utc); err != nil {
+								slog.Warn("alert evaluation failed", "user_id", uid, "err", err)
+							}
+						}()
+					}
 				}
 			}
 		}
 	}()
+	return done
 }
 
 func round2(v float64) float64 {

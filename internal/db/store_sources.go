@@ -60,10 +60,10 @@ func (d *DB) SetExchangeRateOverride(ctx context.Context, currency string, overr
 
 // --- Data Sources ---
 
-func (d *DB) ListDataSources(ctx context.Context) ([]DataSource, error) {
-	rows, err := d.Query(ctx, `SELECT id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc,
+func (d *DB) ListDataSources(ctx context.Context, userID string) ([]DataSource, error) {
+	rows, err := d.Query(ctx, `SELECT id, user_id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc,
 		last_sync_at, last_status, last_error, consecutive_failures, created_at, updated_at
-		FROM data_sources ORDER BY category, provider, name`)
+		FROM data_sources WHERE user_id = ? ORDER BY category, provider, name`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (d *DB) ListDataSources(ctx context.Context) ([]DataSource, error) {
 	for rows.Next() {
 		var ds DataSource
 		var en int
-		if err := rows.Scan(&ds.ID, &ds.Name, &ds.Provider, &ds.Category, &en, &ds.SyncIntervalMinutes,
+		if err := rows.Scan(&ds.ID, &ds.UserID, &ds.Name, &ds.Provider, &ds.Category, &en, &ds.SyncIntervalMinutes,
 			&ds.ConfigJSON, &ds.SecretsEnc, &ds.LastSyncAt, &ds.LastStatus, &ds.LastError,
 			&ds.ConsecutiveFailures, &ds.CreatedAt, &ds.UpdatedAt); err != nil {
 			return nil, err
@@ -83,13 +83,13 @@ func (d *DB) ListDataSources(ctx context.Context) ([]DataSource, error) {
 	return out, rows.Err()
 }
 
-func (d *DB) GetDataSource(ctx context.Context, id string) (*DataSource, error) {
+func (d *DB) GetDataSource(ctx context.Context, userID, id string) (*DataSource, error) {
 	var ds DataSource
 	var en int
-	err := d.QueryRow(ctx, `SELECT id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc,
+	err := d.QueryRow(ctx, `SELECT id, user_id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc,
 		last_sync_at, last_status, last_error, consecutive_failures, created_at, updated_at
-		FROM data_sources WHERE id = ?`, id).
-		Scan(&ds.ID, &ds.Name, &ds.Provider, &ds.Category, &en, &ds.SyncIntervalMinutes,
+		FROM data_sources WHERE id = ? AND user_id = ?`, id, userID).
+		Scan(&ds.ID, &ds.UserID, &ds.Name, &ds.Provider, &ds.Category, &en, &ds.SyncIntervalMinutes,
 			&ds.ConfigJSON, &ds.SecretsEnc, &ds.LastSyncAt, &ds.LastStatus, &ds.LastError,
 			&ds.ConsecutiveFailures, &ds.CreatedAt, &ds.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -117,10 +117,10 @@ func (d *DB) CreateDataSource(ctx context.Context, ds *DataSource) error {
 	ds.UpdatedAt = now
 	ds.LastStatus = "pending"
 	_, err := d.Exec(ctx, `INSERT INTO data_sources
-		(id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc,
+		(id, user_id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc,
 		last_sync_at, last_status, last_error, consecutive_failures, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', '', 0, ?, ?)`,
-		ds.ID, ds.Name, ds.Provider, ds.Category, boolToInt(ds.Enabled), ds.SyncIntervalMinutes,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', '', 0, ?, ?)`,
+		ds.ID, ds.UserID, ds.Name, ds.Provider, ds.Category, boolToInt(ds.Enabled), ds.SyncIntervalMinutes,
 		ds.ConfigJSON, ds.SecretsEnc, ds.CreatedAt, ds.UpdatedAt)
 	return err
 }
@@ -136,27 +136,34 @@ func (d *DB) UpdateDataSource(ctx context.Context, ds *DataSource) error {
 	_, err := d.Exec(ctx, `UPDATE data_sources SET
 		name = ?, provider = ?, category = ?, enabled = ?, sync_interval_minutes = ?,
 		config_json = ?, secrets_enc = ?, updated_at = ?
-		WHERE id = ?`,
+		WHERE id = ? AND user_id = ?`,
 		ds.Name, ds.Provider, ds.Category, boolToInt(ds.Enabled), ds.SyncIntervalMinutes,
-		ds.ConfigJSON, ds.SecretsEnc, ds.UpdatedAt, ds.ID)
+		ds.ConfigJSON, ds.SecretsEnc, ds.UpdatedAt, ds.ID, ds.UserID)
 	return err
 }
 
-func (d *DB) UpdateDataSourceSyncResult(ctx context.Context, id, status, errMsg string, failures int) error {
+func (d *DB) UpdateDataSourceSyncResult(ctx context.Context, userID, id, status, errMsg string, failures int) error {
 	now := NowRFC3339()
 	_, err := d.Exec(ctx, `UPDATE data_sources SET
 		last_sync_at = ?, last_status = ?, last_error = ?, consecutive_failures = ?, updated_at = ?
-		WHERE id = ?`, now, status, errMsg, failures, now, id)
+		WHERE id = ? AND user_id = ?`, now, status, errMsg, failures, now, id, userID)
 	return err
 }
 
-func (d *DB) DeleteDataSource(ctx context.Context, id string) error {
-	_, _ = d.Exec(ctx, `DELETE FROM cloud_snapshots WHERE source_id = ?`, id)
-	_, _ = d.Exec(ctx, `DELETE FROM panel_traffic_snapshots WHERE source_id = ?`, id)
-	_, _ = d.Exec(ctx, `DELETE FROM ai_credit_snapshots WHERE source_id = ?`, id)
-	_, _ = d.Exec(ctx, `DELETE FROM domain_records WHERE source_id = ?`, id)
-	_, err := d.Exec(ctx, `DELETE FROM data_sources WHERE id = ?`, id)
-	return err
+func (d *DB) DeleteDataSource(ctx context.Context, userID, id string) (bool, error) {
+	_, _ = d.Exec(ctx, `DELETE FROM cloud_snapshots WHERE source_id = ? AND user_id = ?`, id, userID)
+	_, _ = d.Exec(ctx, `DELETE FROM panel_traffic_snapshots WHERE source_id = ? AND user_id = ?`, id, userID)
+	_, _ = d.Exec(ctx, `DELETE FROM ai_credit_snapshots WHERE source_id = ? AND user_id = ?`, id, userID)
+	_, _ = d.Exec(ctx, `DELETE FROM domain_records WHERE source_id = ? AND user_id = ?`, id, userID)
+	res, err := d.Exec(ctx, `DELETE FROM data_sources WHERE id = ? AND user_id = ?`, id, userID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // --- Snapshots ---
@@ -175,21 +182,22 @@ func (d *DB) InsertCloudSnapshot(ctx context.Context, s *CloudSnapshot) error {
 		s.SyncedAt = NowRFC3339()
 	}
 	_, err := d.Exec(ctx, `INSERT INTO cloud_snapshots
-		(id, source_id, provider, account_name, balance, cash_balance, credit_balance, credits_applied, mtd_spend, currency, services_json, traffic_remaining_gb, traffic_total_gb, extra_json, synced_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.ID, s.SourceID, s.Provider, s.AccountName, s.Balance, s.CashBalance, s.CreditBalance, s.CreditsApplied, s.MTDSpend, s.Currency,
+		(id, user_id, source_id, provider, account_name, balance, cash_balance, credit_balance, credits_applied, mtd_spend, currency, services_json, traffic_remaining_gb, traffic_total_gb, extra_json, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.UserID, s.SourceID, s.Provider, s.AccountName, s.Balance, s.CashBalance, s.CreditBalance, s.CreditsApplied, s.MTDSpend, s.Currency,
 		s.ServicesJSON, s.TrafficRemainingGB, s.TrafficTotalGB, s.ExtraJSON, s.SyncedAt)
 	return err
 }
 
-func (d *DB) ListLatestCloudSnapshots(ctx context.Context) ([]CloudSnapshot, error) {
-	rows, err := d.Query(ctx, `SELECT c.id, c.source_id, c.provider, c.account_name, c.balance, c.cash_balance, c.credit_balance, c.credits_applied, c.mtd_spend, c.currency,
+func (d *DB) ListLatestCloudSnapshots(ctx context.Context, userID string) ([]CloudSnapshot, error) {
+	rows, err := d.Query(ctx, `SELECT c.id, c.user_id, c.source_id, c.provider, c.account_name, c.balance, c.cash_balance, c.credit_balance, c.credits_applied, c.mtd_spend, c.currency,
 		c.services_json, c.traffic_remaining_gb, c.traffic_total_gb, c.extra_json, c.synced_at
 		FROM cloud_snapshots c
 		INNER JOIN (
-			SELECT source_id, MAX(synced_at) AS max_synced FROM cloud_snapshots GROUP BY source_id
+			SELECT source_id, MAX(synced_at) AS max_synced FROM cloud_snapshots WHERE user_id = ? GROUP BY source_id
 		) latest ON c.source_id = latest.source_id AND c.synced_at = latest.max_synced
-		ORDER BY c.provider, c.account_name`)
+		WHERE c.user_id = ?
+		ORDER BY c.provider, c.account_name`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +206,7 @@ func (d *DB) ListLatestCloudSnapshots(ctx context.Context) ([]CloudSnapshot, err
 	var out []CloudSnapshot
 	for rows.Next() {
 		var s CloudSnapshot
-		if err := rows.Scan(&s.ID, &s.SourceID, &s.Provider, &s.AccountName, &s.Balance, &s.CashBalance, &s.CreditBalance, &s.CreditsApplied, &s.MTDSpend, &s.Currency,
+		if err := rows.Scan(&s.ID, &s.UserID, &s.SourceID, &s.Provider, &s.AccountName, &s.Balance, &s.CashBalance, &s.CreditBalance, &s.CreditsApplied, &s.MTDSpend, &s.Currency,
 			&s.ServicesJSON, &s.TrafficRemainingGB, &s.TrafficTotalGB, &s.ExtraJSON, &s.SyncedAt); err != nil {
 			return nil, err
 		}
@@ -222,24 +230,24 @@ func (d *DB) UpsertDomainRecord(ctx context.Context, r *DomainRecord) error {
 		r.SyncedAt = NowRFC3339()
 	}
 	_, err := d.Exec(ctx, `INSERT INTO domain_records
-		(id, source_id, domain, registrar, expires_at, auto_renew, status_json, source_type, synced_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (domain) DO UPDATE SET
+		(id, user_id, source_id, domain, registrar, expires_at, auto_renew, status_json, source_type, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (user_id, domain) DO UPDATE SET
 			source_id = CASE WHEN excluded.source_id != '' THEN excluded.source_id ELSE domain_records.source_id END,
 			registrar = CASE WHEN excluded.registrar != '' THEN excluded.registrar ELSE domain_records.registrar END,
 			expires_at = CASE WHEN excluded.expires_at != '' THEN excluded.expires_at ELSE domain_records.expires_at END,
-			auto_renew = excluded.auto_renew,
+			auto_renew = CASE WHEN excluded.source_type = 'rdap' AND domain_records.source_type != 'rdap' THEN domain_records.auto_renew ELSE excluded.auto_renew END,
 			status_json = excluded.status_json,
-			source_type = excluded.source_type,
+			source_type = CASE WHEN excluded.source_type = 'rdap' AND domain_records.source_type != 'rdap' THEN domain_records.source_type ELSE excluded.source_type END,
 			synced_at = excluded.synced_at`,
-		r.ID, r.SourceID, r.Domain, r.Registrar, r.ExpiresAt, boolToInt(r.AutoRenew),
+		r.ID, r.UserID, r.SourceID, r.Domain, r.Registrar, r.ExpiresAt, boolToInt(r.AutoRenew),
 		r.StatusJSON, r.SourceType, r.SyncedAt)
 	return err
 }
 
-func (d *DB) ListDomainRecords(ctx context.Context) ([]DomainRecord, error) {
-	rows, err := d.Query(ctx, `SELECT id, source_id, domain, registrar, expires_at, auto_renew, status_json, source_type, synced_at
-		FROM domain_records ORDER BY expires_at ASC, domain ASC`)
+func (d *DB) ListDomainRecords(ctx context.Context, userID string) ([]DomainRecord, error) {
+	rows, err := d.Query(ctx, `SELECT id, user_id, source_id, domain, registrar, expires_at, auto_renew, status_json, source_type, synced_at
+		FROM domain_records WHERE user_id = ? ORDER BY expires_at ASC, domain ASC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +256,7 @@ func (d *DB) ListDomainRecords(ctx context.Context) ([]DomainRecord, error) {
 	for rows.Next() {
 		var r DomainRecord
 		var ar int
-		if err := rows.Scan(&r.ID, &r.SourceID, &r.Domain, &r.Registrar, &r.ExpiresAt, &ar, &r.StatusJSON, &r.SourceType, &r.SyncedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.UserID, &r.SourceID, &r.Domain, &r.Registrar, &r.ExpiresAt, &ar, &r.StatusJSON, &r.SourceType, &r.SyncedAt); err != nil {
 			return nil, err
 		}
 		r.AutoRenew = intToBool(ar)
@@ -268,19 +276,20 @@ func (d *DB) InsertAICreditSnapshot(ctx context.Context, s *AICreditSnapshot) er
 		s.SyncedAt = NowRFC3339()
 	}
 	_, err := d.Exec(ctx, `INSERT INTO ai_credit_snapshots
-		(id, source_id, provider, account_name, remaining_balance, total_usage, currency, extra_json, synced_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.ID, s.SourceID, s.Provider, s.AccountName, s.RemainingBalance, s.TotalUsage, s.Currency, s.ExtraJSON, s.SyncedAt)
+		(id, user_id, source_id, provider, account_name, remaining_balance, total_usage, currency, extra_json, synced_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.UserID, s.SourceID, s.Provider, s.AccountName, s.RemainingBalance, s.TotalUsage, s.Currency, s.ExtraJSON, s.SyncedAt)
 	return err
 }
 
-func (d *DB) ListLatestAICreditSnapshots(ctx context.Context) ([]AICreditSnapshot, error) {
-	rows, err := d.Query(ctx, `SELECT c.id, c.source_id, c.provider, c.account_name, c.remaining_balance, c.total_usage, c.currency, c.extra_json, c.synced_at
+func (d *DB) ListLatestAICreditSnapshots(ctx context.Context, userID string) ([]AICreditSnapshot, error) {
+	rows, err := d.Query(ctx, `SELECT c.id, c.user_id, c.source_id, c.provider, c.account_name, c.remaining_balance, c.total_usage, c.currency, c.extra_json, c.synced_at
 		FROM ai_credit_snapshots c
 		INNER JOIN (
-			SELECT source_id, MAX(synced_at) AS max_synced FROM ai_credit_snapshots GROUP BY source_id
+			SELECT source_id, MAX(synced_at) AS max_synced FROM ai_credit_snapshots WHERE user_id = ? GROUP BY source_id
 		) latest ON c.source_id = latest.source_id AND c.synced_at = latest.max_synced
-		ORDER BY c.provider, c.account_name`)
+		WHERE c.user_id = ?
+		ORDER BY c.provider, c.account_name`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +298,7 @@ func (d *DB) ListLatestAICreditSnapshots(ctx context.Context) ([]AICreditSnapsho
 	var out []AICreditSnapshot
 	for rows.Next() {
 		var s AICreditSnapshot
-		if err := rows.Scan(&s.ID, &s.SourceID, &s.Provider, &s.AccountName, &s.RemainingBalance, &s.TotalUsage, &s.Currency, &s.ExtraJSON, &s.SyncedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.UserID, &s.SourceID, &s.Provider, &s.AccountName, &s.RemainingBalance, &s.TotalUsage, &s.Currency, &s.ExtraJSON, &s.SyncedAt); err != nil {
 			return nil, err
 		}
 		if seen[s.SourceID] {
@@ -309,18 +318,18 @@ func (d *DB) PruneOldSnapshots(ctx context.Context, cutoffRFC3339 string) error 
 	}{
 		{`DELETE FROM cloud_snapshots WHERE synced_at < ? AND id NOT IN (
 			SELECT c.id FROM cloud_snapshots c
-			INNER JOIN (SELECT source_id, MAX(synced_at) AS max_synced FROM cloud_snapshots GROUP BY source_id) latest
-			ON c.source_id = latest.source_id AND c.synced_at = latest.max_synced
+			INNER JOIN (SELECT user_id, source_id, MAX(synced_at) AS max_synced FROM cloud_snapshots GROUP BY user_id, source_id) latest
+			ON c.user_id = latest.user_id AND c.source_id = latest.source_id AND c.synced_at = latest.max_synced
 		)`},
 		{`DELETE FROM ai_credit_snapshots WHERE synced_at < ? AND id NOT IN (
 			SELECT c.id FROM ai_credit_snapshots c
-			INNER JOIN (SELECT source_id, MAX(synced_at) AS max_synced FROM ai_credit_snapshots GROUP BY source_id) latest
-			ON c.source_id = latest.source_id AND c.synced_at = latest.max_synced
+			INNER JOIN (SELECT user_id, source_id, MAX(synced_at) AS max_synced FROM ai_credit_snapshots GROUP BY user_id, source_id) latest
+			ON c.user_id = latest.user_id AND c.source_id = latest.source_id AND c.synced_at = latest.max_synced
 		)`},
 		{`DELETE FROM vps_traffic_snapshots WHERE synced_at < ? AND id NOT IN (
 			SELECT v.id FROM vps_traffic_snapshots v
-			INNER JOIN (SELECT subscription_id, MAX(synced_at) AS max_synced FROM vps_traffic_snapshots GROUP BY subscription_id) latest
-			ON v.subscription_id = latest.subscription_id AND v.synced_at = latest.max_synced
+			INNER JOIN (SELECT user_id, subscription_id, MAX(synced_at) AS max_synced FROM vps_traffic_snapshots GROUP BY user_id, subscription_id) latest
+			ON v.user_id = latest.user_id AND v.subscription_id = latest.subscription_id AND v.synced_at = latest.max_synced
 		)`},
 	}
 	for _, st := range stmts {
@@ -331,33 +340,43 @@ func (d *DB) PruneOldSnapshots(ctx context.Context, cutoffRFC3339 string) error 
 	return nil
 }
 
-func (d *DB) ReplacePanelTrafficSnapshots(ctx context.Context, sourceID string, items []PanelTrafficSnapshot) error {
-	if _, err := d.Exec(ctx, `DELETE FROM panel_traffic_snapshots WHERE source_id = ?`, sourceID); err != nil {
+func (d *DB) ReplacePanelTrafficSnapshots(ctx context.Context, userID, sourceID string, items []PanelTrafficSnapshot) error {
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, d.Rebind(`DELETE FROM panel_traffic_snapshots WHERE source_id = ? AND user_id = ?`), sourceID, userID); err != nil {
 		return err
 	}
 	now := NowRFC3339()
+	seen := make(map[string]bool, len(items))
 	for _, s := range items {
+		if seen[s.ServerID] {
+			continue
+		}
+		seen[s.ServerID] = true
 		if s.ID == "" {
 			s.ID = uuid.NewString()
 		}
 		if s.SyncedAt == "" {
 			s.SyncedAt = now
 		}
-		if _, err := d.Exec(ctx, `INSERT INTO panel_traffic_snapshots
-			(id, source_id, provider, account_name, server_id, server_name, hostname, used_gb, quota_gb, percent_used, traffic_mode, period_start, period_end, synced_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			s.ID, sourceID, s.Provider, s.AccountName, s.ServerID, s.ServerName, s.Hostname,
+		if _, err := tx.ExecContext(ctx, d.Rebind(`INSERT INTO panel_traffic_snapshots
+			(id, user_id, source_id, provider, account_name, server_id, server_name, hostname, used_gb, quota_gb, percent_used, traffic_mode, period_start, period_end, synced_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+			s.ID, userID, sourceID, s.Provider, s.AccountName, s.ServerID, s.ServerName, s.Hostname,
 			s.UsedGB, s.QuotaGB, s.PercentUsed, s.TrafficMode, s.PeriodStart, s.PeriodEnd, s.SyncedAt); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
-func (d *DB) ListPanelTrafficSnapshots(ctx context.Context) ([]PanelTrafficSnapshot, error) {
-	rows, err := d.Query(ctx, `SELECT id, source_id, provider, account_name, server_id, server_name, hostname,
+func (d *DB) ListPanelTrafficSnapshots(ctx context.Context, userID string) ([]PanelTrafficSnapshot, error) {
+	rows, err := d.Query(ctx, `SELECT id, user_id, source_id, provider, account_name, server_id, server_name, hostname,
 		used_gb, quota_gb, percent_used, traffic_mode, period_start, period_end, synced_at
-		FROM panel_traffic_snapshots ORDER BY percent_used DESC, server_name ASC`)
+		FROM panel_traffic_snapshots WHERE user_id = ? ORDER BY percent_used DESC, server_name ASC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +384,7 @@ func (d *DB) ListPanelTrafficSnapshots(ctx context.Context) ([]PanelTrafficSnaps
 	var out []PanelTrafficSnapshot
 	for rows.Next() {
 		var s PanelTrafficSnapshot
-		if err := rows.Scan(&s.ID, &s.SourceID, &s.Provider, &s.AccountName, &s.ServerID, &s.ServerName, &s.Hostname,
+		if err := rows.Scan(&s.ID, &s.UserID, &s.SourceID, &s.Provider, &s.AccountName, &s.ServerID, &s.ServerName, &s.Hostname,
 			&s.UsedGB, &s.QuotaGB, &s.PercentUsed, &s.TrafficMode, &s.PeriodStart, &s.PeriodEnd, &s.SyncedAt); err != nil {
 			return nil, err
 		}

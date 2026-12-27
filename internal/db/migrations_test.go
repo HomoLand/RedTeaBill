@@ -2,8 +2,10 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestMigrationsAndCRUD(t *testing.T) {
@@ -20,7 +22,12 @@ func TestMigrationsAndCRUD(t *testing.T) {
 		t.Fatalf("re-migrate: %v", err)
 	}
 
-	rules, err := d.ListAlertRules(ctx)
+	u := &User{Username: "admin", Role: "admin", AuthProvider: "local", Enabled: true}
+	if err := d.CreateUser(ctx, u); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	rules, err := d.ListAlertRules(ctx, u.ID)
 	if err != nil || len(rules) < 6 {
 		t.Fatalf("expected seeded alert rules >= 6, got %d err=%v", len(rules), err)
 	}
@@ -35,6 +42,7 @@ func TestMigrationsAndCRUD(t *testing.T) {
 
 	// Subscription CRUD
 	sub := &Subscription{
+		UserID:          u.ID,
 		Name:            "GreenCloud Tokyo",
 		Category:        "vps",
 		Vendor:          "greencloudvps",
@@ -53,11 +61,12 @@ func TestMigrationsAndCRUD(t *testing.T) {
 	if err := d.CreateSubscription(ctx, sub); err != nil {
 		t.Fatalf("create sub: %v", err)
 	}
-	loaded, err := d.GetSubscription(ctx, sub.ID)
+	loaded, err := d.GetSubscription(ctx, u.ID, sub.ID)
 	if err != nil || loaded == nil || loaded.Name != sub.Name || len(loaded.Tags) != 2 {
 		t.Fatalf("get sub failed: %#v err=%v", loaded, err)
 	}
 	if err := d.CreateBill(ctx, &Bill{
+		UserID:         u.ID,
 		SubscriptionID: sub.ID,
 		Title:          sub.Name,
 		Vendor:         sub.Vendor,
@@ -76,8 +85,241 @@ func TestMigrationsAndCRUD(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create bill: %v", err)
 	}
-	bills, err := d.ListBills(ctx, sub.ID)
+	bills, err := d.ListBills(ctx, u.ID, sub.ID)
 	if err != nil || len(bills) != 1 {
 		t.Fatalf("expected 1 bill, got %d err=%v", len(bills), err)
+	}
+}
+
+func TestV3MigrationBackfillsLegacyData(t *testing.T) {
+	ctx := context.Background()
+	// Build a clean v2 database from scratch using migrations[:2]
+	v2Path := filepath.Join(t.TempDir(), "v2.db")
+	sqldb, err := sql.Open("sqlite", v2Path)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	raw := &DB{SQL: sqldb, Driver: "sqlite"}
+	if _, err := raw.Exec(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	for _, m := range migrations[:2] {
+		for _, stmt := range m.statements {
+			if _, err := raw.Exec(ctx, stmt); err != nil {
+				t.Fatalf("apply v%d: %v", m.version, err)
+			}
+		}
+		if _, err := raw.Exec(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, '2026-01-01T00:00:00Z')`, m.version); err != nil {
+			t.Fatalf("record v%d: %v", m.version, err)
+		}
+	}
+	// Seed legacy v2 single-tenant data
+	stmts := []string{
+		`INSERT INTO users (id, username, email, password_hash, role, auth_provider, created_at, updated_at) VALUES ('u-admin', 'admin', 'admin@example.com', 'hash', 'admin', 'local', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO settings (key, value_text, is_secret, updated_at) VALUES ('base_currency', 'USD', 0, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO settings (key, value_text, is_secret, updated_at) VALUES ('monthly_budget', '999.00', 0, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO settings (key, value_text, is_secret, updated_at) VALUES ('sso_config', '{"mode":"oidc"}', 0, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO data_sources (id, name, provider, category, enabled, sync_interval_minutes, config_json, secrets_enc, last_sync_at, last_status, last_error, consecutive_failures, created_at, updated_at) VALUES ('ds-1', 'Legacy AWS', 'aws', 'cloud', 1, 60, '{}', '', '', 'ok', '', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO subscriptions (id, name, category, vendor, billing_type, currency, amount, billing_cycle, custom_cycle_months, next_renewal_date, auto_renew, status, linked_entity, traffic_quota_gb, traffic_reset_day, traffic_mode, tags_json, notes, external_ref, created_at, updated_at) VALUES ('sub-1', 'Legacy VPS', 'vps', 'gc', 'fixed', 'USD', 10, 'monthly', 1, '2027-01-01', 1, 'active', '', 0, 1, 'both', '[]', '', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO bills (id, subscription_id, title, vendor, category, paid_date, period_start, period_end, list_amount, discount_amount, paid_amount, currency, base_amount, base_currency, fx_rate, fx_source, promo_note, notes, usage_kwh, created_at) VALUES ('bill-1', 'sub-1', 'Legacy Bill', 'gc', 'vps', '2026-12-01', '', '', 10, 0, 10, 'USD', 10, 'USD', 1, 'auto', '', '', 0, '2026-12-01T00:00:00Z')`,
+		`INSERT INTO domain_records (id, source_id, domain, registrar, expires_at, auto_renew, status_json, source_type, synced_at) VALUES ('dom-1', '', 'example.com', 'CF', '2027-06-01', 1, '[]', 'rdap', '2026-12-01T00:00:00Z')`,
+		`INSERT INTO monthly_spend_history (month, currency, fixed_amount, cloud_amount, electricity_amount, total_amount, updated_at) VALUES ('2026-12', 'USD', 10, 0, 0, 10, '2026-12-01T00:00:00Z')`,
+		`INSERT INTO alert_rules (id, rule_type, enabled, threshold_json, updated_at) VALUES ('rule-old', 'expiry_reminder', 1, '{"days":[14,3]}', '2026-12-01T00:00:00Z')`,
+	}
+	for _, s := range stmts {
+		if _, err := raw.Exec(ctx, s); err != nil {
+			t.Fatalf("seed v2: %v\nSQL: %s", err, s)
+		}
+	}
+	_ = raw.Close()
+
+	// Run full Open() which triggers v3 migration + backfill
+	upgraded, err := Open(ctx, "sqlite", v2Path)
+	if err != nil {
+		t.Fatalf("upgrade v2 -> v3 failed: %v", err)
+	}
+	defer func() { _ = upgraded.Close() }()
+
+	// Verify admin enabled=true and all tenant data owned by u-admin
+	admin, err := upgraded.GetUserByID(ctx, "u-admin")
+	if err != nil || admin == nil || !admin.Enabled {
+		t.Fatalf("expected legacy admin enabled=true, got %+v err=%v", admin, err)
+	}
+	if srcs, _ := upgraded.ListDataSources(ctx, "u-admin"); len(srcs) != 1 || srcs[0].Name != "Legacy AWS" {
+		t.Fatalf("expected legacy source backfilled, got %+v", srcs)
+	}
+	if subs, _ := upgraded.ListSubscriptions(ctx, "u-admin"); len(subs) != 1 || subs[0].Name != "Legacy VPS" {
+		t.Fatalf("expected legacy sub backfilled, got %+v", subs)
+	}
+	if bills, _ := upgraded.ListBills(ctx, "u-admin", ""); len(bills) != 1 || bills[0].Title != "Legacy Bill" {
+		t.Fatalf("expected legacy bill backfilled, got %+v", bills)
+	}
+	if doms, _ := upgraded.ListDomainRecords(ctx, "u-admin"); len(doms) != 1 || doms[0].Domain != "example.com" {
+		t.Fatalf("expected legacy domain backfilled, got %+v", doms)
+	}
+	if hist, _ := upgraded.ListMonthlySpendHistory(ctx, "u-admin", 12); len(hist) != 1 || hist[0].Month != "2026-12" {
+		t.Fatalf("expected legacy history backfilled, got %+v", hist)
+	}
+	if rules, _ := upgraded.ListAlertRules(ctx, "u-admin"); len(rules) != 6 {
+		t.Fatalf("expected 6 alert rules (1 migrated + 5 seeded), got %+v", rules)
+	}
+	// Verify tenant settings moved to user_settings while global sso_config stayed in settings
+	if st, ok, _ := upgraded.GetUserSetting(ctx, "u-admin", "base_currency"); !ok || st.ValueText != "USD" {
+		t.Fatalf("expected base_currency=USD in user_settings, got ok=%v st=%+v", ok, st)
+	}
+	if _, ok, _ := upgraded.GetSetting(ctx, "base_currency"); ok {
+		t.Fatalf("expected base_currency removed from global settings")
+	}
+	if st, ok, _ := upgraded.GetSetting(ctx, "sso_config"); !ok || st.ValueText != `{"mode":"oidc"}` {
+		t.Fatalf("expected sso_config retained in global settings, got ok=%v st=%+v", ok, st)
+	}
+}
+
+func TestStoreTransactionsDomainRDAPAndSystemMetricsStats(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "tx_test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	disabled := &User{Username: "disabled-admin", Role: "admin", AuthProvider: "local", Enabled: false}
+	if err := d.CreateUser(ctx, disabled); err != nil {
+		t.Fatalf("create disabled user: %v", err)
+	}
+	u1 := &User{Username: "alice", Role: "admin", AuthProvider: "local", Enabled: true}
+	u2 := &User{Username: "bob", Role: "user", AuthProvider: "local", Enabled: true}
+	if err := d.CreateUser(ctx, u1); err != nil {
+		t.Fatalf("create u1: %v", err)
+	}
+	if err := d.CreateUser(ctx, u2); err != nil {
+		t.Fatalf("create u2: %v", err)
+	}
+
+	// Sessions: 1 active, 1 expired
+	if err := d.CreateSession(ctx, u1.ID, "sess-active", time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatalf("create active session: %v", err)
+	}
+	if err := d.CreateSession(ctx, u2.ID, "sess-expired", time.Now().UTC().Add(-time.Hour)); err != nil {
+		t.Fatalf("create expired session: %v", err)
+	}
+
+	// API Tokens: 2 active (1 no expiry, 1 future expiry), 1 revoked, 1 expired
+	if err := d.CreateAPIToken(ctx, &APIToken{UserID: u1.ID, Name: "tok-perm", TokenPrefix: "rtb_1", TokenHash: "hash-perm"}); err != nil {
+		t.Fatalf("create permanent token: %v", err)
+	}
+	if err := d.CreateAPIToken(ctx, &APIToken{UserID: u1.ID, Name: "tok-future", TokenPrefix: "rtb_2", TokenHash: "hash-future", ExpiresAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}); err != nil {
+		t.Fatalf("create future token: %v", err)
+	}
+	revokedTok := &APIToken{UserID: u2.ID, Name: "tok-rev", TokenPrefix: "rtb_3", TokenHash: "hash-rev"}
+	if err := d.CreateAPIToken(ctx, revokedTok); err != nil {
+		t.Fatalf("create revoked token: %v", err)
+	}
+	if _, err := d.RevokeAPIToken(ctx, u2.ID, revokedTok.ID); err != nil {
+		t.Fatalf("revoke token: %v", err)
+	}
+	if err := d.CreateAPIToken(ctx, &APIToken{UserID: u2.ID, Name: "tok-exp", TokenPrefix: "rtb_4", TokenHash: "hash-exp", ExpiresAt: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}); err != nil {
+		t.Fatalf("create expired token: %v", err)
+	}
+
+	// Data sources: 1 enabled ok, 1 enabled error, 1 enabled pending, 1 disabled error
+	for _, ds := range []*DataSource{
+		{UserID: u1.ID, Name: "src-ok", Provider: "aws", Category: "cloud", Enabled: true, LastStatus: "ok"},
+		{UserID: u1.ID, Name: "src-err", Provider: "gcp", Category: "cloud", Enabled: true, LastStatus: "error"},
+		{UserID: u2.ID, Name: "src-pend", Provider: "aliyun", Category: "cloud", Enabled: true, LastStatus: "pending"},
+		{UserID: u2.ID, Name: "src-dis", Provider: "azure", Category: "cloud", Enabled: false, LastStatus: "error"},
+	} {
+		desiredStatus := ds.LastStatus
+		if err := d.CreateDataSource(ctx, ds); err != nil {
+			t.Fatalf("create data source %s: %v", ds.Name, err)
+		}
+		if _, err := d.Exec(ctx, `UPDATE data_sources SET last_status = ? WHERE id = ?`, desiredStatus, ds.ID); err != nil {
+			t.Fatalf("set data source status %s: %v", ds.Name, err)
+		}
+	}
+
+	// FX rates
+	if err := d.UpsertExchangeRate(ctx, "USD", 1.0); err != nil {
+		t.Fatalf("upsert USD: %v", err)
+	}
+	if err := d.UpsertExchangeRate(ctx, "CNY", 7.2); err != nil {
+		t.Fatalf("upsert CNY: %v", err)
+	}
+
+	stats, err := d.GetSystemMetricsStats(ctx)
+	if err != nil {
+		t.Fatalf("GetSystemMetricsStats: %v", err)
+	}
+	if stats.UsersEnabled != 2 || stats.UsersDisabled != 1 || stats.UsersAdmin != 2 || stats.UsersStandard != 1 {
+		t.Fatalf("unexpected user stats: %+v", stats)
+	}
+	if stats.ActiveSessions != 1 || stats.ActiveAPITokens != 2 {
+		t.Fatalf("unexpected session/token stats: %+v", stats)
+	}
+	if stats.DataSourcesEnabled != 3 || stats.DataSourcesDisabled != 1 || stats.SourcesSyncOK != 1 || stats.SourcesSyncError != 1 || stats.SourcesSyncPending != 1 {
+		t.Fatalf("unexpected data source stats: %+v", stats)
+	}
+	if stats.FXRatesCount != 2 || stats.FXLastUpdatedAt == "" {
+		t.Fatalf("unexpected FX stats: %+v", stats)
+	}
+
+	// ReplacePanelTrafficSnapshots deduplicates server_id safely in a transaction
+	err = d.ReplacePanelTrafficSnapshots(ctx, u1.ID, "src-vf", []PanelTrafficSnapshot{
+		{SourceID: "src-vf", Provider: "virtfusion", AccountName: "VF", ServerID: "101", ServerName: "node-a", UsedGB: 10, QuotaGB: 100, PercentUsed: 10},
+		{SourceID: "src-vf", Provider: "virtfusion", AccountName: "VF", ServerID: "101", ServerName: "node-a-dup", UsedGB: 20, QuotaGB: 100, PercentUsed: 20},
+		{SourceID: "src-vf", Provider: "virtfusion", AccountName: "VF", ServerID: "102", ServerName: "node-b", UsedGB: 30, QuotaGB: 100, PercentUsed: 30},
+	})
+	if err != nil {
+		t.Fatalf("replace panel traffic failed: %v", err)
+	}
+	if snaps, _ := d.ListPanelTrafficSnapshots(ctx, u1.ID); len(snaps) != 2 {
+		t.Fatalf("expected 2 deduped panel traffic rows, got %d", len(snaps))
+	}
+
+	// UpsertDomainRecord: RDAP must preserve registrar auto_renew & source_type while updating expires_at
+	if err := d.UpsertDomainRecord(ctx, &DomainRecord{
+		UserID: u1.ID, SourceID: "cf-1", Domain: "keep-renew.dev", Registrar: "Cloudflare Registrar",
+		ExpiresAt: "2027-01-01T00:00:00Z", AutoRenew: true, SourceType: "cloudflare",
+	}); err != nil {
+		t.Fatalf("upsert registrar domain: %v", err)
+	}
+	if err := d.UpsertDomainRecord(ctx, &DomainRecord{
+		UserID: u1.ID, Domain: "keep-renew.dev", Registrar: "Cloudflare, Inc.",
+		ExpiresAt: "2028-01-01T00:00:00Z", AutoRenew: false, SourceType: "rdap",
+	}); err != nil {
+		t.Fatalf("upsert rdap domain: %v", err)
+	}
+	doms, err := d.ListDomainRecords(ctx, u1.ID)
+	if err != nil || len(doms) != 1 {
+		t.Fatalf("expected 1 domain, got %+v err=%v", doms, err)
+	}
+	if !doms[0].AutoRenew || doms[0].SourceType != "cloudflare" || doms[0].ExpiresAt != "2028-01-01T00:00:00Z" {
+		t.Fatalf("RDAP clobbered registrar metadata: %+v", doms[0])
+	}
+
+	// DeleteUser atomically wipes u1's records while preserving u2's records
+	if err := d.CreateSubscription(ctx, &Subscription{UserID: u1.ID, Name: "U1 Sub", Category: "vps", Currency: "USD", Amount: 5}); err != nil {
+		t.Fatalf("create u1 sub: %v", err)
+	}
+	if err := d.CreateSubscription(ctx, &Subscription{UserID: u2.ID, Name: "U2 Sub", Category: "vps", Currency: "USD", Amount: 9}); err != nil {
+		t.Fatalf("create u2 sub: %v", err)
+	}
+	if err := d.DeleteUser(ctx, u1.ID); err != nil {
+		t.Fatalf("delete u1: %v", err)
+	}
+	if gone, _ := d.GetUserByID(ctx, u1.ID); gone != nil {
+		t.Fatalf("expected u1 deleted, got %+v", gone)
+	}
+	if s1, _ := d.ListSubscriptions(ctx, u1.ID); len(s1) != 0 {
+		t.Fatalf("expected u1 subscriptions deleted, got %d", len(s1))
+	}
+	if s2, _ := d.ListSubscriptions(ctx, u2.ID); len(s2) != 1 {
+		t.Fatalf("expected u2 subscription preserved, got %d", len(s2))
+	}
+	if p1, _ := d.ListPanelTrafficSnapshots(ctx, u1.ID); len(p1) != 0 {
+		t.Fatalf("expected u1 panel traffic deleted, got %d", len(p1))
+	}
+	if d1, _ := d.ListDomainRecords(ctx, u1.ID); len(d1) != 0 {
+		t.Fatalf("expected u1 domains deleted, got %d", len(d1))
 	}
 }

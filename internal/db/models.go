@@ -8,6 +8,7 @@ type User struct {
 	PasswordHash string `json:"-"`
 	Role         string `json:"role"`
 	AuthProvider string `json:"auth_provider"`
+	Enabled      bool   `json:"enabled"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
 }
@@ -45,6 +46,7 @@ type ExchangeRate struct {
 // DataSource stores a configured cloud/CDN/registrar/AI connector.
 type DataSource struct {
 	ID                  string            `json:"id"`
+	UserID              string            `json:"-"`
 	Name                string            `json:"name"`
 	Provider            string            `json:"provider"`
 	Category            string            `json:"category"` // cloud | vps_panel | registrar | rdap | ai
@@ -71,6 +73,7 @@ type CloudServiceCost struct {
 // CloudSnapshot stores one billing/balance sync snapshot for a cloud account.
 type CloudSnapshot struct {
 	ID                 string  `json:"id"`
+	UserID             string  `json:"-"`
 	SourceID           string  `json:"source_id"`
 	Provider           string  `json:"provider"`
 	AccountName        string  `json:"account_name"`
@@ -90,6 +93,7 @@ type CloudSnapshot struct {
 // DomainRecord stores unified registrar & RDAP domain expiry records.
 type DomainRecord struct {
 	ID         string `json:"id"`
+	UserID     string `json:"-"`
 	SourceID   string `json:"source_id"`
 	Domain     string `json:"domain"`
 	Registrar  string `json:"registrar"`
@@ -103,6 +107,7 @@ type DomainRecord struct {
 // AICreditSnapshot stores an AI API platform credit/balance snapshot.
 type AICreditSnapshot struct {
 	ID               string  `json:"id"`
+	UserID           string  `json:"-"`
 	SourceID         string  `json:"source_id"`
 	Provider         string  `json:"provider"`
 	AccountName      string  `json:"account_name"`
@@ -116,6 +121,7 @@ type AICreditSnapshot struct {
 // Subscription models a fixed/recurring/asset entry.
 type Subscription struct {
 	ID                string   `json:"id"`
+	UserID            string   `json:"-"`
 	Name              string   `json:"name"`
 	Category          string   `json:"category"` // vps | domain | cloud_fixed | ai_member | telecom | saas | media | hardware | other
 	Vendor            string   `json:"vendor"`
@@ -142,6 +148,7 @@ type Subscription struct {
 // Bill records an actual payment (subscription renewal or standalone one-off expense).
 type Bill struct {
 	ID             string  `json:"id"`
+	UserID         string  `json:"-"`
 	SubscriptionID string  `json:"subscription_id"`
 	Title          string  `json:"title"`
 	Vendor         string  `json:"vendor"`
@@ -166,6 +173,7 @@ type Bill struct {
 // VPSTrafficSnapshot stores Prometheus-collected node traffic vs quota.
 type VPSTrafficSnapshot struct {
 	ID             string  `json:"id"`
+	UserID         string  `json:"-"`
 	SubscriptionID string  `json:"subscription_id"`
 	NodeName       string  `json:"node_name"`
 	UsedGB         float64 `json:"used_gb"`
@@ -179,6 +187,7 @@ type VPSTrafficSnapshot struct {
 // PanelTrafficSnapshot stores per-server traffic usage & quota synced from a VPS panel (VirtFusion/Virtualizor).
 type PanelTrafficSnapshot struct {
 	ID          string  `json:"id"`
+	UserID      string  `json:"-"`
 	SourceID    string  `json:"source_id"`
 	Provider    string  `json:"provider"`
 	AccountName string  `json:"account_name"`
@@ -196,6 +205,7 @@ type PanelTrafficSnapshot struct {
 
 // MonthlySpendHistory stores aggregated monthly spend for trend charts.
 type MonthlySpendHistory struct {
+	UserID            string  `json:"-"`
 	Month             string  `json:"month"` // YYYY-MM
 	Currency          string  `json:"currency"`
 	FixedAmount       float64 `json:"fixed_amount"`
@@ -208,6 +218,7 @@ type MonthlySpendHistory struct {
 // NotificationChannel stores a Telegram/Webhook notification endpoint.
 type NotificationChannel struct {
 	ID             string            `json:"id"`
+	UserID         string            `json:"-"`
 	Name           string            `json:"name"`
 	Type           string            `json:"type"` // telegram | webhook
 	Enabled        bool              `json:"enabled"`
@@ -224,6 +235,7 @@ type NotificationChannel struct {
 // AlertRule defines an alert rule toggle and JSON threshold config.
 type AlertRule struct {
 	ID            string `json:"id"`
+	UserID        string `json:"-"`
 	RuleType      string `json:"rule_type"`
 	Enabled       bool   `json:"enabled"`
 	ThresholdJSON string `json:"threshold_json"`
@@ -233,6 +245,7 @@ type AlertRule struct {
 // AlertLog records dispatched alerts with daily dedup keys.
 type AlertLog struct {
 	ID        string `json:"id"`
+	UserID    string `json:"-"`
 	RuleType  string `json:"rule_type"`
 	EntityKey string `json:"entity_key"`
 	DedupDate string `json:"dedup_date"`

@@ -4,12 +4,15 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 )
+
+var authSetupMu sync.Mutex
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -18,20 +21,35 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "check setup status failed", err)
 		return
 	}
-	user, via := s.Auth.AuthenticateRequest(r)
+	user, via, ssoErr := s.Auth.AuthenticateRequestDetail(r)
 	sso := s.Auth.GetSSOConfig(ctx)
-	writeJSON(w, http.StatusOK, map[string]any{
+	baseCur := s.BaseCurDefault
+	if baseCur == "" {
+		baseCur = "CNY"
+	}
+	var userOut any
+	if user != nil {
+		baseCur = s.GetBaseCurrency(ctx, user.ID)
+		userOut = toUserView(*user)
+	}
+	resp := map[string]any{
 		"setup_required": needsSetup,
 		"authenticated":  user != nil,
 		"auth_via":       via,
-		"user":           user,
+		"user":           userOut,
 		"sso_mode":       sso.Mode,
 		"sso_name":       sso.DisplayName,
-		"base_currency":  s.GetBaseCurrency(ctx),
-	})
+		"base_currency":  baseCur,
+	}
+	if ssoErr != "" {
+		resp["sso_error"] = ssoErr
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
+	authSetupMu.Lock()
+	defer authSetupMu.Unlock()
 	ctx := r.Context()
 	needsSetup, err := s.Auth.NeedsSetup(ctx)
 	if err != nil {
@@ -68,13 +86,14 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		PasswordHash: hash,
 		Role:         "admin",
 		AuthProvider: "local",
+		Enabled:      true,
 	}
 	if err := s.Store.CreateUser(ctx, u); err != nil {
 		writeInternalError(w, "create initial admin failed", err)
 		return
 	}
 	if cur := strings.ToUpper(strings.TrimSpace(req.BaseCurrency)); cur != "" {
-		_ = s.Store.SetSetting(ctx, "base_currency", cur, false)
+		_ = s.Store.SetUserSetting(ctx, u.ID, "base_currency", cur, false)
 	}
 	if err := s.Auth.IssueSession(ctx, u.ID, r, w); err != nil {
 		writeInternalError(w, "issue setup session failed", err)
@@ -98,13 +117,17 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "lookup user failed", err)
 		return
 	}
-	if u == nil {
+	if u == nil || u.PasswordHash == "" {
 		_ = auth.VerifyPassword(auth.DummyPasswordHash(), req.Password)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
 		return
 	}
 	if !auth.VerifyPassword(u.PasswordHash, req.Password) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
+		return
+	}
+	if !u.Enabled {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "account is disabled"})
 		return
 	}
 	if err := s.Auth.IssueSession(ctx, u.ID, r, w); err != nil {
@@ -120,8 +143,13 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	var userOut any
+	if u != nil {
+		userOut = toUserView(*u)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":     auth.UserFromContext(r.Context()),
+		"user":     userOut,
 		"auth_via": auth.AuthViaFromContext(r.Context()),
 	})
 }
@@ -136,6 +164,10 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
+		return
+	}
+	if u.PasswordHash == "" && via != "session" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "setting a local password requires an interactive browser session"})
 		return
 	}
 	if u.PasswordHash != "" && !auth.VerifyPassword(u.PasswordHash, req.CurrentPassword) {

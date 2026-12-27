@@ -17,11 +17,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	existingSubs, err := s.Store.ListSubscriptions(ctx)
-	if err != nil {
-		return err
-	}
-	if userCount > 0 || len(existingSubs) > 0 {
+	if userCount > 0 {
 		slog.Info("demo seed skipped: database already initialized")
 		return nil
 	}
@@ -30,8 +26,13 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 	if err := s.Auth.BootstrapAdmin(ctx, "admin", "redteabill123"); err != nil {
 		return err
 	}
-	_ = s.Store.SetSetting(ctx, "base_currency", "CNY", false)
-	_ = s.Store.SetSetting(ctx, "monthly_budget", "1600.00", false)
+	adminUser, err := s.Store.GetUserByUsername(ctx, "admin")
+	if err != nil || adminUser == nil {
+		return err
+	}
+	uid := adminUser.ID
+	_ = s.Store.SetUserSetting(ctx, uid, "base_currency", "CNY", false)
+	_ = s.Store.SetUserSetting(ctx, uid, "monthly_budget", "1600.00", false)
 
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
@@ -108,6 +109,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 
 	var vpsIDs []string
 	for _, sub := range subs {
+		sub.UserID = uid
 		if err := s.Store.CreateSubscription(ctx, sub); err != nil {
 			return err
 		}
@@ -149,6 +151,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		},
 	}
 	for _, b := range demoBills {
+		b.UserID = uid
 		_ = s.Store.CreateBill(ctx, b)
 	}
 
@@ -156,6 +159,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 	makeSource := func(name, provider, category, cfgJSON string, secrets map[string]string) string {
 		enc, _ := s.Cipher.EncryptMap(secrets)
 		ds := &db.DataSource{
+			UserID:              uid,
 			Name:                name,
 			Provider:            provider,
 			Category:            category,
@@ -165,7 +169,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 			SecretsEnc:          enc,
 		}
 		_ = s.Store.CreateDataSource(ctx, ds)
-		_ = s.Store.UpdateDataSourceSyncResult(ctx, ds.ID, "ok", "", 0)
+		_ = s.Store.UpdateDataSourceSyncResult(ctx, uid, ds.ID, "ok", "", 0)
 		return ds.ID
 	}
 
@@ -207,7 +211,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		{Service: "Amazon Route 53", Amount: 1.50, Currency: "USD"},
 	})
 	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: awsID, Provider: "aws", AccountName: "AWS Production (us-east-1)",
+		UserID: uid, SourceID: awsID, Provider: "aws", AccountName: "AWS Production (us-east-1)",
 		Balance: 0, MTDSpend: 24.05, Currency: "USD",
 		ServicesJSON: string(awsSvcs), ExtraJSON: `{"source_api":"cost_explorer"}`, SyncedAt: nowStr,
 	})
@@ -218,7 +222,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		{Service: "云数据传输 CDT", Amount: 8.80, Currency: "CNY"},
 	})
 	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: aliCNID, Provider: "aliyun", AccountName: "阿里云 · 国内主账号",
+		UserID: uid, SourceID: aliCNID, Provider: "aliyun", AccountName: "阿里云 · 国内主账号",
 		Balance: 520.00, CashBalance: 220.00, CreditBalance: 300.00, CreditsApplied: 48.50, MTDSpend: 109.50, Currency: "CNY",
 		ServicesJSON: string(aliCNSvcs), TrafficRemainingGB: 142.5, TrafficTotalGB: 200,
 		ExtraJSON: `{"site":"cn"}`, SyncedAt: nowStr,
@@ -229,7 +233,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		{Service: "OSS", Amount: 0.85, Currency: "USD"},
 	})
 	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: aliIntlID, Provider: "aliyun", AccountName: "阿里云 · 国际站 SG",
+		UserID: uid, SourceID: aliIntlID, Provider: "aliyun", AccountName: "阿里云 · 国际站 SG",
 		Balance: 42.30, MTDSpend: 5.35, Currency: "USD",
 		ServicesJSON: string(aliIntlSvcs), ExtraJSON: `{"site":"intl"}`, SyncedAt: nowStr,
 	})
@@ -239,7 +243,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		{Service: "对象存储 COS", Amount: 6.40, Currency: "CNY"},
 	})
 	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: txID, Provider: "tencent", AccountName: "腾讯云 · 华东与轻量",
+		UserID: uid, SourceID: txID, Provider: "tencent", AccountName: "腾讯云 · 华东与轻量",
 		Balance: 548.20, MTDSpend: 51.40, Currency: "CNY",
 		ServicesJSON: string(txSvcs), TrafficRemainingGB: 712.0, TrafficTotalGB: 1024.0,
 		ExtraJSON: `{}`, SyncedAt: nowStr,
@@ -250,7 +254,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		{Service: "Compute Engine", Amount: 0, Currency: "USD"},
 	})
 	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: gcpID, Provider: "gcp", AccountName: "GCP · Homelab Free Tier",
+		UserID: uid, SourceID: gcpID, Provider: "gcp", AccountName: "GCP · Homelab Free Tier",
 		Balance: 185.00, CashBalance: 0, CreditBalance: 185.00, CreditsApplied: 34.20, MTDSpend: 0.00, Currency: "USD",
 		ServicesJSON: string(gcpSvcs), ExtraJSON: `{"promo_credit_total":300}`, SyncedAt: nowStr,
 	})
@@ -258,12 +262,12 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		{Service: "homelab.org · Pro Website", Amount: 20.00, Currency: "USD"},
 	})
 	_ = s.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: cfID, Provider: "cloudflare", AccountName: "Cloudflare Main",
+		UserID: uid, SourceID: cfID, Provider: "cloudflare", AccountName: "Cloudflare Main",
 		Balance: 0, MTDSpend: 20.00, Currency: "USD",
 		ServicesJSON: string(cfSvcs), ExtraJSON: `{"account_id":"demo-cf-account-01"}`, SyncedAt: nowStr,
 	})
 	_ = s.Store.UpsertSyncedSubscription(ctx, &db.Subscription{
-		Name: "homelab.org · Pro Website", Category: "cloud_fixed", Vendor: "Cloudflare",
+		UserID: uid, Name: "homelab.org · Pro Website", Category: "cloud_fixed", Vendor: "Cloudflare",
 		BillingType: "fixed", Currency: "USD", Amount: 20.00, BillingCycle: "monthly",
 		NextRenewalDate: day(18), AutoRenew: true, Status: "active",
 		LinkedEntity: "homelab.org", Tags: []string{"cloudflare", "cdn"},
@@ -272,10 +276,10 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 
 	// 5. Domain Records (RDAP & Registrar)
 	domains := []*db.DomainRecord{
-		{SourceID: cfID, Domain: "redteabill.dev", Registrar: "Cloudflare Registrar", ExpiresAt: day(6) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "cloudflare", SyncedAt: nowStr},
-		{SourceID: "", Domain: "homelab.org", Registrar: "Spaceship", ExpiresAt: day(24) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "spaceship", SyncedAt: nowStr},
-		{SourceID: "", Domain: "my-nas.xyz", Registrar: "Dynadot", ExpiresAt: day(118) + "T00:00:00Z", AutoRenew: false, StatusJSON: `["ok"]`, SourceType: "dynadot", SyncedAt: nowStr},
-		{SourceID: "", Domain: "edge-cdn.net", Registrar: "Porkbun LLC", ExpiresAt: day(245) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "rdap", SyncedAt: nowStr},
+		{UserID: uid, SourceID: cfID, Domain: "redteabill.dev", Registrar: "Cloudflare Registrar", ExpiresAt: day(6) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "cloudflare", SyncedAt: nowStr},
+		{UserID: uid, SourceID: "", Domain: "homelab.org", Registrar: "Spaceship", ExpiresAt: day(24) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "spaceship", SyncedAt: nowStr},
+		{UserID: uid, SourceID: "", Domain: "my-nas.xyz", Registrar: "Dynadot", ExpiresAt: day(118) + "T00:00:00Z", AutoRenew: false, StatusJSON: `["ok"]`, SourceType: "dynadot", SyncedAt: nowStr},
+		{UserID: uid, SourceID: "", Domain: "edge-cdn.net", Registrar: "Porkbun LLC", ExpiresAt: day(245) + "T00:00:00Z", AutoRenew: true, StatusJSON: `["clientTransferProhibited"]`, SourceType: "rdap", SyncedAt: nowStr},
 	}
 	for _, dom := range domains {
 		_ = s.Store.UpsertDomainRecord(ctx, dom)
@@ -283,31 +287,32 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 
 	// 6. AI API Credit Snapshots
 	_ = s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
-		SourceID: oaID, Provider: "openai", AccountName: "OpenAI API",
+		UserID: uid, SourceID: oaID, Provider: "openai", AccountName: "OpenAI API",
 		RemainingBalance: 0, TotalUsage: 18.60, Currency: "USD", ExtraJSON: `{"usage_only":true,"mtd_cost":18.6,"credit_budget":0}`, SyncedAt: nowStr,
 	})
 	_ = s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
-		SourceID: orID, Provider: "openrouter", AccountName: "OpenRouter 主账号",
+		UserID: uid, SourceID: orID, Provider: "openrouter", AccountName: "OpenRouter 主账号",
 		RemainingBalance: 36.40, TotalUsage: 63.60, Currency: "USD", ExtraJSON: `{"total_credits":100}`, SyncedAt: nowStr,
 	})
 	_ = s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
-		SourceID: dsID, Provider: "deepseek", AccountName: "DeepSeek API",
+		UserID: uid, SourceID: dsID, Provider: "deepseek", AccountName: "DeepSeek API",
 		RemainingBalance: 142.80, TotalUsage: 57.20, Currency: "CNY", ExtraJSON: `{"is_available":true}`, SyncedAt: nowStr,
 	})
 	_ = s.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
-		SourceID: sfID, Provider: "siliconflow", AccountName: "SiliconFlow 硅基流动",
+		UserID: uid, SourceID: sfID, Provider: "siliconflow", AccountName: "SiliconFlow 硅基流动",
 		RemainingBalance: 58.50, TotalUsage: 41.50, Currency: "CNY", ExtraJSON: `{}`, SyncedAt: nowStr,
 	})
 
 	// 7. Homelab Electricity (tiered PromQL snapshot + actual bills)
-	tariff := s.GetElectricityTariff(ctx)
+	tariff := s.GetElectricityTariff(ctx, uid)
 	elecKWh := 296.4
 	elecCost, _ := promcol.CalculateElectricityCost(elecKWh, tariff)
-	s.elecMu.Lock()
-	s.lastElecKWh = elecKWh
-	s.lastElecAt = nowStr
-	s.lastElecErr = ""
-	s.elecMu.Unlock()
+	s.setUserElecState(uid, func(st *userElecState) {
+		st.lastKWh = elecKWh
+		st.lastAt = nowStr
+		st.lastErr = ""
+		st.staleReason = ""
+	})
 
 	for _, m := range []struct {
 		offset int
@@ -327,6 +332,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 			paidDate = ym + "-15"
 		}
 		_ = s.Store.CreateBill(ctx, &db.Bill{
+			UserID:       uid,
 			Title:        "机房电费 (" + ym + ")",
 			Vendor:       "国家电网",
 			Category:     "electricity",
@@ -347,24 +353,24 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 	if len(vpsIDs) >= 3 {
 		ps, pe, _ := promcol.BillingCycleWindow(15, now)
 		_ = s.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
-			SubscriptionID: vpsIDs[0], NodeName: "jp-tyo-01",
+			UserID: uid, SubscriptionID: vpsIDs[0], NodeName: "jp-tyo-01",
 			UsedGB: 884.0, QuotaGB: 1000.0, PercentUsed: 88.4,
 			PeriodStart: ps.Format("2006-01-02"), PeriodEnd: pe.Format("2006-01-02"), SyncedAt: nowStr,
 		})
 		ps2, pe2, _ := promcol.BillingCycleWindow(1, now)
 		_ = s.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
-			SubscriptionID: vpsIDs[1], NodeName: "hk-edge-02",
+			UserID: uid, SubscriptionID: vpsIDs[1], NodeName: "hk-edge-02",
 			UsedGB: 496.8, QuotaGB: 800.0, PercentUsed: 62.1,
 			PeriodStart: ps2.Format("2006-01-02"), PeriodEnd: pe2.Format("2006-01-02"), SyncedAt: nowStr,
 		})
 		_ = s.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
-			SubscriptionID: vpsIDs[2], NodeName: "de-fsn-01",
+			UserID: uid, SubscriptionID: vpsIDs[2], NodeName: "de-fsn-01",
 			UsedGB: 492.0, QuotaGB: 2000.0, PercentUsed: 24.6,
 			PeriodStart: ps2.Format("2006-01-02"), PeriodEnd: pe2.Format("2006-01-02"), SyncedAt: nowStr,
 		})
-		_ = s.Store.ReplacePanelTrafficSnapshots(ctx, vfID, []db.PanelTrafficSnapshot{
+		_ = s.Store.ReplacePanelTrafficSnapshots(ctx, uid, vfID, []db.PanelTrafficSnapshot{
 			{
-				SourceID: vfID, Provider: "virtfusion", AccountName: "Crunchbits · VirtFusion",
+				UserID: uid, SourceID: vfID, Provider: "virtfusion", AccountName: "Crunchbits · VirtFusion",
 				ServerID: "101", ServerName: "crunchbits-us-01", Hostname: "us-spokane-01",
 				UsedGB: 1420.0, QuotaGB: 4000.0, PercentUsed: 35.5,
 				PeriodStart: ps2.Format("2006-01-02"), PeriodEnd: pe2.Format("2006-01-02"), SyncedAt: nowStr,
@@ -384,37 +390,37 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		offset := -(len(pastMonths) - i)
 		month := now.AddDate(0, offset, 0).Format("2006-01")
 		_ = s.Store.UpsertMonthlySpend(ctx, &db.MonthlySpendHistory{
-			Month: month, Currency: "CNY",
+			UserID: uid, Month: month, Currency: "CNY",
 			FixedAmount: pm.fixed, CloudAmount: pm.cloud, ElectricityAmount: pm.elec,
 			TotalAmount: round2(pm.fixed + pm.cloud + pm.elec),
 		})
 	}
-	s.RollupCurrentMonth(ctx)
+	s.RollupCurrentMonth(ctx, uid)
 
 	// 10. Demo Notification Channel (disabled) & Alert Logs
 	tgEnc, _ := s.Cipher.EncryptMap(map[string]string{"bot_token": "000000000:AAHdemoTokenOnlyForPreview"})
 	tgCh := &db.NotificationChannel{
-		Name: "Homelab Telegram Bot (Demo)", Type: "telegram", Enabled: false,
+		UserID: uid, Name: "Homelab Telegram Bot (Demo)", Type: "telegram", Enabled: false,
 		ConfigJSON: `{"chat_id":"-1001234567890"}`, SecretsEnc: tgEnc,
 	}
 	_ = s.Store.CreateNotificationChannel(ctx, tgCh)
-	_ = s.Store.UpdateNotificationChannelTest(ctx, tgCh.ID, "ok", "")
+	_ = s.Store.UpdateNotificationChannelTest(ctx, uid, tgCh.ID, "ok", "")
 
 	today := now.Format("2006-01-02")
 	_ = s.Store.InsertAlertLog(ctx, &db.AlertLog{
-		RuleType: "vps_traffic_high", EntityKey: "demo:jp-tyo-01", DedupDate: today,
+		UserID: uid, RuleType: "vps_traffic_high", EntityKey: "demo:jp-tyo-01", DedupDate: today,
 		Severity: "warning", Title: "VPS traffic high: jp-tyo-01 (88.4%)",
 		Message: "Node jp-tyo-01 used 884.0 / 1000.0 GB (88.4% >= 85%)",
 		ChannelID: tgCh.ID, Status: "sent",
 	})
 	_ = s.Store.InsertAlertLog(ctx, &db.AlertLog{
-		RuleType: "expiry_reminder", EntityKey: "demo:claude-pro", DedupDate: today,
+		UserID: uid, RuleType: "expiry_reminder", EntityKey: "demo:claude-pro", DedupDate: today,
 		Severity: "critical", Title: "Subscription expiring in 2 day(s): Claude Pro",
 		Message: "Claude Pro (Anthropic) renews for 20.00 USD",
 		ChannelID: tgCh.ID, Status: "sent",
 	})
 	_ = s.Store.InsertAlertLog(ctx, &db.AlertLog{
-		RuleType: "cloud_low_balance", EntityKey: "demo:aliyun-intl", DedupDate: today,
+		UserID: uid, RuleType: "cloud_low_balance", EntityKey: "demo:aliyun-intl", DedupDate: today,
 		Severity: "warning", Title: "阿里国际站余额偏低: 42.30 USD",
 		Message: "阿里云 · 国际站 SG 当前余额 42.30 USD，低于预警阈值，请及时关注账单与续费",
 		ChannelID: tgCh.ID, Status: "sent",

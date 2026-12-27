@@ -9,6 +9,7 @@ import type { GeneralSettings, NotifyFn } from './types'
 
 interface GeneralTabProps {
   lang: Lang
+  isAdmin: boolean
   general: GeneralSettings
   setGeneral: React.Dispatch<React.SetStateAction<GeneralSettings>>
   onSaved: () => Promise<void>
@@ -17,6 +18,7 @@ interface GeneralTabProps {
 
 export const GeneralTab: React.FC<GeneralTabProps> = ({
   lang,
+  isAdmin,
   general,
   setGeneral,
   onSaved,
@@ -26,14 +28,17 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
   const saveGeneral = async () => {
     try {
-      const rtPrice = Number(general.redtea_unit_price_cny)
+      const payload: Record<string, any> = {
+        base_currency: general.base_currency,
+        monthly_budget: Number(general.monthly_budget) || 0,
+      }
+      if (isAdmin) {
+        const rtPrice = Number(general.redtea_unit_price_cny)
+        payload.redtea_unit_price_cny = rtPrice > 0 ? rtPrice : 4
+      }
       await api('/api/v1/settings/general', {
         method: 'PUT',
-        body: JSON.stringify({
-          base_currency: general.base_currency,
-          monthly_budget: Number(general.monthly_budget) || 0,
-          redtea_unit_price_cny: rtPrice > 0 ? rtPrice : 4,
-        }),
+        body: JSON.stringify(payload),
       })
       notify(t('settings.general.saved'), 'success')
       await onSaved()
@@ -71,12 +76,16 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             }
           />
         </FormField>
-        <FormField label={t('settings.general.rtbPriceLabel')}>
+        <FormField
+          label={t('settings.general.rtbPriceLabel')}
+          hint={!isAdmin ? t('settings.general.rtbAdminOnlyHint') : undefined}
+        >
           <input
-            className="input !h-9 !min-h-0 tabular-nums"
+            className="input !h-9 !min-h-0 tabular-nums disabled:opacity-60"
             type="number"
             step="0.5"
             min="0.1"
+            disabled={!isAdmin}
             value={general.redtea_unit_price_cny ?? 4}
             onChange={(e) =>
               setGeneral({ ...general, redtea_unit_price_cny: Number(e.target.value) })
@@ -84,7 +93,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           />
         </FormField>
         <FormField label={t('settings.general.rtbConvLabel')}>
-          <div className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 flex items-center text-xs text-[var(--text-secondary)] tabular-nums truncate">
+          <div className="h-9 px-3 rounded-md border border-[var(--border)] bg-[var(--surface-2)]/50 flex items-center text-xs text-[var(--text-secondary)] tabular-nums truncate">
             {t('settings.general.rtbConvText', {
               price: Number(general.redtea_unit_price_cny || 4).toFixed(2),
               rate: Number(general.redtea_rate_to_usd || 1.8125).toFixed(2),

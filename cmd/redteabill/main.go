@@ -158,7 +158,7 @@ func main() {
 			slog.Warn("failed to seed demo data", "err", err)
 		}
 	}
-	srv.StartScheduler(ctx, cfg.SyncTickSeconds)
+	schedDone := srv.StartScheduler(ctx, cfg.SyncTickSeconds)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -180,4 +180,9 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+	select {
+	case <-schedDone:
+	case <-shutdownCtx.Done():
+		slog.Warn("scheduler did not finish before shutdown deadline")
+	}
 }

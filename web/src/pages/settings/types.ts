@@ -1,12 +1,9 @@
-import type { Lang } from '../../i18n'
 import type { ToastFn } from '../../components/FluentUI'
 
 export type NotifyFn = (
   text: string,
   variant?: 'info' | 'success' | 'warning' | 'error'
 ) => void
-
-export type SettingsLang = Lang
 
 export interface GeneralSettings {
   base_currency: string
@@ -77,12 +74,28 @@ export interface AISourceOption {
 
 export interface SSOSettings {
   mode: 'disabled' | 'header' | 'oidc' | string
+  auto_register?: boolean
   header_user?: string
+  header_email?: string
   trusted_proxies?: string
   display_name?: string
   oidc_issuer?: string
   oidc_client_id?: string
   oidc_client_secret?: string
+  oidc_redirect_url?: string
+  oidc_scopes?: string
+}
+
+export interface UserItem {
+  id: string
+  username: string
+  email: string
+  role: 'admin' | 'user' | string
+  auth_provider: 'local' | 'oidc' | 'sso_header' | string
+  enabled: boolean
+  has_password: boolean
+  created_at: string
+  updated_at: string
 }
 
 export interface MetricsAuthSettings {

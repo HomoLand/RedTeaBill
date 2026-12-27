@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -237,13 +238,13 @@ type Evaluator struct {
 	Cipher       *crypto.Cipher
 	FX           *currency.Service
 	HTTPClient   *http.Client
-	BaseCurrency func(ctx context.Context) string
-	Budget       func(ctx context.Context) float64
-	TotalSpend   func(ctx context.Context) float64
+	BaseCurrency func(ctx context.Context, userID string) string
+	Budget       func(ctx context.Context, userID string) float64
+	TotalSpend   func(ctx context.Context, userID string) float64
 }
 
-func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
-	rules, err := e.Store.ListAlertRules(ctx)
+func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) (int, error) {
+	rules, err := e.Store.ListAlertRules(ctx, userID)
 	if err != nil {
 		return 0, err
 	}
@@ -254,7 +255,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 
 	baseCur := "CNY"
 	if e.BaseCurrency != nil {
-		baseCur = e.BaseCurrency(ctx)
+		baseCur = e.BaseCurrency(ctx, userID)
 	}
 	var alerts []AlertPayload
 	ts := now.UTC().Format(time.RFC3339)
@@ -268,7 +269,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 				maxDay = d
 			}
 		}
-		if subs, err := e.Store.ListSubscriptions(ctx); err == nil {
+		if subs, err := e.Store.ListSubscriptions(ctx, userID); err == nil {
 			for _, s := range subs {
 				if s.Status != "active" || s.NextRenewalDate == "" {
 					continue
@@ -293,7 +294,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 				}
 			}
 		}
-		if doms, err := e.Store.ListDomainRecords(ctx); err == nil {
+		if doms, err := e.Store.ListDomainRecords(ctx, userID); err == nil {
 			for _, dom := range doms {
 				if dom.ExpiresAt == "" {
 					continue
@@ -323,7 +324,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 	// 2. Cloud low balance
 	if r, ok := ruleMap["cloud_low_balance"]; ok && r.Enabled {
 		minBal := parseFloatField(r.ThresholdJSON, "min_balance", 100)
-		if snaps, err := e.Store.ListLatestCloudSnapshots(ctx); err == nil {
+		if snaps, err := e.Store.ListLatestCloudSnapshots(ctx, userID); err == nil {
 			for _, s := range snaps {
 				balBase := e.FX.Convert(s.Balance, s.Currency, baseCur)
 				if s.Balance > 0 && balBase < minBal {
@@ -343,7 +344,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 	// 3. AI low balance (skip usage_only post-paid accounts such as OpenAI org costs without prepaid budget)
 	if r, ok := ruleMap["ai_low_balance"]; ok && r.Enabled {
 		minBal := parseFloatField(r.ThresholdJSON, "min_balance", 30)
-		if snaps, err := e.Store.ListLatestAICreditSnapshots(ctx); err == nil {
+		if snaps, err := e.Store.ListLatestAICreditSnapshots(ctx, userID); err == nil {
 			for _, s := range snaps {
 				if isUsageOnlyExtra(s.ExtraJSON) {
 					continue
@@ -366,8 +367,8 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 	// 4. Monthly budget exceeded
 	if r, ok := ruleMap["monthly_budget_exceeded"]; ok && r.Enabled && e.Budget != nil && e.TotalSpend != nil {
 		pct := parseFloatField(r.ThresholdJSON, "percent", 100)
-		budget := e.Budget(ctx)
-		total := e.TotalSpend(ctx)
+		budget := e.Budget(ctx, userID)
+		total := e.TotalSpend(ctx, userID)
 		if budget > 0 && total >= budget*pct/100.0 {
 			alerts = append(alerts, AlertPayload{
 				RuleType:  "monthly_budget_exceeded",
@@ -383,7 +384,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 	// 5. Data source consecutive sync failures
 	if r, ok := ruleMap["sync_failure"]; ok && r.Enabled {
 		limit := int(parseFloatField(r.ThresholdJSON, "consecutive_failures", 3))
-		if sources, err := e.Store.ListDataSources(ctx); err == nil {
+		if sources, err := e.Store.ListDataSources(ctx, userID); err == nil {
 			for _, ds := range sources {
 				if ds.Enabled && ds.ConsecutiveFailures >= limit {
 					alerts = append(alerts, AlertPayload{
@@ -402,9 +403,9 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 	// 6. VPS monthly traffic high
 	if r, ok := ruleMap["vps_traffic_high"]; ok && r.Enabled {
 		thresh := parseFloatField(r.ThresholdJSON, "percent", 85)
-		if snaps, err := e.Store.ListLatestVPSTrafficSnapshots(ctx); err == nil {
+		if snaps, err := e.Store.ListLatestVPSTrafficSnapshots(ctx, userID); err == nil {
 			for _, v := range snaps {
-				if v.PercentUsed >= thresh {
+				if v.QuotaGB > 0 && v.PercentUsed >= thresh {
 					alerts = append(alerts, AlertPayload{
 						RuleType:  "vps_traffic_high",
 						EntityKey: "vps:" + v.SubscriptionID,
@@ -416,7 +417,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 				}
 			}
 		}
-		if panelSnaps, err := e.Store.ListPanelTrafficSnapshots(ctx); err == nil {
+		if panelSnaps, err := e.Store.ListPanelTrafficSnapshots(ctx, userID); err == nil {
 			for _, pt := range panelSnaps {
 				if pt.QuotaGB > 0 && pt.PercentUsed >= thresh {
 					alerts = append(alerts, AlertPayload{
@@ -436,7 +437,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 		return 0, nil
 	}
 
-	channels, err := e.Store.ListNotificationChannels(ctx)
+	channels, err := e.Store.ListNotificationChannels(ctx, userID)
 	if err != nil {
 		return 0, err
 	}
@@ -447,13 +448,18 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 		if !ch.Enabled {
 			continue
 		}
-		secrets, _ := e.Cipher.DecryptMap(ch.SecretsEnc)
+		secrets, decErr := e.Cipher.DecryptMap(ch.SecretsEnc)
+		if decErr != nil {
+			slog.Warn("decrypt notification channel secrets failed", "user_id", userID, "channel_id", ch.ID, "err", decErr)
+			continue
+		}
 		notifier, err := BuildNotifier(ch, secrets, e.HTTPClient)
 		if err != nil {
+			slog.Warn("build notification channel failed", "user_id", userID, "channel_id", ch.ID, "err", err)
 			continue
 		}
 		for _, alert := range alerts {
-			dup, err := e.Store.HasAlertLogToday(ctx, alert.RuleType, alert.EntityKey, dedupDate, ch.ID)
+			dup, err := e.Store.HasAlertLogToday(ctx, userID, alert.RuleType, alert.EntityKey, dedupDate, ch.ID)
 			if err != nil || dup {
 				continue
 			}
@@ -467,6 +473,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, now time.Time) (int, error) {
 				sentCount++
 			}
 			_ = e.Store.InsertAlertLog(ctx, &db.AlertLog{
+				UserID:    userID,
 				RuleType:  alert.RuleType,
 				EntityKey: alert.EntityKey,
 				DedupDate: dedupDate,

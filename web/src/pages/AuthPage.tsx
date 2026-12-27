@@ -1,20 +1,21 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Lock, ArrowRight, ShieldCheck, User, Globe } from 'lucide-react'
 import { BrandLogo } from '../components/Layout'
 import { FluentInfoBar, FluentBadge, FluentSelect } from '../components/FluentUI'
 import { api } from '../lib/api'
 import { getCurrencyOptions } from '../lib/currencies'
-import { createTranslator, type Lang } from '../i18n'
+import { createTranslator, translate, type Lang } from '../i18n'
 
 interface AuthPageProps {
   mode: 'setup' | 'login'
   ssoMode?: string
   ssoName?: string
+  ssoError?: string
   lang: Lang
   onSuccess: () => void
 }
 
-export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang, onSuccess }) => {
+export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoError, lang, onSuccess }) => {
   const { t, tList } = createTranslator(lang)
   const subtitles = tList('auth.loginSubtitles')
   const footers = tList('auth.footerQuotes')
@@ -25,6 +26,30 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang
   const [busy, setBusy] = useState(false)
   const [quoteIdx, setQuoteIdx] = useState(() => Math.floor(Math.random() * subtitles.length))
   const [logoPop, setLogoPop] = useState(false)
+  const consumedSSOErrorRef = useRef('')
+
+  useEffect(() => {
+    const mapSSOError = (code: string) => {
+      if (code === 'sso_not_allowed') return translate(lang, 'auth.ssoNotAllowed')
+      if (code === 'user_disabled') return translate(lang, 'auth.userDisabled')
+      return translate(lang, 'auth.ssoFailed')
+    }
+    const params = new URLSearchParams(window.location.search)
+    const fromQuery = params.get('auth_error')
+    if (fromQuery) {
+      consumedSSOErrorRef.current = fromQuery
+      setErr(mapSSOError(fromQuery))
+      params.delete('auth_error')
+      const qs = params.toString()
+      const nextURL = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`
+      window.history.replaceState(null, '', nextURL)
+      return
+    }
+    if (ssoError && consumedSSOErrorRef.current !== ssoError) {
+      consumedSSOErrorRef.current = ssoError
+      setErr(mapSSOError(ssoError))
+    }
+  }, [ssoError, lang])
 
   const handleCycleQuote = () => {
     setQuoteIdx((prev) => prev + 1)
@@ -190,9 +215,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, lang
           )}
         </div>
 
-        <div className="px-7 py-3 border-t border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-          <span>{t('auth.footerBrand')}</span>
-          <span>{footers[quoteIdx % footers.length]}</span>
+        <div className="px-7 py-3 border-t border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+          <span className="shrink-0">{t('auth.footerBrand')}</span>
+          <span className="truncate text-right">{footers[quoteIdx % footers.length]}</span>
         </div>
       </div>
     </div>

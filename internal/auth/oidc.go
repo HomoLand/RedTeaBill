@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -83,6 +84,67 @@ func clearOIDCCookies(w http.ResponseWriter, secure bool) {
 	})
 }
 
+func parseForwardedParam(header, key string) string {
+	first := firstForwardedToken(header)
+	for _, part := range strings.Split(first, ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), key) {
+			return strings.Trim(strings.TrimSpace(kv[1]), `"`)
+		}
+	}
+	return ""
+}
+
+func resolveOIDCRedirectURL(r *http.Request, cfg SSOConfig) string {
+	if explicit := strings.TrimSpace(cfg.OIDCRedirect); explicit != "" {
+		return explicit
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	host := r.Host
+	if isTrustedRemote(r.RemoteAddr, cfg.TrustedProxies) {
+		if p := strings.ToLower(firstForwardedToken(r.Header.Get("X-Forwarded-Proto"))); p == "http" || p == "https" {
+			scheme = p
+		} else if p := strings.ToLower(parseForwardedParam(r.Header.Get("Forwarded"), "proto")); p == "http" || p == "https" {
+			scheme = p
+		}
+		if fh := firstForwardedToken(r.Header.Get("X-Forwarded-Host")); fh != "" && !strings.ContainsAny(fh, "/\\\r\n ") {
+			host = fh
+		} else if fh := parseForwardedParam(r.Header.Get("Forwarded"), "host"); fh != "" && !strings.ContainsAny(fh, "/\\\r\n ") {
+			host = fh
+		}
+	}
+	// Honor X-Forwarded-Proto: https for redirect_uri even if the proxy peer isn't in TrustedProxies
+	// (IdP strictly validates redirect_uri against its allowlist; auth headers remain strictly gated).
+	if scheme == "http" && strings.EqualFold(firstForwardedToken(r.Header.Get("X-Forwarded-Proto")), "https") {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s/api/v1/auth/oidc/callback", scheme, host)
+}
+
+func exchangeOIDCToken(ctx context.Context, client *http.Client, tokenEndpoint string, cfg SSOConfig, form url.Values, useBasicAuth bool) (*http.Response, error) {
+	body := url.Values{}
+	for k, v := range form {
+		body[k] = append([]string(nil), v...)
+	}
+	if useBasicAuth {
+		body.Del("client_secret")
+	} else if cfg.OIDCSecret != "" {
+		body.Set("client_secret", cfg.OIDCSecret)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(body.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if useBasicAuth && cfg.OIDCSecret != "" {
+		req.SetBasicAuth(cfg.OIDCClientID, cfg.OIDCSecret)
+	}
+	return client.Do(req)
+}
+
 // HandleOIDCLogin redirects the browser to the configured OIDC provider with PKCE + state.
 func (s *Service) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	cfg := s.GetSSOConfig(r.Context())
@@ -123,14 +185,8 @@ func (s *Service) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secure,
 	})
 
-	redirectURL := cfg.OIDCRedirect
-	if redirectURL == "" {
-		scheme := "http"
-		if secure {
-			scheme = "https"
-		}
-		redirectURL = fmt.Sprintf("%s://%s/api/v1/auth/oidc/callback", scheme, r.Host)
-	}
+	redirectURL := resolveOIDCRedirectURL(r, cfg)
+	slog.Debug("starting OIDC login", "redirect_uri", redirectURL)
 
 	q := url.Values{}
 	q.Set("response_type", "code")
@@ -151,6 +207,11 @@ func (s *Service) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	cfg := s.GetSSOConfig(r.Context())
 	if cfg.Mode != "oidc" {
 		http.Error(w, "OIDC SSO is not enabled", http.StatusBadRequest)
+		return
+	}
+	if errParam := r.URL.Query().Get("error"); errParam != "" {
+		slog.Warn("oidc provider returned error", "error", errParam)
+		http.Redirect(w, r, "/?auth_error=sso_failed", http.StatusFound)
 		return
 	}
 	stateCookie, err := r.Cookie("rtb_oidc_state")
@@ -178,44 +239,37 @@ func (s *Service) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectURL := cfg.OIDCRedirect
-	if redirectURL == "" {
-		scheme := "http"
-		if secure {
-			scheme = "https"
-		}
-		redirectURL = fmt.Sprintf("%s://%s/api/v1/auth/oidc/callback", scheme, r.Host)
-	}
+	redirectURL := resolveOIDCRedirectURL(r, cfg)
 
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	form.Set("redirect_uri", redirectURL)
 	form.Set("client_id", cfg.OIDCClientID)
-	if cfg.OIDCSecret != "" {
-		form.Set("client_secret", cfg.OIDCSecret)
-	}
 	if verifierCookie != nil && verifierCookie.Value != "" {
 		form.Set("code_verifier", verifierCookie.Value)
 	}
 
 	client := &http.Client{Timeout: 10 * time.Second}
-	tokenReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, doc.TokenEndpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		slog.Warn("oidc build token request failed", "err", err)
-		http.Error(w, "token exchange failed", http.StatusBadGateway)
-		return
-	}
-	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	tokenResp, err := client.Do(tokenReq)
+	tokenResp, err := exchangeOIDCToken(r.Context(), client, doc.TokenEndpoint, cfg, form, false)
 	if err != nil {
 		slog.Warn("oidc token exchange failed", "err", err)
 		http.Error(w, "token exchange failed", http.StatusBadGateway)
 		return
 	}
+	if tokenResp.StatusCode == http.StatusUnauthorized && cfg.OIDCSecret != "" {
+		_ = tokenResp.Body.Close()
+		tokenResp, err = exchangeOIDCToken(r.Context(), client, doc.TokenEndpoint, cfg, form, true)
+		if err != nil {
+			slog.Warn("oidc token exchange (basic auth) failed", "err", err)
+			http.Error(w, "token exchange failed", http.StatusBadGateway)
+			return
+		}
+	}
 	defer func() { _ = tokenResp.Body.Close() }()
 	if tokenResp.StatusCode != http.StatusOK {
-		slog.Warn("oidc token endpoint returned non-200", "status", tokenResp.StatusCode)
+		snippet, _ := io.ReadAll(io.LimitReader(tokenResp.Body, 512))
+		slog.Warn("oidc token endpoint returned non-200", "status", tokenResp.StatusCode, "body", strings.TrimSpace(string(snippet)))
 		http.Error(w, "token exchange failed", http.StatusBadGateway)
 		return
 	}
@@ -260,10 +314,21 @@ func (s *Service) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, err := s.ResolveOrProvisionSSOUser(r.Context(), username, email, "oidc")
+	emailVerified, _ := claims["email_verified"].(bool)
+	u, err := s.ResolveOrProvisionSSOUser(r.Context(), username, email, "oidc", emailVerified)
 	if err != nil {
+		if errors.Is(err, ErrSSONotAllowed) {
+			slog.Warn("oidc login denied: user not registered", "username", username, "email", email)
+			http.Redirect(w, r, "/?auth_error=sso_not_allowed", http.StatusFound)
+			return
+		}
+		if errors.Is(err, ErrUserDisabled) {
+			slog.Warn("oidc login denied: user disabled", "username", username, "email", email)
+			http.Redirect(w, r, "/?auth_error=user_disabled", http.StatusFound)
+			return
+		}
 		slog.Warn("oidc provision user failed", "err", err)
-		http.Error(w, "provision user failed", http.StatusInternalServerError)
+		http.Redirect(w, r, "/?auth_error=sso_failed", http.StatusFound)
 		return
 	}
 	if err := s.IssueSession(r.Context(), u.ID, r, w); err != nil {

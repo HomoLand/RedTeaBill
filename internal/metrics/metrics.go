@@ -2,6 +2,8 @@ package metrics
 
 import (
 	"context"
+	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -12,19 +14,164 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
-// Provider supplies current summary metrics computed from DB & FX state.
-type Provider struct {
-	Store       *db.DB
-	FX          *currency.Service
-	BaseCur     func(context.Context) string
-	MonthlyBudg func(context.Context) float64
-	ElecKWh30d  func(context.Context) float64
-	ElecCost30d func(context.Context) float64
+// SystemProvider supplies instance-level telemetry dependencies for GET /metrics.
+type SystemProvider struct {
+	Store     *db.DB
+	Version   string
+	StartedAt time.Time
 }
 
-// Collector implements prometheus.Collector exposing strictly low-cardinality metrics.
-type Collector struct {
-	p *Provider
+// SystemCollector implements prometheus.Collector exposing strictly system-level,
+// bounded-cardinality telemetry with zero tenant PII or financial data.
+type SystemCollector struct {
+	p *SystemProvider
+
+	buildInfo          *prometheus.Desc
+	startTimeSeconds   *prometheus.Desc
+	uptimeSeconds      *prometheus.Desc
+	dbUp               *prometheus.Desc
+	usersTotal         *prometheus.Desc
+	usersByRole        *prometheus.Desc
+	activeSessions     *prometheus.Desc
+	apiTokensActive    *prometheus.Desc
+	dataSourcesTotal   *prometheus.Desc
+	dataSourcesBySync  *prometheus.Desc
+	fxRatesTotal       *prometheus.Desc
+	fxLastSyncTS       *prometheus.Desc
+}
+
+func NewSystemCollector(p *SystemProvider) *SystemCollector {
+	return &SystemCollector{
+		p: p,
+		buildInfo: prometheus.NewDesc(
+			"redteabill_build_info", "RedTeaBill instance build and database driver info.", []string{"version", "db_driver"}, nil),
+		startTimeSeconds: prometheus.NewDesc(
+			"redteabill_start_time_seconds", "Unix timestamp when the RedTeaBill server started.", nil, nil),
+		uptimeSeconds: prometheus.NewDesc(
+			"redteabill_uptime_seconds", "Seconds since the RedTeaBill server started.", nil, nil),
+		dbUp: prometheus.NewDesc(
+			"redteabill_db_up", "1 if the backing database responds to ping, 0 otherwise.", nil, nil),
+		usersTotal: prometheus.NewDesc(
+			"redteabill_users_total", "Total registered users by status.", []string{"status"}, nil),
+		usersByRole: prometheus.NewDesc(
+			"redteabill_users_by_role", "Total registered users by role.", []string{"role"}, nil),
+		activeSessions: prometheus.NewDesc(
+			"redteabill_active_sessions", "Count of non-expired active login sessions.", nil, nil),
+		apiTokensActive: prometheus.NewDesc(
+			"redteabill_api_tokens_active", "Count of non-revoked, non-expired personal API tokens.", nil, nil),
+		dataSourcesTotal: prometheus.NewDesc(
+			"redteabill_data_sources_total", "Total configured data sources across all users by status.", []string{"status"}, nil),
+		dataSourcesBySync: prometheus.NewDesc(
+			"redteabill_data_sources_by_sync_status", "Enabled data sources across all users by last sync status.", []string{"status"}, nil),
+		fxRatesTotal: prometheus.NewDesc(
+			"redteabill_fx_rates_total", "Number of cached FX currency rates.", nil, nil),
+		fxLastSyncTS: prometheus.NewDesc(
+			"redteabill_fx_last_sync_timestamp_seconds", "Unix timestamp of the latest FX rate update.", nil, nil),
+	}
+}
+
+func (c *SystemCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- c.buildInfo
+	ch <- c.startTimeSeconds
+	ch <- c.uptimeSeconds
+	ch <- c.dbUp
+	ch <- c.usersTotal
+	ch <- c.usersByRole
+	ch <- c.activeSessions
+	ch <- c.apiTokensActive
+	ch <- c.dataSourcesTotal
+	ch <- c.dataSourcesBySync
+	ch <- c.fxRatesTotal
+	ch <- c.fxLastSyncTS
+}
+
+func (c *SystemCollector) Collect(ch chan<- prometheus.Metric) {
+	if c.p == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	version := c.p.Version
+	if version == "" {
+		version = "unknown"
+	}
+	driver := "unknown"
+	if c.p.Store != nil && c.p.Store.Driver != "" {
+		driver = c.p.Store.Driver
+	}
+	if m, err := prometheus.NewConstMetric(c.buildInfo, prometheus.GaugeValue, 1, version, driver); err == nil {
+		ch <- m
+	}
+
+	startedAt := c.p.StartedAt
+	if startedAt.IsZero() {
+		startedAt = time.Now().UTC()
+	}
+	if m, err := prometheus.NewConstMetric(c.startTimeSeconds, prometheus.GaugeValue, float64(startedAt.Unix())); err == nil {
+		ch <- m
+	}
+	if m, err := prometheus.NewConstMetric(c.uptimeSeconds, prometheus.GaugeValue, math.Max(0, time.Since(startedAt).Seconds())); err == nil {
+		ch <- m
+	}
+
+	dbUpVal := 0.0
+	if c.p.Store != nil && c.p.Store.SQL != nil && c.p.Store.SQL.PingContext(ctx) == nil {
+		dbUpVal = 1.0
+	}
+	if m, err := prometheus.NewConstMetric(c.dbUp, prometheus.GaugeValue, dbUpVal); err == nil {
+		ch <- m
+	}
+
+	if dbUpVal == 0 || c.p.Store == nil {
+		return
+	}
+	st, err := c.p.Store.GetSystemMetricsStats(ctx)
+	if err != nil {
+		slog.Warn("system metrics stats query failed", "err", err)
+		return
+	}
+	emitGauge := func(desc *prometheus.Desc, val float64, labels ...string) {
+		if m, err := prometheus.NewConstMetric(desc, prometheus.GaugeValue, val, labels...); err == nil {
+			ch <- m
+		}
+	}
+	emitGauge(c.usersTotal, float64(st.UsersEnabled), "enabled")
+	emitGauge(c.usersTotal, float64(st.UsersDisabled), "disabled")
+	emitGauge(c.usersByRole, float64(st.UsersAdmin), "admin")
+	emitGauge(c.usersByRole, float64(st.UsersStandard), "user")
+	emitGauge(c.activeSessions, float64(st.ActiveSessions))
+	emitGauge(c.apiTokensActive, float64(st.ActiveAPITokens))
+	emitGauge(c.dataSourcesTotal, float64(st.DataSourcesEnabled), "enabled")
+	emitGauge(c.dataSourcesTotal, float64(st.DataSourcesDisabled), "disabled")
+	emitGauge(c.dataSourcesBySync, float64(st.SourcesSyncOK), "ok")
+	emitGauge(c.dataSourcesBySync, float64(st.SourcesSyncError), "error")
+	emitGauge(c.dataSourcesBySync, float64(st.SourcesSyncPending), "pending")
+	emitGauge(c.fxRatesTotal, float64(st.FXRatesCount))
+	if st.FXLastUpdatedAt != "" {
+		if t, err := time.Parse(time.RFC3339, st.FXLastUpdatedAt); err == nil {
+			emitGauge(c.fxLastSyncTS, float64(t.Unix()))
+		}
+	}
+}
+
+// UserProvider supplies per-user FinOps dependencies for GET /api/v1/metrics.
+type UserProvider struct {
+	Store       *db.DB
+	FX          *currency.Service
+	BaseCur     func(context.Context, string) string
+	MonthlyBudg func(context.Context, string) float64
+	ElecStats   func(context.Context, string) (float64, float64)
+	ElecKWh30d  func(context.Context, string) float64
+	ElecCost30d func(context.Context, string) float64
+}
+
+// UserCollector implements prometheus.Collector exposing strictly low-cardinality
+// billing and quota metrics scoped to a single authenticated user.
+type UserCollector struct {
+	ctx    context.Context
+	p      *UserProvider
+	userID string
 
 	monthlyTotalCost   *prometheus.Desc
 	monthlyBudget      *prometheus.Desc
@@ -45,9 +192,14 @@ type Collector struct {
 	aiCreditBalance    *prometheus.Desc
 }
 
-func NewCollector(p *Provider) *Collector {
-	return &Collector{
-		p: p,
+func NewUserCollector(ctx context.Context, p *UserProvider, userID string) *UserCollector {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &UserCollector{
+		ctx:    ctx,
+		p:      p,
+		userID: userID,
 		monthlyTotalCost: prometheus.NewDesc(
 			"finops_monthly_total_cost", "Total all-in monthly spend in base currency.", []string{"currency"}, nil),
 		monthlyBudget: prometheus.NewDesc(
@@ -85,7 +237,7 @@ func NewCollector(p *Provider) *Collector {
 	}
 }
 
-func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
+func (c *UserCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.monthlyTotalCost
 	ch <- c.monthlyBudget
 	ch <- c.subMonthlyCost
@@ -116,39 +268,55 @@ func emitUniqueMetric(ch chan<- prometheus.Metric, seen map[string]bool, desc *p
 	}
 }
 
-func (c *Collector) effectiveSubBaseAmount(sub db.Subscription, activeBills map[string]db.Bill, baseCur string) float64 {
+func (c *UserCollector) effectiveSubBaseAmount(sub db.Subscription, activeBills map[string]db.Bill, baseCur string) float64 {
 	if b, ok := activeBills[sub.ID]; ok {
 		var paidBase float64
 		if strings.EqualFold(b.BaseCurrency, baseCur) {
 			paidBase = b.BaseAmount
-		} else {
+		} else if c.p.FX != nil {
 			paidBase = c.p.FX.Convert(b.BaseAmount, b.BaseCurrency, baseCur)
 		}
 		if paidBase > 0 {
 			return paidBase
 		}
 	}
+	if strings.EqualFold(sub.Currency, baseCur) {
+		return sub.Amount
+	}
+	if c.p.FX == nil {
+		return 0
+	}
 	return c.p.FX.Convert(sub.Amount, sub.Currency, baseCur)
 }
 
-func (c *Collector) Collect(ch chan<- prometheus.Metric) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
+	uid := c.userID
+	if c.p == nil || c.p.Store == nil || uid == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 	defer cancel()
+	if ctx.Err() != nil {
+		return
+	}
 	now := time.Now().UTC()
 	today := now.Format("2006-01-02")
 
 	baseCur := "CNY"
 	if c.p.BaseCur != nil {
-		baseCur = c.p.BaseCur(ctx)
+		baseCur = c.p.BaseCur(ctx, uid)
 	}
 	budget := 0.0
 	if c.p.MonthlyBudg != nil {
-		budget = c.p.MonthlyBudg(ctx)
+		budget = c.p.MonthlyBudg(ctx, uid)
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	emitUniqueMetric(ch, map[string]bool{}, c.monthlyBudget, budget, baseCur)
 
 	activeBills := map[string]db.Bill{}
-	if bills, err := c.p.Store.ListBills(ctx, ""); err == nil {
+	if bills, err := c.p.Store.ListBills(ctx, uid, ""); err == nil {
 		for _, b := range bills {
 			if b.SubscriptionID == "" || b.PeriodStart == "" || b.PeriodEnd == "" {
 				continue
@@ -161,13 +329,16 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Subscriptions
 	fixedTotal := 0.0
 	byCatCost := map[string]float64{}
 	byCatCount := map[string]float64{}
 	seenSubDays := map[string]bool{}
-	if subs, err := c.p.Store.ListSubscriptions(ctx); err == nil {
+	if subs, err := c.p.Store.ListSubscriptions(ctx, uid); err == nil {
 		for _, s := range subs {
 			if s.Status != "active" {
 				continue
@@ -181,6 +352,9 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	for cat, v := range byCatCost {
 		emitUniqueMetric(ch, map[string]bool{}, c.subMonthlyCost, v, cat, baseCur)
 	}
@@ -193,19 +367,26 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	seenCloudBal := map[string]bool{}
 	seenCloudCred := map[string]bool{}
 	seenCloudMTD := map[string]bool{}
-	if snaps, err := c.p.Store.ListLatestCloudSnapshots(ctx); err == nil {
+	if snaps, err := c.p.Store.ListLatestCloudSnapshots(ctx, uid); err == nil {
 		for _, s := range snaps {
 			emitUniqueMetric(ch, seenCloudBal, c.cloudBalance, s.Balance, s.Provider, s.AccountName, s.Currency)
 			emitUniqueMetric(ch, seenCloudCred, c.cloudCreditBalance, s.CreditBalance, s.Provider, s.AccountName, s.Currency)
 			emitUniqueMetric(ch, seenCloudMTD, c.cloudMTDSpend, s.MTDSpend, s.Provider, s.AccountName, s.Currency)
-			cloudMTDTotal += c.p.FX.Convert(s.MTDSpend, s.Currency, baseCur)
+			if strings.EqualFold(s.Currency, baseCur) {
+				cloudMTDTotal += s.MTDSpend
+			} else if c.p.FX != nil {
+				cloudMTDTotal += c.p.FX.Convert(s.MTDSpend, s.Currency, baseCur)
+			}
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 
 	// Data source sync health
 	seenSyncOK := map[string]bool{}
 	seenSyncTS := map[string]bool{}
-	if sources, err := c.p.Store.ListDataSources(ctx); err == nil {
+	if sources, err := c.p.Store.ListDataSources(ctx, uid); err == nil {
 		for _, ds := range sources {
 			okVal := 0.0
 			if ds.LastStatus == "ok" {
@@ -217,15 +398,25 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Electricity
 	elecKWh := 0.0
 	elecCost := 0.0
-	if c.p.ElecKWh30d != nil {
-		elecKWh = c.p.ElecKWh30d(ctx)
+	if c.p.ElecStats != nil {
+		elecKWh, elecCost = c.p.ElecStats(ctx, uid)
+	} else {
+		if c.p.ElecKWh30d != nil {
+			elecKWh = c.p.ElecKWh30d(ctx, uid)
+		}
+		if c.p.ElecCost30d != nil {
+			elecCost = c.p.ElecCost30d(ctx, uid)
+		}
 	}
-	if c.p.ElecCost30d != nil {
-		elecCost = c.p.ElecCost30d(ctx)
+	if ctx.Err() != nil {
+		return
 	}
 	emitUniqueMetric(ch, map[string]bool{}, c.elecKWh30d, elecKWh)
 	emitUniqueMetric(ch, map[string]bool{}, c.elecCost30d, elecCost, baseCur)
@@ -235,7 +426,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	// VPS Traffic (panel snapshots first, then Prometheus snapshots — deduplicated by node label)
 	const gb = 1024.0 * 1024.0 * 1024.0
 	seenVPS := map[string]bool{}
-	if panelSnaps, err := c.p.Store.ListPanelTrafficSnapshots(ctx); err == nil {
+	if panelSnaps, err := c.p.Store.ListPanelTrafficSnapshots(ctx, uid); err == nil {
 		for _, pt := range panelSnaps {
 			node := strings.TrimSpace(pt.Hostname)
 			if node == "" {
@@ -256,7 +447,10 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			}
 		}
 	}
-	if snaps, err := c.p.Store.ListLatestVPSTrafficSnapshots(ctx); err == nil {
+	if ctx.Err() != nil {
+		return
+	}
+	if snaps, err := c.p.Store.ListLatestVPSTrafficSnapshots(ctx, uid); err == nil {
 		for _, v := range snaps {
 			node := strings.TrimSpace(v.NodeName)
 			if node == "" || seenVPS[node] {
@@ -274,20 +468,26 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Domains
 	seenDom := map[string]bool{}
-	if doms, err := c.p.Store.ListDomainRecords(ctx); err == nil {
+	if doms, err := c.p.Store.ListDomainRecords(ctx, uid); err == nil {
 		for _, dom := range doms {
 			if days, ok := renewal.DaysUntil(dom.ExpiresAt, now); ok {
 				emitUniqueMetric(ch, seenDom, c.domainDaysExpiry, float64(days), dom.Domain, dom.Registrar)
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
 
 	// AI Credits
 	seenAI := map[string]bool{}
-	if aiSnaps, err := c.p.Store.ListLatestAICreditSnapshots(ctx); err == nil {
+	if aiSnaps, err := c.p.Store.ListLatestAICreditSnapshots(ctx, uid); err == nil {
 		for _, s := range aiSnaps {
 			emitUniqueMetric(ch, seenAI, c.aiCreditBalance, s.RemainingBalance, s.Provider, s.AccountName, s.Currency)
 		}

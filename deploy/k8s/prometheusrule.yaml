@@ -9,6 +9,26 @@ metadata:
     release: kube-prometheus-stack
 spec:
   groups:
+    # System-level alerts from GET /metrics
+    - name: redteabill.system
+      rules:
+        - alert: RedTeaBillDBDown
+          expr: redteabill_db_up == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "RedTeaBill database connectivity lost"
+            description: "Backing database ping has been failing for over 5 minutes."
+        - alert: RedTeaBillFXStale
+          expr: (time() - redteabill_fx_last_sync_timestamp_seconds) > 172800 and redteabill_fx_last_sync_timestamp_seconds > 0
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "RedTeaBill FX rates have not updated in over 48h"
+            description: "FX rates have not updated for {{ $value | humanizeDuration }}."
+    # Per-user FinOps alerts from GET /api/v1/metrics (scraped with each user's Personal API Token)
     - name: redteabill.finops
       rules:
         - alert: RedTeaBillBudgetExceeded

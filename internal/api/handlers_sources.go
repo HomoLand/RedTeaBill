@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/HomoLand/RedTeaBill/internal/auth"
 	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/crypto"
 	"github.com/HomoLand/RedTeaBill/internal/db"
@@ -25,6 +27,52 @@ func validateSourceConfigURLs(cfg map[string]any) error {
 		}
 	}
 	return nil
+}
+
+func normalizedURLPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
+func sameURLOrigin(savedRaw, candRaw string) bool {
+	saved := strings.TrimSpace(savedRaw)
+	cand := strings.TrimSpace(candRaw)
+	if cand == "" {
+		return true
+	}
+	if saved == "" {
+		return false
+	}
+	su, err1 := url.Parse(saved)
+	cu, err2 := url.Parse(cand)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return strings.EqualFold(su.Scheme, cu.Scheme) &&
+		strings.EqualFold(su.Hostname(), cu.Hostname()) &&
+		normalizedURLPort(su) == normalizedURLPort(cu)
+}
+
+func reusesStoredSecret(curSecrets, incoming map[string]string) bool {
+	for k, v := range curSecrets {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		inc, ok := incoming[k]
+		if !ok || strings.TrimSpace(inc) == "" || crypto.IsMasked(inc) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) maskSource(ds db.DataSource) db.DataSource {
@@ -45,7 +93,9 @@ func (s *Server) handleListProviders(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleListSources(w http.ResponseWriter, r *http.Request) {
-	items, err := s.Store.ListDataSources(r.Context())
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	items, err := s.Store.ListDataSources(ctx, uid)
 	if err != nil {
 		writeInternalError(w, "list data sources failed", err)
 		return
@@ -58,7 +108,9 @@ func (s *Server) handleListSources(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetSource(w http.ResponseWriter, r *http.Request) {
-	ds, err := s.Store.GetDataSource(r.Context(), chi.URLParam(r, "id"))
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	ds, err := s.Store.GetDataSource(ctx, uid, chi.URLParam(r, "id"))
 	if err != nil {
 		writeInternalError(w, "get data source failed", err)
 		return
@@ -80,6 +132,8 @@ type sourcePayload struct {
 }
 
 func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req sourcePayload
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
@@ -113,6 +167,7 @@ func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ds := &db.DataSource{
+		UserID:              uid,
 		Name:                name,
 		Provider:            req.Provider,
 		Category:            col.Meta().Category,
@@ -121,7 +176,7 @@ func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 		ConfigJSON:          string(cfgBytes),
 		SecretsEnc:          secEnc,
 	}
-	if err := s.Store.CreateDataSource(r.Context(), ds); err != nil {
+	if err := s.Store.CreateDataSource(ctx, ds); err != nil {
 		writeInternalError(w, "create data source failed", err)
 		return
 	}
@@ -129,8 +184,10 @@ func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	id := chi.URLParam(r, "id")
-	existing, err := s.Store.GetDataSource(r.Context(), id)
+	existing, err := s.Store.GetDataSource(ctx, uid, id)
 	if err != nil {
 		writeInternalError(w, "get data source failed", err)
 		return
@@ -174,7 +231,7 @@ func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 		}
 		existing.SecretsEnc = enc
 	}
-	if err := s.Store.UpdateDataSource(r.Context(), existing); err != nil {
+	if err := s.Store.UpdateDataSource(ctx, existing); err != nil {
 		writeInternalError(w, "update data source failed", err)
 		return
 	}
@@ -182,15 +239,24 @@ func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DeleteDataSource(r.Context(), chi.URLParam(r, "id")); err != nil {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	deleted, err := s.Store.DeleteDataSource(ctx, uid, chi.URLParam(r, "id"))
+	if err != nil {
 		writeInternalError(w, "delete data source failed", err)
 		return
 	}
-	s.RollupCurrentMonth(r.Context())
+	if !deleted {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "data source not found"})
+		return
+	}
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func (s *Server) handleTestSource(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req struct {
 		ID       string            `json:"id"`
 		Provider string            `json:"provider"`
@@ -205,16 +271,34 @@ func (s *Server) handleTestSource(w http.ResponseWriter, r *http.Request) {
 	secrets := req.Secrets
 	cfg := req.Config
 	if req.ID != "" {
-		if existing, err := s.Store.GetDataSource(r.Context(), req.ID); err == nil && existing != nil {
-			if provider == "" {
-				provider = existing.Provider
-			}
-			if cfg == nil {
-				cfg = collector.ParseJSONConfig(existing.ConfigJSON)
-			}
-			curSecrets, _ := s.Cipher.DecryptMap(existing.SecretsEnc)
-			secrets = crypto.MergeSecrets(curSecrets, secrets)
+		existing, err := s.Store.GetDataSource(ctx, uid, req.ID)
+		if err != nil {
+			writeInternalError(w, "get data source failed", err)
+			return
 		}
+		if existing == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "data source not found"})
+			return
+		}
+		if provider == "" {
+			provider = existing.Provider
+		}
+		savedCfg := collector.ParseJSONConfig(existing.ConfigJSON)
+		if cfg == nil {
+			cfg = savedCfg
+		}
+		curSecrets, _ := s.Cipher.DecryptMap(existing.SecretsEnc)
+		if reusesStoredSecret(curSecrets, secrets) {
+			for _, key := range []string{"endpoint_url", "base_url", "billing_endpoint", "panel_url"} {
+				candURL, _ := cfg[key].(string)
+				savedURL, _ := savedCfg[key].(string)
+				if strings.TrimSpace(candURL) != "" && !sameURLOrigin(savedURL, candURL) {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot send stored secrets to a different host"})
+					return
+				}
+			}
+		}
+		secrets = crypto.MergeSecrets(curSecrets, secrets)
 	}
 	if err := validateSourceConfigURLs(cfg); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -226,7 +310,7 @@ func (s *Server) handleTestSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	res, err := col.Collect(r.Context(), cfg, secrets)
+	res, err := col.Collect(ctx, cfg, secrets)
 	latencyMs := time.Since(start).Milliseconds()
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -245,7 +329,17 @@ func (s *Server) handleTestSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncSource(w http.ResponseWriter, r *http.Request) {
-	res, err := s.SyncDataSource(r.Context(), chi.URLParam(r, "id"))
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	id := chi.URLParam(r, "id")
+	if ds, err := s.Store.GetDataSource(ctx, uid, id); err != nil {
+		writeInternalError(w, "get data source failed", err)
+		return
+	} else if ds == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "data source not found"})
+		return
+	}
+	res, err := s.SyncDataSource(ctx, uid, id)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -255,7 +349,8 @@ func (s *Server) handleSyncSource(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	sources, err := s.Store.ListDataSources(ctx)
+	uid := auth.UserFromContext(ctx).ID
+	sources, err := s.Store.ListDataSources(ctx, uid)
 	if err != nil {
 		writeInternalError(w, "list data sources for sync-all failed", err)
 		return
@@ -266,7 +361,7 @@ func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
 		if !ds.Enabled {
 			continue
 		}
-		res, err := s.SyncDataSource(ctx, ds.ID)
+		res, err := s.SyncDataSource(ctx, uid, ds.ID)
 		if err != nil {
 			results[ds.Name] = map[string]any{"ok": false, "error": err.Error()}
 			errCount++
@@ -275,8 +370,8 @@ func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
 			okCount++
 		}
 	}
-	_ = s.SyncPrometheus(ctx)
-	s.RollupCurrentMonth(ctx)
+	_ = s.SyncPrometheus(ctx, uid)
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok_count":  okCount,
 		"err_count": errCount,

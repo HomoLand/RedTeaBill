@@ -15,9 +15,16 @@ interface AuthStatus {
   setup_required: boolean
   authenticated: boolean
   auth_via?: string
-  user?: { id: string; username: string; email?: string; role: string } | null
+  user?: {
+    id: string
+    username: string
+    email?: string
+    role: string
+    has_password?: boolean
+  } | null
   sso_mode?: string
   sso_name?: string
+  sso_error?: string
   base_currency?: string
 }
 
@@ -203,6 +210,7 @@ export const App: React.FC = () => {
         mode="login"
         ssoMode={auth.sso_mode}
         ssoName={auth.sso_name}
+        ssoError={auth.sso_error}
         lang={lang}
         onSuccess={loadAuth}
       />
@@ -212,6 +220,7 @@ export const App: React.FC = () => {
   return (
     <>
       <Layout
+        key={auth.user?.id || 'anon'}
         page={page}
         onNavigate={handleNavigate}
         lang={lang}
@@ -257,6 +266,8 @@ export const App: React.FC = () => {
         {page === 'settings' && (
           <SettingsPage
             lang={lang}
+            currentUser={auth.user || null}
+            hasPassword={auth.user?.has_password !== false}
             activeSection={settingsTab}
             onSectionChange={setSettingsTab}
             refreshTick={refreshTick}

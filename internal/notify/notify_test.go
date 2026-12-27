@@ -34,8 +34,18 @@ func TestAlertEvaluatorAndDailyDedup(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	u := &db.User{Username: "alice", Role: "admin", Enabled: true}
+	if err := store.CreateUser(ctx, u); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	bob := &db.User{Username: "bob", Role: "user", Enabled: true}
+	if err := store.CreateUser(ctx, bob); err != nil {
+		t.Fatalf("create bob: %v", err)
+	}
+
 	secEnc, _ := cipher.EncryptMap(map[string]string{"bot_token": "tok123"})
 	if err := store.CreateNotificationChannel(ctx, &db.NotificationChannel{
+		UserID:     u.ID,
 		Name:       "TG",
 		Type:       "telegram",
 		Enabled:    true,
@@ -45,6 +55,7 @@ func TestAlertEvaluatorAndDailyDedup(t *testing.T) {
 		t.Fatalf("create channel: %v", err)
 	}
 	if err := store.CreateNotificationChannel(ctx, &db.NotificationChannel{
+		UserID:     u.ID,
 		Name:       "WH",
 		Type:       "webhook",
 		Enabled:    true,
@@ -53,8 +64,9 @@ func TestAlertEvaluatorAndDailyDedup(t *testing.T) {
 		t.Fatalf("create webhook: %v", err)
 	}
 
-	// Expiring subscription in 5 days
+	// Expiring subscription in 5 days for alice
 	if err := store.CreateSubscription(ctx, &db.Subscription{
+		UserID:          u.ID,
 		Name:            "Test Domain Sub",
 		Category:        "domain",
 		Currency:        "USD",
@@ -71,13 +83,19 @@ func TestAlertEvaluatorAndDailyDedup(t *testing.T) {
 		Cipher:       cipher,
 		FX:           fx,
 		HTTPClient:   srv.Client(),
-		BaseCurrency: func(context.Context) string { return "CNY" },
-		Budget:       func(context.Context) float64 { return 100 },
-		TotalSpend:   func(context.Context) float64 { return 150 },
+		BaseCurrency: func(context.Context, string) string { return "CNY" },
+		Budget:       func(context.Context, string) float64 { return 100 },
+		TotalSpend:   func(context.Context, string) float64 { return 150 },
 	}
 
 	day1 := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	sent1, err := eval.Evaluate(ctx, day1)
+	// Evaluating bob must NOT send alice's alerts or use alice's channels
+	sentBob, err := eval.Evaluate(ctx, bob.ID, day1)
+	if err != nil || sentBob != 0 || atomic.LoadInt32(&hits) != 0 {
+		t.Fatalf("expected 0 sends for bob, got sent=%d hits=%d err=%v", sentBob, hits, err)
+	}
+
+	sent1, err := eval.Evaluate(ctx, u.ID, day1)
 	if err != nil {
 		t.Fatalf("eval day1: %v", err)
 	}
@@ -87,13 +105,13 @@ func TestAlertEvaluatorAndDailyDedup(t *testing.T) {
 	}
 
 	// Same day rerun -> dedup blocks all sends
-	sentDup, err := eval.Evaluate(ctx, day1.Add(2*time.Hour))
+	sentDup, err := eval.Evaluate(ctx, u.ID, day1.Add(2*time.Hour))
 	if err != nil || sentDup != 0 || atomic.LoadInt32(&hits) != 4 {
 		t.Fatalf("expected dedup to block resends, sent=%d hits=%d err=%v", sentDup, hits, err)
 	}
 
 	// Next day -> allowed again
-	sent2, err := eval.Evaluate(ctx, day1.Add(24*time.Hour))
+	sent2, err := eval.Evaluate(ctx, u.ID, day1.Add(24*time.Hour))
 	if err != nil || sent2 != 4 {
 		t.Fatalf("expected 4 sends on next day, got %d err=%v", sent2, err)
 	}
@@ -152,28 +170,39 @@ func TestAIUsageOnlySkippedAndPanelTrafficAlert(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	u := &db.User{Username: "owner", Role: "admin", Enabled: true}
+	_ = store.CreateUser(ctx, u)
+
 	_ = store.CreateNotificationChannel(ctx, &db.NotificationChannel{
-		Name: "WH", Type: "webhook", Enabled: true, ConfigJSON: `{"url":"` + srv.URL + `"}`,
+		UserID: u.ID, Name: "WH", Type: "webhook", Enabled: true, ConfigJSON: `{"url":"` + srv.URL + `"}`,
 	})
 	// OpenAI usage_only snapshot with 0 balance MUST NOT trigger ai_low_balance
 	_ = store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
-		SourceID: "oa1", Provider: "openai", AccountName: "OpenAI Org",
+		UserID: u.ID, SourceID: "oa1", Provider: "openai", AccountName: "OpenAI Org",
 		RemainingBalance: 0, TotalUsage: 18.6, Currency: "USD", ExtraJSON: `{"usage_only":true}`,
 	})
 	// Panel VPS >= 85% MUST trigger vps_traffic_high
-	_ = store.ReplacePanelTrafficSnapshots(ctx, "vf1", []db.PanelTrafficSnapshot{
-		{SourceID: "vf1", Provider: "virtfusion", AccountName: "VF", ServerID: "101", ServerName: "hk-hot", UsedGB: 900, QuotaGB: 1000, PercentUsed: 90},
+	_ = store.ReplacePanelTrafficSnapshots(ctx, u.ID, "vf1", []db.PanelTrafficSnapshot{
+		{UserID: u.ID, SourceID: "vf1", Provider: "virtfusion", AccountName: "VF", ServerID: "101", ServerName: "hk-hot", UsedGB: 900, QuotaGB: 1000, PercentUsed: 90},
+	})
+	// Prometheus VPS snapshot with QuotaGB == 0 MUST NOT trigger vps_traffic_high
+	_ = store.CreateSubscription(ctx, &db.Subscription{
+		ID: "sub-zero-quota", UserID: u.ID, Name: "Unmetered", Category: "vps", Currency: "USD", Amount: 5, Status: "active",
+	})
+	_ = store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: u.ID, SubscriptionID: "sub-zero-quota", NodeName: "zero-quota-node",
+		UsedGB: 95, QuotaGB: 0, PercentUsed: 95, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-26",
 	})
 
 	eval := &Evaluator{
 		Store: store, Cipher: cipher, FX: fx, HTTPClient: srv.Client(),
-		BaseCurrency: func(context.Context) string { return "CNY" },
+		BaseCurrency: func(context.Context, string) string { return "CNY" },
 	}
-	sent, err := eval.Evaluate(ctx, time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC))
+	sent, err := eval.Evaluate(ctx, u.ID, time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("evaluate: %v", err)
 	}
-	if sent != 1 || len(titles) != 1 || !strings.Contains(titles[0], "hk-hot") || strings.Contains(titles[0], "OpenAI Org") {
-		t.Fatalf("expected only 1 panel traffic alert (no OpenAI usage_only alert), sent=%d payloads=%v", sent, titles)
+	if sent != 1 || len(titles) != 1 || !strings.Contains(titles[0], "hk-hot") || strings.Contains(titles[0], "OpenAI Org") || strings.Contains(titles[0], "zero-quota-node") {
+		t.Fatalf("expected only 1 panel traffic alert (no OpenAI usage_only or zero-quota alert), sent=%d payloads=%v", sent, titles)
 	}
 }

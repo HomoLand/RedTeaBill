@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/HomoLand/RedTeaBill/internal/auth"
 	"github.com/HomoLand/RedTeaBill/internal/crypto"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/notify"
@@ -35,7 +36,9 @@ type channelPayload struct {
 }
 
 func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
-	items, err := s.Store.ListNotificationChannels(r.Context())
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	items, err := s.Store.ListNotificationChannels(ctx, uid)
 	if err != nil {
 		writeInternalError(w, "list notification channels failed", err)
 		return
@@ -48,6 +51,8 @@ func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req channelPayload
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
@@ -80,6 +85,7 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ch := &db.NotificationChannel{
+		UserID:     uid,
 		Name:       strings.TrimSpace(req.Name),
 		Type:       req.Type,
 		Enabled:    enabled,
@@ -89,7 +95,7 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 	if ch.Name == "" {
 		ch.Name = strings.ToUpper(req.Type)
 	}
-	if err := s.Store.CreateNotificationChannel(r.Context(), ch); err != nil {
+	if err := s.Store.CreateNotificationChannel(ctx, ch); err != nil {
 		writeInternalError(w, "create notification channel failed", err)
 		return
 	}
@@ -97,8 +103,10 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	id := chi.URLParam(r, "id")
-	existing, err := s.Store.GetNotificationChannel(r.Context(), id)
+	existing, err := s.Store.GetNotificationChannel(ctx, uid, id)
 	if err != nil {
 		writeInternalError(w, "get notification channel failed", err)
 		return
@@ -140,7 +148,7 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		}
 		existing.SecretsEnc = enc
 	}
-	if err := s.Store.UpdateNotificationChannel(r.Context(), existing); err != nil {
+	if err := s.Store.UpdateNotificationChannel(ctx, existing); err != nil {
 		writeInternalError(w, "update notification channel failed", err)
 		return
 	}
@@ -148,16 +156,25 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DeleteNotificationChannel(r.Context(), chi.URLParam(r, "id")); err != nil {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	deleted, err := s.Store.DeleteNotificationChannel(ctx, uid, chi.URLParam(r, "id"))
+	if err != nil {
 		writeInternalError(w, "delete notification channel failed", err)
+		return
+	}
+	if !deleted {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func (s *Server) handleTestChannelByID(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	id := chi.URLParam(r, "id")
-	ch, err := s.Store.GetNotificationChannel(r.Context(), id)
+	ch, err := s.Store.GetNotificationChannel(ctx, uid, id)
 	if err != nil {
 		writeInternalError(w, "get notification channel failed", err)
 		return
@@ -172,7 +189,7 @@ func (s *Server) handleTestChannelByID(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	err = notifier.Send(r.Context(), notify.AlertPayload{
+	err = notifier.Send(ctx, notify.AlertPayload{
 		RuleType:  "test",
 		EntityKey: "test",
 		Severity:  "info",
@@ -181,11 +198,11 @@ func (s *Server) handleTestChannelByID(w http.ResponseWriter, r *http.Request) {
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
-		_ = s.Store.UpdateNotificationChannelTest(r.Context(), id, "error", err.Error())
+		_ = s.Store.UpdateNotificationChannelTest(ctx, uid, id, "error", err.Error())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	_ = s.Store.UpdateNotificationChannelTest(r.Context(), id, "ok", "")
+	_ = s.Store.UpdateNotificationChannelTest(ctx, uid, id, "ok", "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -220,7 +237,9 @@ func (s *Server) handleTestChannelAdHoc(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleListAlertRules(w http.ResponseWriter, r *http.Request) {
-	rules, err := s.Store.ListAlertRules(r.Context())
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	rules, err := s.Store.ListAlertRules(ctx, uid)
 	if err != nil {
 		writeInternalError(w, "list alert rules failed", err)
 		return
@@ -238,6 +257,8 @@ var validAlertRuleTypes = map[string]bool{
 }
 
 func (s *Server) handleUpdateAlertRules(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req struct {
 		Rules []struct {
 			RuleType      string `json:"rule_type"`
@@ -262,17 +283,19 @@ func (s *Server) handleUpdateAlertRules(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 		}
-		if err := s.Store.UpsertAlertRule(r.Context(), rt, rule.Enabled, rule.ThresholdJSON); err != nil {
+		if err := s.Store.UpsertAlertRule(ctx, uid, rt, rule.Enabled, rule.ThresholdJSON); err != nil {
 			writeInternalError(w, "update alert rule failed", err)
 			return
 		}
 	}
-	rules, _ := s.Store.ListAlertRules(r.Context())
+	rules, _ := s.Store.ListAlertRules(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]any{"items": rules})
 }
 
 func (s *Server) handleEvaluateAlerts(w http.ResponseWriter, r *http.Request) {
-	sent, err := s.Notifier.Evaluate(r.Context(), time.Now().UTC())
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	sent, err := s.Notifier.Evaluate(ctx, uid, time.Now().UTC())
 	if err != nil {
 		writeInternalError(w, "evaluate alerts failed", err)
 		return
@@ -281,7 +304,9 @@ func (s *Server) handleEvaluateAlerts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListAlertLogs(w http.ResponseWriter, r *http.Request) {
-	logs, err := s.Store.ListAlertLogs(r.Context(), 100)
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	logs, err := s.Store.ListAlertLogs(ctx, uid, 100)
 	if err != nil {
 		writeInternalError(w, "list alert logs failed", err)
 		return

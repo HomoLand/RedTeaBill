@@ -8,19 +8,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HomoLand/RedTeaBill/internal/auth"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
 func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	baseCur := s.GetBaseCurrency(ctx)
-	budget := s.GetMonthlyBudget(ctx)
+	uid := auth.UserFromContext(ctx).ID
+	baseCur := s.GetBaseCurrency(ctx, uid)
+	budget := s.GetMonthlyBudget(ctx, uid)
 	now := time.Now().UTC()
 
-	subs, _ := s.Store.ListSubscriptions(ctx)
-	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx)
-	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx)
-	doms, _ := s.Store.ListDomainRecords(ctx)
+	subs, _ := s.Store.ListSubscriptions(ctx, uid)
+	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
+	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx, uid)
+	doms, _ := s.Store.ListDomainRecords(ctx, uid)
 
 	type expiringItem struct {
 		Kind          string  `json:"kind"` // subscription | domain
@@ -36,7 +38,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		CanQuickRenew bool    `json:"can_quick_renew"`
 	}
 
-	activeBills := s.activeBillsBySub(ctx, now)
+	activeBills := s.activeBillsBySub(ctx, uid, now)
 	var fixedMonthly float64
 	var activeSubsCount int
 	byCategory := map[string]float64{}
@@ -99,7 +101,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		aiBalance += s.FX.Convert(as.RemainingBalance, as.Currency, baseCur)
 	}
 
-	elecEst := s.ResolveElectricityEstimate(ctx)
+	elecEst := s.ResolveElectricityEstimate(ctx, uid)
 	elecKWh, elecCost := elecEst.KWh, elecEst.Cost
 	if elecCost > 0 {
 		byCategory["electricity"] += elecCost
@@ -152,8 +154,8 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		vendorList = vendorList[:10]
 	}
 
-	s.RollupCurrentMonth(ctx)
-	hist, _ := s.Store.ListMonthlySpendHistory(ctx, 12)
+	s.RollupCurrentMonth(ctx, uid)
+	hist, _ := s.Store.ListMonthlySpendHistory(ctx, uid, 12)
 	momPct := 0.0
 	if len(hist) >= 2 && hist[len(hist)-2].TotalAmount > 0 {
 		prev := hist[len(hist)-2].TotalAmount
@@ -161,7 +163,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		momPct = round2(((cur - prev) / prev) * 100.0)
 	}
 
-	vpsList, _ := s.buildVPSTrafficViews(ctx, now)
+	vpsList, _ := s.buildVPSTrafficViews(ctx, uid, now)
 	highTrafficVPS := 0
 	for _, v := range vpsList {
 		if v.QuotaGB > 0 && v.PercentUsed >= 85 {
@@ -177,7 +179,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 
 	curMonth := now.Format("2006-01")
 	var monthActualPaid float64
-	if allBills, err := s.Store.ListBills(ctx, ""); err == nil {
+	if allBills, err := s.Store.ListBills(ctx, uid, ""); err == nil {
 		for _, b := range allBills {
 			if !strings.HasPrefix(b.PaidDate, curMonth) {
 				continue
@@ -238,6 +240,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDashboardCalendar(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	now := time.Now().UTC()
 	year := now.Year()
 	month := now.Month()
@@ -247,9 +250,9 @@ func (s *Server) handleDashboardCalendar(w http.ResponseWriter, r *http.Request)
 	if m, err := strconv.Atoi(r.URL.Query().Get("month")); err == nil && m >= 1 && m <= 12 {
 		month = time.Month(m)
 	}
-	baseCur := s.GetBaseCurrency(ctx)
-	subs, _ := s.Store.ListSubscriptions(ctx)
-	doms, _ := s.Store.ListDomainRecords(ctx)
+	baseCur := s.GetBaseCurrency(ctx, uid)
+	subs, _ := s.Store.ListSubscriptions(ctx, uid)
+	doms, _ := s.Store.ListDomainRecords(ctx, uid)
 
 	events := renewal.CalendarEventsForMonth(subs, doms, year, month, func(amt float64, from string) float64 {
 		return round2(s.FX.Convert(amt, from, baseCur))
@@ -281,7 +284,7 @@ func (s *Server) handleDashboardCalendar(w http.ResponseWriter, r *http.Request)
 	}
 	paidEvents := []paidEvent{}
 	paidTotal := 0.0
-	if allBills, err := s.Store.ListBills(ctx, ""); err == nil {
+	if allBills, err := s.Store.ListBills(ctx, uid, ""); err == nil {
 		for _, b := range allBills {
 			if !strings.HasPrefix(b.PaidDate, ym) {
 				continue

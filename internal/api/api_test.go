@@ -188,10 +188,37 @@ func TestAPIEndToEndFlow(t *testing.T) {
 		t.Fatalf("dashboard overview failed: %d %s", w.Code, w.Body.String())
 	}
 
+	// System /metrics exposes instance telemetry only (no user billing data or secrets)
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "finops_monthly_total_cost") || strings.Contains(w.Body.String(), "supersecret9876") {
-		t.Fatalf("/metrics failed or leaked secret: %d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("system /metrics failed: %d", w.Code)
+	}
+	sysMetrics := w.Body.String()
+	for _, want := range []string{"redteabill_build_info", "redteabill_users_total", "go_goroutines"} {
+		if !strings.Contains(sysMetrics, want) {
+			t.Fatalf("system /metrics missing %q", want)
+		}
+	}
+	for _, bad := range []string{"finops_monthly_total_cost", "AWS Prod Renamed", "Leap VPS", "supersecret9876"} {
+		if strings.Contains(sysMetrics, bad) {
+			t.Fatalf("system /metrics leaked tenant/secret data %q", bad)
+		}
+	}
+
+	// User /api/v1/metrics requires authentication and returns the caller's FinOps metrics
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected /api/v1/metrics 401 unauthenticated, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	userMetrics := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(userMetrics, "finops_monthly_total_cost") || !strings.Contains(userMetrics, "Leap VPS") || strings.Contains(userMetrics, "supersecret9876") {
+		t.Fatalf("/api/v1/metrics failed or leaked secret: %d", w.Code)
 	}
 
 	// 8. Toggle /metrics bearer auth
@@ -227,7 +254,11 @@ func TestDemoSeedIdempotent(t *testing.T) {
 	if err := srv.SeedDemoData(ctx); err != nil {
 		t.Fatalf("re-seed demo: %v", err)
 	}
-	subs, _ := srv.Store.ListSubscriptions(ctx)
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	if admin == nil {
+		t.Fatalf("expected seeded demo admin")
+	}
+	subs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
 	if len(subs) != 11 {
 		t.Fatalf("expected 11 demo subscriptions (10 manual + 1 synced, idempotent), got %d", len(subs))
 	}
@@ -241,7 +272,7 @@ func TestDemoSeedIdempotent(t *testing.T) {
 	if !hasSynced {
 		t.Fatalf("expected at least 1 demo subscription with external_ref")
 	}
-	sources, _ := srv.Store.ListDataSources(ctx)
+	sources, _ := srv.Store.ListDataSources(ctx, admin.ID)
 	if len(sources) != 11 {
 		t.Fatalf("expected 11 demo sources, got %d", len(sources))
 	}
@@ -250,11 +281,11 @@ func TestDemoSeedIdempotent(t *testing.T) {
 			t.Fatalf("expected cloudflare source to be categorized as cloud, got %+v", ds)
 		}
 	}
-	doms, _ := srv.Store.ListDomainRecords(ctx)
+	doms, _ := srv.Store.ListDomainRecords(ctx, admin.ID)
 	if len(doms) != 4 {
 		t.Fatalf("expected 4 demo domains, got %d", len(doms))
 	}
-	aiSnaps, _ := srv.Store.ListLatestAICreditSnapshots(ctx)
+	aiSnaps, _ := srv.Store.ListLatestAICreditSnapshots(ctx, admin.ID)
 	hasOpenAIUsageOnly := false
 	for _, as := range aiSnaps {
 		if as.Provider == "openai" && strings.Contains(as.ExtraJSON, `"usage_only":true`) && math.Abs(as.TotalUsage-18.6) < 1e-6 {
@@ -264,7 +295,7 @@ func TestDemoSeedIdempotent(t *testing.T) {
 	if !hasOpenAIUsageOnly {
 		t.Fatalf("expected OpenAI usage_only demo snapshot (18.60 USD), got %+v", aiSnaps)
 	}
-	cloudSnaps, _ := srv.Store.ListLatestCloudSnapshots(ctx)
+	cloudSnaps, _ := srv.Store.ListLatestCloudSnapshots(ctx, admin.ID)
 	hasAliCredits, hasGCPCredits, hasCFCloud := false, false, false
 	for _, cs := range cloudSnaps {
 		if cs.Provider == "aliyun" && math.Abs(cs.CreditBalance-300) < 1e-6 && math.Abs(cs.CashBalance-220) < 1e-6 {
@@ -379,7 +410,8 @@ func TestBillsCRUDAndRenewDiscount(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("renew update default failed: %d %s", w.Code, w.Body.String())
 	}
-	reloaded, _ := srv.Store.GetSubscription(ctx, sub.ID)
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	reloaded, _ := srv.Store.GetSubscription(ctx, admin.ID, sub.ID)
 	if reloaded.Amount != 90 {
 		t.Fatalf("expected sub.Amount updated to 90, got %v", reloaded.Amount)
 	}
@@ -461,7 +493,7 @@ func TestBillsCRUDAndRenewDiscount(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("delete bill failed: %d %s", w.Code, w.Body.String())
 	}
-	after, _ := srv.Store.ListBills(ctx, "")
+	after, _ := srv.Store.ListBills(ctx, admin.ID, "")
 	if len(after) != 2 {
 		t.Fatalf("expected 2 bills after delete, got %d", len(after))
 	}
@@ -480,13 +512,16 @@ func TestLLMParseSmartRouting(t *testing.T) {
 	cookie := w.Result().Cookies()[0]
 
 	// Seed existing subscriptions
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
 	gc := &db.Subscription{
-		Name: "GreenCloud Tokyo JP", Category: "vps", Vendor: "greencloudvps",
+		UserID: admin.ID,
+		Name:   "GreenCloud Tokyo JP", Category: "vps", Vendor: "greencloudvps",
 		Currency: "USD", Amount: 25, BillingCycle: "annual",
 		NextRenewalDate: "2027-01-15", LinkedEntity: "jp-tyo-01", Status: "active",
 	}
 	claude := &db.Subscription{
-		Name: "Claude Pro", Category: "ai_member", Vendor: "Anthropic",
+		UserID: admin.ID,
+		Name:   "Claude Pro", Category: "ai_member", Vendor: "Anthropic",
 		Currency: "USD", Amount: 20, BillingCycle: "monthly",
 		NextRenewalDate: "2027-01-02", Status: "active",
 	}
@@ -499,10 +534,10 @@ func TestLLMParseSmartRouting(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		callIdx++
 		if callIdx == 1 {
-			_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"fill_subscription_form","arguments":"{\"action\":\"add_bill\",\"matched_subscription_id\":\"` + gc.ID + `\",\"match_reason\":\"Matches existing GreenCloud Tokyo JP\",\"name\":\"GreenCloud Tokyo JP\",\"category\":\"vps\",\"currency\":\"USD\",\"amount\":20,\"paid_amount\":20,\"list_amount\":25,\"promo_note\":\"BF20\",\"billing_cycle\":\"annual\"}"}}]}}]}`))
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"action\":\"add_bill\",\"matched_subscription_id\":\"` + gc.ID + `\",\"match_reason\":\"Matches existing GreenCloud Tokyo JP\",\"name\":\"GreenCloud Tokyo JP\",\"category\":\"vps\",\"currency\":\"USD\",\"amount\":20,\"paid_amount\":20,\"list_amount\":25,\"promo_note\":\"BF20\",\"billing_cycle\":\"annual\"}"}}]}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"fill_subscription_form","arguments":"{\"action\":\"create_subscription\",\"name\":\"Cursor Pro\",\"vendor\":\"Cursor\",\"category\":\"ai_member\",\"currency\":\"USD\",\"amount\":20,\"billing_cycle\":\"monthly\"}"}}]}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"action\":\"create_subscription\",\"name\":\"Cursor Pro\",\"vendor\":\"Cursor\",\"category\":\"ai_member\",\"currency\":\"USD\",\"amount\":20,\"billing_cycle\":\"monthly\"}"}}]}`))
 	}))
 	defer mockLLM.Close()
 
@@ -639,7 +674,8 @@ func TestBillFXLockingAndCalendarCashflow(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("update bill notes failed: %d %s", w.Code, w.Body.String())
 	}
-	reloadedBill, _ := srv.Store.GetBill(ctx, created.ID)
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	reloadedBill, _ := srv.Store.GetBill(ctx, admin.ID, created.ID)
 	if reloadedBill.FXSource != "manual" || math.Abs(reloadedBill.FXRate-7.32) > 1e-4 || math.Abs(reloadedBill.BaseAmount-146.40) > 1e-6 {
 		t.Fatalf("editing notes overwrote locked FX: %+v", reloadedBill)
 	}
@@ -699,8 +735,9 @@ func TestRTBCurrencySettingsAndBaseConversion(t *testing.T) {
 	cookie := w.Result().Cookies()[0]
 
 	// Create 20 CNY/month subscription -> default 4 CNY/RTB = 5 RTB
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
 	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
-		Name: "Test Plan", Category: "saas", Currency: "CNY", Amount: 20, BillingCycle: "monthly", Status: "active",
+		UserID: admin.ID, Name: "Test Plan", Category: "saas", Currency: "CNY", Amount: 20, BillingCycle: "monthly", Status: "active",
 	})
 
 	// Update redtea_unit_price_cny to 5.0 via PUT /api/v1/settings/general
@@ -942,7 +979,7 @@ func TestSecurityHardeningRegressions(t *testing.T) {
 
 	// 6. CSV export neutralizes formula injection with leading single quote
 	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
-		Name: `=cmd|'/C calc'!A0`, Category: "other", Currency: "CNY", Amount: 1, BillingCycle: "monthly", Status: "active",
+		UserID: u.ID, Name: `=cmd|'/C calc'!A0`, Category: "other", Currency: "CNY", Amount: 1, BillingCycle: "monthly", Status: "active",
 	})
 	w = httptest.NewRecorder()
 	csvReq := httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/export?format=csv", nil)
@@ -994,7 +1031,7 @@ func TestLLMParseMultimodalAndVisionToggle(t *testing.T) {
 
 	mockVLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"fill_subscription_form","arguments":"{\"action\":\"create_subscription\",\"name\":\"Screenshot SaaS\",\"category\":\"saas\",\"currency\":\"USD\",\"amount\":15,\"billing_cycle\":\"monthly\"}"}}]}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"action\":\"create_subscription\",\"name\":\"Screenshot SaaS\",\"category\":\"saas\",\"currency\":\"USD\",\"amount\":15,\"billing_cycle\":\"monthly\"}"}}]}`))
 	}))
 	defer mockVLM.Close()
 
@@ -1106,16 +1143,17 @@ func TestLLMSettingsReuseAISourceSecurity(t *testing.T) {
 	cookie := w.Result().Cookies()[0]
 
 	// Seed an AI model provider source (deepseek) and a non-AI source (aws)
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
 	aiEnc, _ := srv.Cipher.EncryptMap(map[string]string{"api_key": "sk-reused-secret-9999"})
 	aiSrc := &db.DataSource{
-		Name: "DeepSeek Main", Provider: "deepseek", Category: "ai", Enabled: true, SecretsEnc: aiEnc,
+		UserID: admin.ID, Name: "DeepSeek Main", Provider: "deepseek", Category: "ai", Enabled: true, SecretsEnc: aiEnc,
 	}
 	if err := srv.Store.CreateDataSource(ctx, aiSrc); err != nil {
 		t.Fatalf("create ai source: %v", err)
 	}
 	awsEnc, _ := srv.Cipher.EncryptMap(map[string]string{"access_key_id": "AKIA", "secret_access_key": "aws-secret"})
 	awsSrc := &db.DataSource{
-		Name: "AWS Prod", Provider: "aws", Category: "cloud", Enabled: true, SecretsEnc: awsEnc,
+		UserID: admin.ID, Name: "AWS Prod", Provider: "aws", Category: "cloud", Enabled: true, SecretsEnc: awsEnc,
 	}
 	if err := srv.Store.CreateDataSource(ctx, awsSrc); err != nil {
 		t.Fatalf("create aws source: %v", err)
@@ -1135,7 +1173,7 @@ func TestLLMSettingsReuseAISourceSecurity(t *testing.T) {
 	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"fill_subscription_form","arguments":"{\"name\":\"Test VPS\",\"category\":\"vps\",\"currency\":\"USD\",\"amount\":10,\"billing_cycle\":\"monthly\"}"}}]}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"name\":\"Test VPS\",\"category\":\"vps\",\"currency\":\"USD\",\"amount\":10,\"billing_cycle\":\"monthly\"}"}}]}`))
 	}))
 	defer mockLLM.Close()
 
@@ -1177,9 +1215,10 @@ func TestCloudCreditsSyncedSubsAndOpenAIReuseError(t *testing.T) {
 	cookie := w.Result().Cookies()[0]
 
 	// 1. OpenAI source with only admin_api_key must fail clearly on LLM reuse
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
 	oaAdminEnc, _ := srv.Cipher.EncryptMap(map[string]string{"admin_api_key": "sk-admin-only"})
 	oaSrc := &db.DataSource{
-		Name: "OpenAI Org", Provider: "openai", Category: "ai", Enabled: false, SecretsEnc: oaAdminEnc,
+		UserID: admin.ID, Name: "OpenAI Org", Provider: "openai", Category: "ai", Enabled: false, SecretsEnc: oaAdminEnc,
 	}
 	if err := srv.Store.CreateDataSource(ctx, oaSrc); err != nil {
 		t.Fatalf("create openai source: %v", err)
@@ -1194,10 +1233,10 @@ func TestCloudCreditsSyncedSubsAndOpenAIReuseError(t *testing.T) {
 
 	// 2. CloudSnapshot persists cash_balance, credit_balance, credits_applied
 	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: "c1", Provider: "aliyun", AccountName: "Aliyun CN",
+		UserID: admin.ID, SourceID: "c1", Provider: "aliyun", AccountName: "Aliyun CN",
 		Balance: 520, CashBalance: 220, CreditBalance: 300, CreditsApplied: 48.5, MTDSpend: 109.5, Currency: "CNY",
 	})
-	snaps, err := srv.Store.ListLatestCloudSnapshots(ctx)
+	snaps, err := srv.Store.ListLatestCloudSnapshots(ctx, admin.ID)
 	if err != nil || len(snaps) != 1 {
 		t.Fatalf("list cloud snapshots failed: %v %+v", err, snaps)
 	}
@@ -1207,6 +1246,7 @@ func TestCloudCreditsSyncedSubsAndOpenAIReuseError(t *testing.T) {
 
 	// 3. UpsertSyncedSubscription preserves user-editable fields on update
 	sub := &db.Subscription{
+		UserID:      admin.ID,
 		ExternalRef: "source:s1:inst:ecs-1", Name: "ECS Raw", Category: "cloud_fixed", Vendor: "aliyun",
 		Currency: "CNY", Amount: 50, BillingCycle: "monthly", NextRenewalDate: "2027-01-10", AutoRenew: false,
 	}
@@ -1225,13 +1265,14 @@ func TestCloudCreditsSyncedSubsAndOpenAIReuseError(t *testing.T) {
 	}
 	// Re-sync with new renewal date & zero amount (should keep amount=50 & all user fields)
 	resync := &db.Subscription{
+		UserID:      admin.ID,
 		ExternalRef: "source:s1:inst:ecs-1", Name: "ECS Overwrite Attempt", Category: "cloud_fixed", Vendor: "aliyun",
 		Currency: "USD", Amount: 0, BillingCycle: "annual", NextRenewalDate: "2027-02-10", AutoRenew: true,
 	}
 	if err := srv.Store.UpsertSyncedSubscription(ctx, resync); err != nil {
 		t.Fatalf("resync sub: %v", err)
 	}
-	got, err := srv.Store.GetSubscription(ctx, sub.ID)
+	got, err := srv.Store.GetSubscription(ctx, admin.ID, sub.ID)
 	if err != nil || got == nil {
 		t.Fatalf("get sub: %v", err)
 	}
@@ -1244,12 +1285,13 @@ func TestCloudCreditsSyncedSubsAndOpenAIReuseError(t *testing.T) {
 
 	// 4. Re-sync with positive amount updates amount/currency/billing_cycle
 	resync2 := &db.Subscription{
+		UserID:      admin.ID,
 		ExternalRef: "source:s1:inst:ecs-1", Amount: 88, Currency: "CNY", BillingCycle: "quarterly", NextRenewalDate: "2027-05-10", AutoRenew: true,
 	}
 	if err := srv.Store.UpsertSyncedSubscription(ctx, resync2); err != nil {
 		t.Fatalf("resync2 sub: %v", err)
 	}
-	got2, _ := srv.Store.GetSubscription(ctx, sub.ID)
+	got2, _ := srv.Store.GetSubscription(ctx, admin.ID, sub.ID)
 	if math.Abs(got2.Amount-88) > 1e-6 || got2.BillingCycle != "quarterly" || got2.Name != "My Prod Gateway" {
 		t.Fatalf("unexpected resync2 fields: %+v", got2)
 	}
@@ -1313,7 +1355,8 @@ func TestElectricityFallbackAndLastKnownGood(t *testing.T) {
 	if !syncLive.OK || syncLive.Source != "live" || math.Abs(syncLive.KWh30d-250.0) > 1e-6 || syncLive.Cost <= 0 {
 		t.Fatalf("expected live 250 kWh, got %+v", syncLive)
 	}
-	cachedKWh, cachedAt := srv.loadLastGoodElectricity(ctx)
+	admin1, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	cachedKWh, cachedAt := srv.loadLastGoodElectricity(ctx, admin1.ID)
 	if math.Abs(cachedKWh-250.0) > 1e-6 || cachedAt == "" {
 		t.Fatalf("expected persisted last_good_electricity=250, got kwh=%f at=%q", cachedKWh, cachedAt)
 	}
@@ -1387,22 +1430,23 @@ func TestElectricityFallbackAndLastKnownGood(t *testing.T) {
 		}
 	}
 
+	admin2, _ := srv2.Store.GetUserByUsername(ctx, "admin")
 	// prometheus_fallback -> static_fallback (108.0 kWh / 56.16) when no live/cache/bill
 	setPower(`{"mode":"prometheus_fallback","static_watts":150}`)
-	est := srv2.ResolveElectricityEstimate(ctx)
+	est := srv2.ResolveElectricityEstimate(ctx, admin2.ID)
 	if est.Source != "static_fallback" || math.Abs(est.KWh-108.0) > 1e-6 || math.Abs(est.Cost-56.16) > 1e-6 {
 		t.Fatalf("expected static_fallback 108 kWh / 56.16, got %+v", est)
 	}
 
 	// prometheus mode must NOT use static_watts
 	setPower(`{"mode":"prometheus","static_watts":150}`)
-	if estP := srv2.ResolveElectricityEstimate(ctx); estP.Source != "none" || estP.KWh != 0 {
+	if estP := srv2.ResolveElectricityEstimate(ctx, admin2.ID); estP.Source != "none" || estP.KWh != 0 {
 		t.Fatalf("expected prometheus mode without sample/bill to return none, got %+v", estP)
 	}
 
 	// manual mode without bill -> none
 	setPower(`{"mode":"manual","static_watts":150}`)
-	if estM := srv2.ResolveElectricityEstimate(ctx); estM.Source != "none" {
+	if estM := srv2.ResolveElectricityEstimate(ctx, admin2.ID); estM.Source != "none" {
 		t.Fatalf("expected manual mode without bill to return none, got %+v", estM)
 	}
 
@@ -1418,35 +1462,35 @@ func TestElectricityFallbackAndLastKnownGood(t *testing.T) {
 	}
 
 	// manual mode -> bill
-	if estMB := srv2.ResolveElectricityEstimate(ctx); estMB.Source != "bill" || math.Abs(estMB.KWh-210.0) > 1e-6 || math.Abs(estMB.Cost-123.45) > 1e-6 {
+	if estMB := srv2.ResolveElectricityEstimate(ctx, admin2.ID); estMB.Source != "bill" || math.Abs(estMB.KWh-210.0) > 1e-6 || math.Abs(estMB.Cost-123.45) > 1e-6 {
 		t.Fatalf("expected manual mode bill 210 kWh / 123.45, got %+v", estMB)
 	}
 
 	// prometheus_fallback -> bill overrides static_fallback
 	setPower(`{"mode":"prometheus_fallback","static_watts":150}`)
-	if estFB := srv2.ResolveElectricityEstimate(ctx); estFB.Source != "bill" || math.Abs(estFB.KWh-210.0) > 1e-6 {
+	if estFB := srv2.ResolveElectricityEstimate(ctx, admin2.ID); estFB.Source != "bill" || math.Abs(estFB.KWh-210.0) > 1e-6 {
 		t.Fatalf("expected prometheus_fallback bill override, got %+v", estFB)
 	}
 
 	// static mode ignores bill and always returns static (108.0 kWh)
 	setPower(`{"mode":"static","static_watts":150}`)
-	if estS := srv2.ResolveElectricityEstimate(ctx); estS.Source != "static" || math.Abs(estS.KWh-108.0) > 1e-6 || math.Abs(estS.Cost-56.16) > 1e-6 {
+	if estS := srv2.ResolveElectricityEstimate(ctx, admin2.ID); estS.Source != "static" || math.Abs(estS.KWh-108.0) > 1e-6 || math.Abs(estS.Cost-56.16) > 1e-6 {
 		t.Fatalf("expected static mode 108 kWh / 56.16 even with bill present, got %+v", estS)
 	}
 
 	// (6) Traffic source modes filter vps_traffic properly
 	_ = srv2.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
-		SourceID: "ali-1", Provider: "aliyun", AccountName: "Aliyun CDT",
+		UserID: admin2.ID, SourceID: "ali-1", Provider: "aliyun", AccountName: "Aliyun CDT",
 		Balance: 100, Currency: "CNY", TrafficTotalGB: 200, TrafficRemainingGB: 50, SyncedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 	_ = srv2.Store.CreateSubscription(ctx, &db.Subscription{
-		Name: "Manual VPS", Category: "vps", Vendor: "bandwagon",
+		UserID: admin2.ID, Name: "Manual VPS", Category: "vps", Vendor: "bandwagon",
 		Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
 		LinkedEntity: "bwg-01", TrafficQuotaGB: 1000, TrafficResetDay: 1,
 	})
 	// Synced VPS belonging to ali-1 should be deduped in provider_first mode
 	_ = srv2.Store.CreateSubscription(ctx, &db.Subscription{
-		Name: "Aliyun Synced ECS", Category: "vps", Vendor: "aliyun",
+		UserID: admin2.ID, Name: "Aliyun Synced ECS", Category: "vps", Vendor: "aliyun",
 		Currency: "CNY", Amount: 50, BillingCycle: "monthly", Status: "active",
 		LinkedEntity: "ali-ecs-01", TrafficQuotaGB: 200, TrafficResetDay: 1, ExternalRef: "source:ali-1:inst:ecs-1",
 	})
@@ -1540,8 +1584,9 @@ func TestVPSPanelIntegrationAndCleanup(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &created)
 
 	// Add a manual VPS sharing the same hostname to verify host-based dedup under provider_first
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
 	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
-		Name: "Dup Host VPS", Category: "vps", Vendor: "manual",
+		UserID: admin.ID, Name: "Dup Host VPS", Category: "vps", Vendor: "manual",
 		Currency: "USD", Amount: 5, BillingCycle: "monthly", Status: "active",
 		LinkedEntity: "us-panel-01", TrafficQuotaGB: 2000, TrafficResetDay: 1,
 	})
@@ -1623,7 +1668,7 @@ func TestVPSPanelIntegrationAndCleanup(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("delete vf source failed: %d %s", w.Code, w.Body.String())
 	}
-	remaining, _ := srv.Store.ListPanelTrafficSnapshots(ctx)
+	remaining, _ := srv.Store.ListPanelTrafficSnapshots(ctx, admin.ID)
 	if len(remaining) != 0 {
 		t.Fatalf("expected panel_traffic_snapshots cleaned up on delete, got %+v", remaining)
 	}
@@ -1694,25 +1739,26 @@ func TestPreReleaseHardeningBackupValidationAndPruning(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(fmt.Sprintf(`{"name":"VF Clear","provider":"virtfusion","config":{"panel_url":"%s"},"secrets":{"api_token":"tok-clear"}}`, vfSrv.URL)))
 	req.AddCookie(cookie)
 	handler.ServeHTTP(w, req)
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
 	var vfSrc db.DataSource
 	_ = json.Unmarshal(w.Body.Bytes(), &vfSrc)
-	if _, err := srv.SyncDataSource(ctx, vfSrc.ID); err != nil {
+	if _, err := srv.SyncDataSource(ctx, admin.ID, vfSrc.ID); err != nil {
 		t.Fatalf("first vf sync: %v", err)
 	}
-	if snaps, _ := srv.Store.ListPanelTrafficSnapshots(ctx); len(snaps) != 1 {
+	if snaps, _ := srv.Store.ListPanelTrafficSnapshots(ctx, admin.ID); len(snaps) != 1 {
 		t.Fatalf("expected 1 panel snapshot, got %d", len(snaps))
 	}
 	empty = true
-	if _, err := srv.SyncDataSource(ctx, vfSrc.ID); err != nil {
+	if _, err := srv.SyncDataSource(ctx, admin.ID, vfSrc.ID); err != nil {
 		t.Fatalf("second empty vf sync: %v", err)
 	}
-	if snaps, _ := srv.Store.ListPanelTrafficSnapshots(ctx); len(snaps) != 0 {
+	if snaps, _ := srv.Store.ListPanelTrafficSnapshots(ctx, admin.ID); len(snaps) != 0 {
 		t.Fatalf("expected stale panel snapshot cleared when panel returned 0 servers, got %+v", snaps)
 	}
 
 	// 5. Backup export includes decoupled non-secret settings and leaks zero secrets
-	_ = srv.Store.SetSetting(ctx, "prometheus_secrets", "enc:v1:PROM_SECRET_999", true)
-	_ = srv.Store.SetSetting(ctx, "llm_api_key", "enc:v1:LLM_SECRET_888", true)
+	_ = srv.Store.SetUserSetting(ctx, admin.ID, "prometheus_secrets", "enc:v1:PROM_SECRET_999", true)
+	_ = srv.Store.SetUserSetting(ctx, admin.ID, "llm_api_key", "enc:v1:LLM_SECRET_888", true)
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/backup/export", nil)
 	req.AddCookie(cookie)
@@ -1733,18 +1779,18 @@ func TestPreReleaseHardeningBackupValidationAndPruning(t *testing.T) {
 	oldTime := time.Now().UTC().AddDate(0, 0, -120).Format(time.RFC3339)
 	newTime := time.Now().UTC().Format(time.RFC3339)
 	cutoff := time.Now().UTC().AddDate(0, 0, -90).Format(time.RFC3339)
-	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{SourceID: "p1", Provider: "aws", AccountName: "A", Currency: "USD", SyncedAt: oldTime})
-	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{SourceID: "p2", Provider: "aws", AccountName: "B", Currency: "USD", SyncedAt: oldTime})
-	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{SourceID: "p2", Provider: "aws", AccountName: "B", Currency: "USD", SyncedAt: newTime})
-	_ = srv.Store.InsertAlertLog(ctx, &db.AlertLog{RuleType: "expiry_reminder", EntityKey: "old", DedupDate: "2026-01-01", Severity: "info", Title: "old", Message: "m", Status: "sent", CreatedAt: oldTime})
-	_ = srv.Store.InsertAlertLog(ctx, &db.AlertLog{RuleType: "expiry_reminder", EntityKey: "new", DedupDate: "2026-12-26", Severity: "info", Title: "new", Message: "m", Status: "sent", CreatedAt: newTime})
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{UserID: admin.ID, SourceID: "p1", Provider: "aws", AccountName: "A", Currency: "USD", SyncedAt: oldTime})
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{UserID: admin.ID, SourceID: "p2", Provider: "aws", AccountName: "B", Currency: "USD", SyncedAt: oldTime})
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{UserID: admin.ID, SourceID: "p2", Provider: "aws", AccountName: "B", Currency: "USD", SyncedAt: newTime})
+	_ = srv.Store.InsertAlertLog(ctx, &db.AlertLog{UserID: admin.ID, RuleType: "expiry_reminder", EntityKey: "old", DedupDate: "2026-01-01", Severity: "info", Title: "old", Message: "m", Status: "sent", CreatedAt: oldTime})
+	_ = srv.Store.InsertAlertLog(ctx, &db.AlertLog{UserID: admin.ID, RuleType: "expiry_reminder", EntityKey: "new", DedupDate: "2026-12-26", Severity: "info", Title: "new", Message: "m", Status: "sent", CreatedAt: newTime})
 	if err := srv.Store.PruneOldSnapshots(ctx, cutoff); err != nil {
 		t.Fatalf("prune snapshots: %v", err)
 	}
 	if err := srv.Store.PruneOldAlertLogs(ctx, cutoff); err != nil {
 		t.Fatalf("prune alert logs: %v", err)
 	}
-	if snaps, _ := srv.Store.ListLatestCloudSnapshots(ctx); len(snaps) != 2 {
+	if snaps, _ := srv.Store.ListLatestCloudSnapshots(ctx, admin.ID); len(snaps) != 2 {
 		t.Fatalf("expected both latest snapshots retained (incl. p1), got %+v", snaps)
 	}
 	var p2Count int
@@ -1752,7 +1798,678 @@ func TestPreReleaseHardeningBackupValidationAndPruning(t *testing.T) {
 	if p2Count != 1 {
 		t.Fatalf("expected old p2 snapshot pruned leaving 1 row, got %d", p2Count)
 	}
-	if logs, _ := srv.Store.ListAlertLogs(ctx, 10); len(logs) != 1 || logs[0].EntityKey != "new" {
+	if logs, _ := srv.Store.ListAlertLogs(ctx, admin.ID, 10); len(logs) != 1 || logs[0].EntityKey != "new" {
 		t.Fatalf("expected only new alert log retained, got %+v", logs)
+	}
+}
+
+func TestMultiTenantIsolationAndUserManagement(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// 1. Setup primary admin (alice)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"alice","email":"alice@example.com","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup alice failed: %d %s", w.Code, w.Body.String())
+	}
+	aliceCookie := w.Result().Cookies()[0]
+	alice, _ := srv.Store.GetUserByUsername(ctx, "alice")
+
+	// 2. Admin guards: cannot disable, demote, or delete self (or last active admin)
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodPut, "/api/v1/users/" + alice.ID, `{"enabled":false}`},
+		{http.MethodPut, "/api/v1/users/" + alice.ID, `{"role":"user"}`},
+		{http.MethodDelete, "/api/v1/users/" + alice.ID, ``},
+	} {
+		w = httptest.NewRecorder()
+		r := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+		r.AddCookie(aliceCookie)
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s %s %s, got %d %s", tc.method, tc.path, tc.body, w.Code, w.Body.String())
+		}
+	}
+
+	// 3. Create standard user (bob) + duplicate username/email checks (409)
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"username":"bob","email":"bob@example.com","password":"bobpassword1","role":"user","auth_provider":"local"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create bob failed: %d %s", w.Code, w.Body.String())
+	}
+	var bobResp struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &bobResp)
+	bobID := bobResp.User.ID
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"username":"BOB","password":"bobpassword1","role":"user","auth_provider":"local"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate username, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"username":"charlie","email":"BOB@example.com","password":"bobpassword1","role":"user","auth_provider":"local"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate email, got %d", w.Code)
+	}
+
+	// Login as bob
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"bob","password":"bobpassword1"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("bob login failed: %d %s", w.Code, w.Body.String())
+	}
+	bobCookie := w.Result().Cookies()[0]
+
+	// Create API token for bob to test disable invalidation
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tokens", bytes.NewBufferString(`{"name":"bob-cli"}`))
+	req.AddCookie(bobCookie)
+	handler.ServeHTTP(w, req)
+	var bobTok struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &bobTok)
+
+	// 4. Non-admin bob gets 403 on admin-only routes
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, "/api/v1/users", ``},
+		{http.MethodPost, "/api/v1/users", `{"username":"x","password":"password123"}`},
+		{http.MethodGet, "/api/v1/settings/auth", ``},
+		{http.MethodPut, "/api/v1/settings/auth", `{"sso":{"mode":"disabled"}}`},
+		{http.MethodPost, "/api/v1/currency/sync", ``},
+		{http.MethodPut, "/api/v1/currency/override", `{"currency":"CNY","manual_override":7.5}`},
+	} {
+		w = httptest.NewRecorder()
+		r := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+		r.AddCookie(bobCookie)
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for bob on %s %s, got %d %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+
+	// 5. Alice creates source, AI source, subscription, bill, notification channel, and settings
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(`{"name":"Alice DeepSeek","provider":"deepseek","secrets":{"api_key":"sk-alice-1234"}}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	var aliceSrc db.DataSource
+	_ = json.Unmarshal(w.Body.Bytes(), &aliceSrc)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions", bytes.NewBufferString(`{"name":"Alice Secret VPS","category":"vps","currency":"USD","amount":99,"billing_cycle":"monthly","status":"active"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	var aliceSub db.Subscription
+	_ = json.Unmarshal(w.Body.Bytes(), &aliceSub)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(fmt.Sprintf(`{"subscription_id":"%s","title":"Alice Secret Bill","paid_amount":99,"currency":"USD"}`, aliceSub.ID)))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	var aliceBill db.Bill
+	_ = json.Unmarshal(w.Body.Bytes(), &aliceBill)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/notifications/channels", bytes.NewBufferString(`{"name":"Alice TG","type":"telegram","config":{"chat_id":"111"},"secrets":{"bot_token":"tok-alice"}}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	var aliceCh db.NotificationChannel
+	_ = json.Unmarshal(w.Body.Bytes(), &aliceCh)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"base_currency":"USD","monthly_budget":500}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+
+	// 6. Verify bob sees ZERO of alice's data across all read endpoints + own settings are independent
+	for _, path := range []string{
+		"/api/v1/sources",
+		"/api/v1/subscriptions",
+		"/api/v1/bills",
+		"/api/v1/notifications/channels",
+		"/api/v1/backup/export",
+		"/api/v1/dashboard/overview",
+		"/api/v1/infrastructure/overview",
+	} {
+		w = httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.AddCookie(bobCookie)
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("bob GET %s failed: %d", path, w.Code)
+		}
+		if strings.Contains(w.Body.String(), "Alice") {
+			t.Fatalf("TENANT LEAK: bob saw alice data on %s: %s", path, w.Body.String())
+		}
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/settings/general", nil)
+	req.AddCookie(bobCookie)
+	handler.ServeHTTP(w, req)
+	if !strings.Contains(w.Body.String(), `"base_currency":"CNY"`) || !strings.Contains(w.Body.String(), `"monthly_budget":0`) {
+		t.Fatalf("expected bob isolated default settings CNY/0, got %s", w.Body.String())
+	}
+
+	// 7. IDOR checks: bob cannot read/modify/delete/sync/test/reuse alice's resources
+	idorCases := []struct {
+		method, path, body string
+		wantStatus         int
+	}{
+		{http.MethodGet, "/api/v1/sources/" + aliceSrc.ID, "", http.StatusNotFound},
+		{http.MethodPut, "/api/v1/sources/" + aliceSrc.ID, `{"name":"Pwned"}`, http.StatusNotFound},
+		{http.MethodDelete, "/api/v1/sources/" + aliceSrc.ID, "", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/sources/" + aliceSrc.ID + "/sync", "", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/sources/test", fmt.Sprintf(`{"id":"%s"}`, aliceSrc.ID), http.StatusNotFound},
+		{http.MethodGet, "/api/v1/subscriptions/" + aliceSub.ID, "", http.StatusNotFound},
+		{http.MethodPut, "/api/v1/subscriptions/" + aliceSub.ID, `{"name":"Pwned"}`, http.StatusNotFound},
+		{http.MethodDelete, "/api/v1/subscriptions/" + aliceSub.ID, "", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/subscriptions/" + aliceSub.ID + "/renew", `{}`, http.StatusNotFound},
+		{http.MethodPut, "/api/v1/bills/" + aliceBill.ID, `{"title":"Pwned"}`, http.StatusNotFound},
+		{http.MethodDelete, "/api/v1/bills/" + aliceBill.ID, "", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"subscription_id":"%s","title":"CrossSub","paid_amount":10}`, aliceSub.ID), http.StatusBadRequest},
+		{http.MethodPut, "/api/v1/notifications/channels/" + aliceCh.ID, `{"name":"Pwned"}`, http.StatusNotFound},
+		{http.MethodDelete, "/api/v1/notifications/channels/" + aliceCh.ID, "", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/notifications/channels/" + aliceCh.ID + "/test", "", http.StatusNotFound},
+		{http.MethodPut, "/api/v1/settings/llm", fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":"https://api.deepseek.com/v1","model":"deepseek-chat","source_id":"%s"}`, aliceSrc.ID), http.StatusBadRequest},
+	}
+	for _, tc := range idorCases {
+		w = httptest.NewRecorder()
+		r := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+		r.AddCookie(bobCookie)
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.wantStatus {
+			t.Fatalf("IDOR %s %s expected %d, got %d %s", tc.method, tc.path, tc.wantStatus, w.Code, w.Body.String())
+		}
+	}
+
+	// Same domain name allowed independently for bob and alice
+	_ = srv.Store.UpsertDomainRecord(ctx, &db.DomainRecord{UserID: alice.ID, Domain: "shared.example.com", Registrar: "CF"})
+	if err := srv.Store.UpsertDomainRecord(ctx, &db.DomainRecord{UserID: bobID, Domain: "shared.example.com", Registrar: "Spaceship"}); err != nil {
+		t.Fatalf("expected same domain allowed across tenants, got: %v", err)
+	}
+
+	// 8. Disabling bob invalidates session & API token and blocks local login (403)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/users/"+bobID, bytes.NewBufferString(`{"enabled":false}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("disable bob failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.AddCookie(bobCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected disabled bob session 401, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+bobTok.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected disabled bob token 401, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"bob","password":"bobpassword1"}`)))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected disabled bob login 403, got %d", w.Code)
+	}
+
+	// 9. Deleting bob purges bob's tenant rows while keeping alice's intact
+	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{UserID: bobID, Name: "Bob VPS", Category: "vps", Currency: "USD", Amount: 5, BillingCycle: "monthly", Status: "active"})
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/users/"+bobID, nil)
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete bob failed: %d %s", w.Code, w.Body.String())
+	}
+	if bobSubs, _ := srv.Store.ListSubscriptions(ctx, bobID); len(bobSubs) != 0 {
+		t.Fatalf("expected bob subs purged on delete, got %+v", bobSubs)
+	}
+	if aliceSubs, _ := srv.Store.ListSubscriptions(ctx, alice.ID); len(aliceSubs) != 1 {
+		t.Fatalf("expected alice subs untouched, got %+v", aliceSubs)
+	}
+}
+
+func TestAuthAndUserSecurityRegressions(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// Setup local admin (alice)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"alice","email":"alice@example.com","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	aliceCookie := w.Result().Cookies()[0]
+
+	// M8: cross-site Origin blocked on POST /api/v1/auth/login
+	w = httptest.NewRecorder()
+	crossLogin := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"alice","password":"password123"}`))
+	crossLogin.Header.Set("Origin", "https://evil.example")
+	handler.ServeHTTP(w, crossLogin)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 cross-site login CSRF block, got %d", w.Code)
+	}
+
+	// has_password: true on /api/v1/auth/status & /api/v1/auth/me for local admin
+	for _, ep := range []string{"/api/v1/auth/status", "/api/v1/auth/me"} {
+		w = httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, ep, nil)
+		req.AddCookie(aliceCookie)
+		handler.ServeHTTP(w, req)
+		if !strings.Contains(w.Body.String(), `"has_password":true`) {
+			t.Fatalf("expected has_password:true on %s, got %s", ep, w.Body.String())
+		}
+	}
+
+	// Create SSO-only user (ssobob)
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"username":"ssobob","email":"ssobob@example.com","role":"user","auth_provider":"oidc"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create ssobob failed: %d %s", w.Code, w.Body.String())
+	}
+	var bobResp struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &bobResp)
+	bobID := bobResp.User.ID
+
+	// H1: PUT /api/v1/users/{id} with valid email + invalid short password -> 400 and NO partial email mutation
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/users/"+bobID, bytes.NewBufferString(`{"email":"changed@example.com","password":"123"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on short password, got %d %s", w.Code, w.Body.String())
+	}
+	bobAfter, _ := srv.Store.GetUserByID(ctx, bobID)
+	if bobAfter.Email != "ssobob@example.com" {
+		t.Fatalf("partial write leaked email change: got %s", bobAfter.Email)
+	}
+
+	// M5: switching SSO-only user to local without password -> 400
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/users/"+bobID, bytes.NewBufferString(`{"auth_provider":"local"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 switching SSO-only user to local without password, got %d %s", w.Code, w.Body.String())
+	}
+
+	// M6: SSO-only user calling PUT /api/v1/auth/password via API token -> 403
+	bobTok, _, err := srv.Auth.CreateAPIToken(ctx, bobID, "cli", "")
+	if err != nil {
+		t.Fatalf("create bob token: %v", err)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/auth/password", bytes.NewBufferString(`{"new_password":"newpassword123"}`))
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 setting password on SSO-only user via API token, got %d %s", w.Code, w.Body.String())
+	}
+
+	// M9: non-admin modifying redtea_unit_price_cny -> 403
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"redtea_unit_price_cny":9.99}`))
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin changing redtea_unit_price_cny, got %d %s", w.Code, w.Body.String())
+	}
+
+	// M7: test endpoints must reject sending stored secrets to a different host
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources", bytes.NewBufferString(`{"name":"CustomAI","provider":"custom_ai","config":{"endpoint_url":"https://good.example/v1/balance"},"secrets":{"api_key":"sk-saved-1234"}}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	var src db.DataSource
+	_ = json.Unmarshal(w.Body.Bytes(), &src)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/test", bytes.NewBufferString(fmt.Sprintf(`{"id":"%s","config":{"endpoint_url":"https://evil.example/steal"}}`, src.ID)))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 sending stored source secret to different host, got %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(`{"enabled":true,"provider":"openai","base_url":"https://api.openai.com/v1","model":"gpt-4o-mini","api_key":"sk-llm-saved"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/settings/llm/test", bytes.NewBufferString(`{"provider":"openai","base_url":"https://evil.example/v1","model":"gpt-4o-mini","api_key":"****aved"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 sending stored llm secret to different host, got %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/prometheus", bytes.NewBufferString(`{"enabled":true,"url":"https://prom.good.example","bearer_token":"prom-tok-saved"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/settings/prometheus/test", bytes.NewBufferString(`{"url":"https://evil.example","bearer_token":"****aved"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 sending stored prometheus secret to different host, got %d %s", w.Code, w.Body.String())
+	}
+
+	// M11: PUT /api/v1/subscriptions/{id} omitting external_ref preserves it
+	alice, _ := srv.Store.GetUserByUsername(ctx, "alice")
+	synced := &db.Subscription{
+		UserID:       alice.ID,
+		Name:         "CF Pro",
+		Category:     "cloud_fixed",
+		Currency:     "USD",
+		Amount:       20,
+		BillingCycle: "monthly",
+		Status:       "active",
+		ExternalRef:  "source:src1:zone1",
+	}
+	if err := srv.Store.CreateSubscription(ctx, synced); err != nil {
+		t.Fatalf("create synced sub: %v", err)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/subscriptions/"+synced.ID, bytes.NewBufferString(`{"name":"CF Pro Renamed","category":"cloud_fixed","currency":"USD","amount":20,"billing_cycle":"monthly","status":"active"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update synced sub failed: %d %s", w.Code, w.Body.String())
+	}
+	gotSub, _ := srv.Store.GetSubscription(ctx, alice.ID, synced.ID)
+	if gotSub.ExternalRef != "source:src1:zone1" {
+		t.Fatalf("expected external_ref preserved, got %q", gotSub.ExternalRef)
+	}
+}
+
+func TestUserMetricsMultiTenantIsolation(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup admin failed: %d %s", w.Code, w.Body.String())
+	}
+	adminCookie := w.Result().Cookies()[0]
+
+	// Create second standard user bob
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"username":"bob","password":"password123","role":"user","auth_provider":"local","enabled":true}`))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create bob failed: %d %s", w.Code, w.Body.String())
+	}
+	var bobCreated struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &bobCreated)
+	bobID := bobCreated.User.ID
+	if bobID == "" {
+		t.Fatalf("empty bob user id in response: %s", w.Body.String())
+	}
+
+	// Login as bob
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"bob","password":"password123"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("bob login failed: %d %s", w.Code, w.Body.String())
+	}
+	bobCookie := w.Result().Cookies()[0]
+
+	// Issue Personal API Tokens for both users
+	issueToken := func(cookie *http.Cookie, name string) string {
+		tw := httptest.NewRecorder()
+		tr := httptest.NewRequest(http.MethodPost, "/api/v1/tokens", bytes.NewBufferString(fmt.Sprintf(`{"name":%q}`, name)))
+		tr.AddCookie(cookie)
+		handler.ServeHTTP(tw, tr)
+		if tw.Code != http.StatusCreated {
+			t.Fatalf("issue token %s failed: %d %s", name, tw.Code, tw.Body.String())
+		}
+		var resp struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(tw.Body.Bytes(), &resp)
+		return resp.Token
+	}
+	adminTok := issueToken(adminCookie, "admin-prom")
+	bobTok := issueToken(bobCookie, "bob-prom")
+
+	// Seed distinct subscriptions and domains per user
+	adminUser, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
+		UserID: adminUser.ID, Name: "Admin-Box", Category: "vps", Vendor: "admin-vendor", Currency: "USD", Amount: 10, BillingCycle: "monthly", NextRenewalDate: "2027-02-01", Status: "active",
+	})
+	_ = srv.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID: adminUser.ID, Domain: "admin-only.example", Registrar: "Cloudflare", ExpiresAt: "2027-06-01T00:00:00Z",
+	})
+	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
+		UserID: bobID, Name: "Bob-Box", Category: "vps", Vendor: "bob-vendor", Currency: "USD", Amount: 25, BillingCycle: "monthly", NextRenewalDate: "2027-02-05", Status: "active",
+	})
+	_ = srv.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID: bobID, Domain: "bob-only.example", Registrar: "Dynadot", ExpiresAt: "2027-07-01T00:00:00Z",
+	})
+
+	// Admin token sees only admin data
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+adminTok)
+	handler.ServeHTTP(w, req)
+	adminBody := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(adminBody, "Admin-Box") || !strings.Contains(adminBody, "admin-only.example") {
+		t.Fatalf("admin metrics missing expected entries: %d", w.Code)
+	}
+	if strings.Contains(adminBody, "Bob-Box") || strings.Contains(adminBody, "bob-only.example") {
+		t.Fatalf("bob data leaked into admin metrics")
+	}
+
+	// Bob token works via both Bearer and X-API-Key and sees only bob data
+	for _, hdr := range []struct{ k, v string }{
+		{"Authorization", "Bearer " + bobTok},
+		{"X-API-Key", bobTok},
+	} {
+		w = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+		req.Header.Set(hdr.k, hdr.v)
+		handler.ServeHTTP(w, req)
+		bobBody := w.Body.String()
+		if w.Code != http.StatusOK || !strings.Contains(bobBody, "Bob-Box") || !strings.Contains(bobBody, "bob-only.example") {
+			t.Fatalf("bob metrics (%s) missing expected entries: %d", hdr.k, w.Code)
+		}
+		if strings.Contains(bobBody, "Admin-Box") || strings.Contains(bobBody, "admin-only.example") {
+			t.Fatalf("admin data leaked into bob metrics (%s)", hdr.k)
+		}
+	}
+
+	// System /metrics reports 2 enabled users and leaks neither tenant's data
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	sysBody := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(sysBody, `redteabill_users_total{status="enabled"} 2`) {
+		t.Fatalf("system /metrics unexpected status=%d or user count", w.Code)
+	}
+	for _, leak := range []string{"Admin-Box", "admin-only.example", "Bob-Box", "bob-only.example", "finops_"} {
+		if strings.Contains(sysBody, leak) {
+			t.Fatalf("system /metrics leaked %q", leak)
+		}
+	}
+
+	// Disabling bob immediately blocks bob's token on /api/v1/metrics
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/users/"+bobID, bytes.NewBufferString(`{"enabled":false}`))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("disable bob failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected disabled bob token 401 on /api/v1/metrics, got %d", w.Code)
+	}
+}
+
+func TestMetricsSecurityHeadersTokensAndSameURLOrigin(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup admin failed: %d %s", w.Code, w.Body.String())
+	}
+	adminCookie := w.Result().Cookies()[0]
+
+	// Issue active token
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tokens", bytes.NewBufferString(`{"name":"metrics-test"}`))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("issue token failed: %d %s", w.Code, w.Body.String())
+	}
+	var tokResp struct {
+		Token string `json:"token"`
+		Meta  struct {
+			ID string `json:"id"`
+		} `json:"api_token"`
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &tokResp)
+	tokID := tokResp.ID
+	if tokID == "" {
+		tokID = tokResp.Meta.ID
+	}
+
+	// Cache-Control: no-store on both /metrics and /api/v1/metrics
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected 200 and Cache-Control: no-store on /metrics, got %d %q", w.Code, w.Header().Get("Cache-Control"))
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected 200 and Cache-Control: no-store on /api/v1/metrics, got %d %q", w.Code, w.Header().Get("Cache-Control"))
+	}
+
+	// Revoked token -> 401 on /api/v1/metrics
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	if tokID == "" {
+		toks, _ := srv.Store.ListAPITokens(ctx, admin.ID)
+		if len(toks) > 0 {
+			tokID = toks[0].ID
+		}
+	}
+	if revoked, err := srv.Store.RevokeAPIToken(ctx, admin.ID, tokID); err != nil || !revoked {
+		t.Fatalf("revoke token failed: revoked=%v err=%v id=%q", revoked, err, tokID)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected revoked token 401 on /api/v1/metrics, got %d", w.Code)
+	}
+
+	// Expired token -> 401 on /api/v1/metrics
+	expiredRaw := "rtb_expired_metrics_token_12345"
+	if err := srv.Store.CreateAPIToken(ctx, &db.APIToken{
+		UserID:      admin.ID,
+		Name:        "Expired",
+		TokenPrefix: "rtb_expire",
+		TokenHash:   auth.HashToken(expiredRaw),
+		ExpiresAt:   time.Now().UTC().Add(-1 * time.Hour).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("create expired token: %v", err)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+expiredRaw)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected expired token 401 on /api/v1/metrics, got %d", w.Code)
+	}
+
+	// Bearer mode on /metrics -> 401 missing header, 403 wrong token, 200 valid token
+	if err := srv.Auth.SaveMetricsAuthConfig(ctx, "bearer", "metrics-secret-123"); err != nil {
+		t.Fatalf("save metrics auth: %v", err)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusUnauthorized || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected /metrics 401 with no-store, got %d %q", w.Code, w.Header().Get("Cache-Control"))
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer wrong-secret")
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected /metrics 403 for wrong bearer token, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer metrics-secret-123")
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected /metrics 200 for valid bearer token, got %d", w.Code)
+	}
+
+	// sameURLOrigin default port normalization (:443 for https, :80 for http)
+	cases := []struct {
+		saved string
+		cand  string
+		want  bool
+	}{
+		{"https://api.example.com", "https://api.example.com:443/v1", true},
+		{"https://api.example.com:443/a", "https://API.EXAMPLE.COM/b", true},
+		{"http://api.example.com", "http://api.example.com:80/v1", true},
+		{"http://api.example.com:80", "http://api.example.com/v2", true},
+		{"http://[::1]:80", "http://[::1]/metrics", true},
+		{"https://api.example.com", "https://api.example.com:8443/v1", false},
+		{"http://api.example.com:443", "http://api.example.com:80", false},
+		{"https://api.example.com", "http://api.example.com", false},
+		{"https://api.example.com", "https://evil.example.com", false},
+	}
+	for _, tc := range cases {
+		if got := sameURLOrigin(tc.saved, tc.cand); got != tc.want {
+			t.Fatalf("sameURLOrigin(%q, %q) = %v, want %v", tc.saved, tc.cand, got, tc.want)
+		}
 	}
 }

@@ -9,10 +9,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -22,13 +24,22 @@ import (
 )
 
 const (
-	SessionCookieName = "redteabill_session"
-	SessionTTL        = 7 * 24 * time.Hour
-	APITokenPrefix    = "rtb_"
+	SessionCookieName     = "redteabill_session"
+	SessionTTL            = 7 * 24 * time.Hour
+	APITokenPrefix        = "rtb_"
+	apiTokenTouchInterval = 2 * time.Minute
+	apiTokenTouchTimeout  = 3 * time.Second
+	maxTouchCacheEntries  = 1024
 )
 
 // ErrInvalidExpiry is returned when an API token expiry is malformed or in the past.
 var ErrInvalidExpiry = errors.New("invalid or past expires_at")
+
+// ErrSSONotAllowed is returned when an unregistered SSO user tries to log in while auto_register is disabled.
+var ErrSSONotAllowed = errors.New("sso user not registered")
+
+// ErrUserDisabled is returned when a disabled user account attempts to authenticate.
+var ErrUserDisabled = errors.New("user account is disabled")
 
 var dummyPasswordHash string
 
@@ -47,6 +58,7 @@ func DummyPasswordHash() string {
 // SSOConfig holds web-configurable SSO settings (persisted in settings table).
 type SSOConfig struct {
 	Mode           string `json:"mode"` // disabled | header | oidc
+	AutoRegister   bool   `json:"auto_register"`
 	HeaderUser     string `json:"header_user"`
 	HeaderEmail    string `json:"header_email"`
 	TrustedProxies string `json:"trusted_proxies"`
@@ -88,6 +100,8 @@ type Service struct {
 	cookieSecure string // auto | true | false
 	defaultSSO   SSOConfig
 	defaultMet   MetricsAuthConfig
+	touchMu      sync.Mutex
+	lastTouch    map[string]time.Time
 }
 
 func NewService(store *db.DB, cipher *crypto.Cipher, cookieSecure string, defSSO SSOConfig, defMet MetricsAuthConfig) *Service {
@@ -101,7 +115,7 @@ func NewService(store *db.DB, cipher *crypto.Cipher, cookieSecure string, defSSO
 		defSSO.HeaderEmail = "Remote-Email"
 	}
 	if defSSO.TrustedProxies == "" {
-		defSSO.TrustedProxies = "127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+		defSSO.TrustedProxies = "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7"
 	}
 	if defSSO.OIDCScopes == "" {
 		defSSO.OIDCScopes = "openid profile email"
@@ -115,7 +129,35 @@ func NewService(store *db.DB, cipher *crypto.Cipher, cookieSecure string, defSSO
 		cookieSecure: cookieSecure,
 		defaultSSO:   defSSO,
 		defaultMet:   defMet,
+		lastTouch:    make(map[string]time.Time),
 	}
+}
+
+func (s *Service) shouldTouchAPIToken(tokenID string, now time.Time) bool {
+	if tokenID == "" {
+		return false
+	}
+	s.touchMu.Lock()
+	defer s.touchMu.Unlock()
+	if s.lastTouch == nil {
+		s.lastTouch = make(map[string]time.Time)
+	}
+	if prev, ok := s.lastTouch[tokenID]; ok && now.Sub(prev) < apiTokenTouchInterval {
+		return false
+	}
+	if len(s.lastTouch) >= maxTouchCacheEntries {
+		for k, t := range s.lastTouch {
+			if now.Sub(t) >= apiTokenTouchInterval {
+				delete(s.lastTouch, k)
+			}
+		}
+		if len(s.lastTouch) >= maxTouchCacheEntries {
+			// Bound memory even under extreme unique-token churn.
+			clear(s.lastTouch)
+		}
+	}
+	s.lastTouch[tokenID] = now
+	return true
 }
 
 func HashPassword(pw string) (string, error) {
@@ -170,6 +212,7 @@ func (s *Service) BootstrapAdmin(ctx context.Context, username, password string)
 		PasswordHash: hash,
 		Role:         "admin",
 		AuthProvider: "local",
+		Enabled:      true,
 	})
 }
 
@@ -216,6 +259,19 @@ func (s *Service) ClearSession(ctx context.Context, r *http.Request, w http.Resp
 	})
 }
 
+// ErrInvalidConfig is returned when user-supplied auth configuration fails validation.
+var ErrInvalidConfig = errors.New("invalid auth configuration")
+
+func firstForwardedToken(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if i := strings.IndexByte(raw, ','); i >= 0 {
+		raw = raw[:i]
+	}
+	return strings.TrimSpace(raw)
+}
+
 func (s *Service) isSecureRequest(r *http.Request) bool {
 	switch s.cookieSecure {
 	case "true":
@@ -227,7 +283,7 @@ func (s *Service) isSecureRequest(r *http.Request) bool {
 			return true
 		}
 		if isTrustedRemote(r.RemoteAddr, s.GetSSOConfig(r.Context()).TrustedProxies) {
-			return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+			return strings.EqualFold(firstForwardedToken(r.Header.Get("X-Forwarded-Proto")), "https")
 		}
 		return false
 	}
@@ -337,6 +393,28 @@ func (s *Service) GetSSOConfig(ctx context.Context) SSOConfig {
 }
 
 func (s *Service) SaveSSOConfig(ctx context.Context, cfg SSOConfig) error {
+	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+	cfg.DisplayName = strings.TrimSpace(cfg.DisplayName)
+	cfg.OIDCIssuer = strings.TrimSpace(cfg.OIDCIssuer)
+	cfg.OIDCClientID = strings.TrimSpace(cfg.OIDCClientID)
+	cfg.OIDCRedirect = strings.TrimSpace(cfg.OIDCRedirect)
+	cfg.OIDCScopes = strings.TrimSpace(cfg.OIDCScopes)
+	if cfg.Mode == "oidc" {
+		if cfg.OIDCIssuer == "" || cfg.OIDCClientID == "" {
+			return fmt.Errorf("%w: oidc_issuer and oidc_client_id are required when mode is oidc", ErrInvalidConfig)
+		}
+		if err := validateOIDCURL(cfg.OIDCIssuer); err != nil {
+			return fmt.Errorf("%w: invalid oidc_issuer: %v", ErrInvalidConfig, err)
+		}
+		if cfg.OIDCRedirect != "" {
+			if err := validateOIDCURL(cfg.OIDCRedirect); err != nil {
+				return fmt.Errorf("%w: invalid oidc_redirect_url: %v", ErrInvalidConfig, err)
+			}
+		}
+	}
+	if err := validateTrustedProxies(cfg.TrustedProxies); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
 	secret := strings.TrimSpace(cfg.OIDCSecret)
 	cfg.OIDCSecret = ""
 	b, err := json.Marshal(cfg)
@@ -396,25 +474,73 @@ func (s *Service) SaveMetricsAuthConfig(ctx context.Context, mode, bearerToken s
 	return nil
 }
 
-// ResolveOrProvisionSSOUser finds an existing user or creates one for SSO logins.
-func (s *Service) ResolveOrProvisionSSOUser(ctx context.Context, username, email, provider string) (*db.User, error) {
-	u, err := s.store.GetUserByUsername(ctx, username)
-	if err != nil {
-		return nil, err
+// ResolveOrProvisionSSOUser matches an existing non-local user by username or verified email,
+// enforces enabled status, and optionally auto-provisions a standard user when auto_register is enabled.
+func (s *Service) ResolveOrProvisionSSOUser(ctx context.Context, username, email, provider string, emailVerified bool) (*db.User, error) {
+	username = strings.TrimSpace(username)
+	email = strings.TrimSpace(email)
+	if username == "" && email == "" {
+		return nil, ErrSSONotAllowed
+	}
+	var u *db.User
+	var err error
+	if username != "" {
+		u, err = s.store.GetUserByUsername(ctx, username)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if u == nil && email != "" && emailVerified {
+		u, err = s.store.GetUserByEmail(ctx, email)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if u != nil {
+		if !u.Enabled {
+			return nil, ErrUserDisabled
+		}
+		if strings.EqualFold(u.AuthProvider, "local") {
+			return nil, ErrSSONotAllowed
+		}
 		return u, nil
+	}
+	if !s.GetSSOConfig(ctx).AutoRegister {
+		return nil, ErrSSONotAllowed
+	}
+	if username == "" {
+		username = email
 	}
 	nu := &db.User{
 		Username:     username,
 		Email:        email,
-		Role:         "admin",
+		Role:         "user",
 		AuthProvider: provider,
+		Enabled:      true,
 	}
 	if err := s.store.CreateUser(ctx, nu); err != nil {
 		return nil, err
 	}
 	return nu, nil
+}
+
+func validateTrustedProxies(trustedCSV string) error {
+	for _, entry := range strings.Split(trustedCSV, ",") {
+		cidr := strings.TrimSpace(entry)
+		if cidr == "" {
+			continue
+		}
+		if !strings.Contains(cidr, "/") {
+			if net.ParseIP(cidr) == nil {
+				return fmt.Errorf("invalid trusted_proxies IP %q", cidr)
+			}
+			continue
+		}
+		if _, _, err := net.ParseCIDR(cidr); err != nil {
+			return fmt.Errorf("invalid trusted_proxies CIDR %q", cidr)
+		}
+	}
+	return nil
 }
 
 func isTrustedRemote(remoteAddr, trustedCSV string) bool {
@@ -447,6 +573,12 @@ func isTrustedRemote(remoteAddr, trustedCSV string) bool {
 
 // AuthenticateRequest resolves the user from API Token, Session Cookie, or Trusted-Proxy SSO Header.
 func (s *Service) AuthenticateRequest(r *http.Request) (*db.User, string) {
+	u, via, _ := s.AuthenticateRequestDetail(r)
+	return u, via
+}
+
+// AuthenticateRequestDetail resolves the authenticated user and reports any SSO denial reason.
+func (s *Service) AuthenticateRequestDetail(r *http.Request) (*db.User, string, string) {
 	ctx := r.Context()
 
 	// 1. Personal API Token (Authorization: Bearer rtb_... or X-API-Key)
@@ -465,18 +597,22 @@ func (s *Service) AuthenticateRequest(r *http.Request) (*db.User, string) {
 	}
 	if rawToken != "" {
 		if u, tid, err := s.store.LookupAPITokenUser(ctx, HashToken(rawToken)); err == nil && u != nil {
-			go func() {
-				_ = s.store.TouchAPIToken(context.Background(), tid)
-			}()
-			return u, "api_token"
+			if s.shouldTouchAPIToken(tid, time.Now()) {
+				go func() {
+					tctx, cancel := context.WithTimeout(context.Background(), apiTokenTouchTimeout)
+					defer cancel()
+					_ = s.store.TouchAPIToken(tctx, tid)
+				}()
+			}
+			return u, "api_token", ""
 		}
-		return nil, ""
+		return nil, "", ""
 	}
 
 	// 2. Session Cookie
 	if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
 		if u, err := s.store.GetSessionUser(ctx, HashToken(c.Value)); err == nil && u != nil {
-			return u, "session"
+			return u, "session", ""
 		}
 	}
 
@@ -486,12 +622,33 @@ func (s *Service) AuthenticateRequest(r *http.Request) (*db.User, string) {
 		userHdr := strings.TrimSpace(r.Header.Get(ssoCfg.HeaderUser))
 		if userHdr != "" {
 			emailHdr := strings.TrimSpace(r.Header.Get(ssoCfg.HeaderEmail))
-			if u, err := s.ResolveOrProvisionSSOUser(ctx, userHdr, emailHdr, "sso_header"); err == nil && u != nil {
-				return u, "sso_header"
+			u, err := s.ResolveOrProvisionSSOUser(ctx, userHdr, emailHdr, "sso_header", true)
+			if err == nil && u != nil {
+				return u, "sso_header", ""
+			}
+			if errors.Is(err, ErrSSONotAllowed) {
+				return nil, "", "sso_not_allowed"
+			}
+			if errors.Is(err, ErrUserDisabled) {
+				return nil, "", "user_disabled"
 			}
 		}
 	}
-	return nil, ""
+	return nil, "", ""
+}
+
+// RequireAdmin restricts a route to enabled admin users.
+func (s *Service) RequireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := UserFromContext(r.Context())
+		if u == nil || u.Role != "admin" {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"admin access required"}`))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // RequireAuth protects API routes.
@@ -553,7 +710,12 @@ func RequireSameOrigin(next http.Handler) http.Handler {
 func (s *Service) MetricsAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.GetMetricsAuthConfig(r.Context())
-		if cfg.Mode == "bearer" && cfg.BearerToken != "" {
+		if cfg.Mode == "bearer" {
+			if cfg.BearerToken == "" {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="metrics"`)
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
 			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
 			const prefix = "Bearer "
 			if len(authHdr) < len(prefix) || !strings.EqualFold(authHdr[:len(prefix)], prefix) {

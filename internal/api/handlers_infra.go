@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HomoLand/RedTeaBill/internal/auth"
 	promcol "github.com/HomoLand/RedTeaBill/internal/collector/prometheus"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
@@ -31,10 +32,10 @@ type vpsTrafficView struct {
 	Provider       string  `json:"provider,omitempty"` // aliyun | tencent | virtfusion | virtualizor | prometheus
 }
 
-func (s *Server) buildVPSTrafficViews(ctx context.Context, now time.Time) ([]vpsTrafficView, promcol.TrafficSourceConfig) {
-	vpsSnaps, _ := s.Store.ListLatestVPSTrafficSnapshots(ctx)
-	subs, _ := s.Store.ListSubscriptions(ctx)
-	trafficCfg := s.GetTrafficSourceConfig(ctx)
+func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now time.Time) ([]vpsTrafficView, promcol.TrafficSourceConfig) {
+	vpsSnaps, _ := s.Store.ListLatestVPSTrafficSnapshots(ctx, userID)
+	subs, _ := s.Store.ListSubscriptions(ctx, userID)
+	trafficCfg := s.GetTrafficSourceConfig(ctx, userID)
 
 	snapBySub := map[string]db.VPSTrafficSnapshot{}
 	for _, vs := range vpsSnaps {
@@ -44,7 +45,7 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, now time.Time) ([]vps
 	providerSourceIDs := map[string]bool{}
 	panelHosts := map[string]bool{}
 	if trafficCfg.Mode == "provider_first" || trafficCfg.Mode == "provider_only" {
-		if cloudSnaps, err := s.Store.ListLatestCloudSnapshots(ctx); err == nil {
+		if cloudSnaps, err := s.Store.ListLatestCloudSnapshots(ctx, userID); err == nil {
 			for _, cs := range cloudSnaps {
 				if cs.TrafficTotalGB <= 0 {
 					continue
@@ -66,7 +67,7 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, now time.Time) ([]vps
 				})
 			}
 		}
-		if panelSnaps, err := s.Store.ListPanelTrafficSnapshots(ctx); err == nil {
+		if panelSnaps, err := s.Store.ListPanelTrafficSnapshots(ctx, userID); err == nil {
 			for _, pt := range panelSnaps {
 				providerSourceIDs[pt.SourceID] = true
 				if h := strings.ToLower(strings.TrimSpace(pt.Hostname)); h != "" {
@@ -147,11 +148,12 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, now time.Time) ([]vps
 
 func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	baseCur := s.GetBaseCurrency(ctx)
-	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx)
-	doms, _ := s.Store.ListDomainRecords(ctx)
-	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx)
-	allBills, _ := s.Store.ListBills(ctx, "")
+	uid := auth.UserFromContext(ctx).ID
+	baseCur := s.GetBaseCurrency(ctx, uid)
+	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
+	doms, _ := s.Store.ListDomainRecords(ctx, uid)
+	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx, uid)
+	allBills, _ := s.Store.ListBills(ctx, uid, "")
 	elecBills := []db.Bill{}
 	for _, b := range allBills {
 		if strings.EqualFold(b.Category, "electricity") {
@@ -179,11 +181,11 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 		domViews = append(domViews, domView{DomainRecord: d, DaysUntil: du, Status: st})
 	}
 
-	powerCfg := s.GetPowerSourceConfig(ctx)
-	vpsList, trafficCfg := s.buildVPSTrafficViews(ctx, now)
+	powerCfg := s.GetPowerSourceConfig(ctx, uid)
+	vpsList, trafficCfg := s.buildVPSTrafficViews(ctx, uid, now)
 
-	tariff := s.GetElectricityTariff(ctx)
-	est := s.ResolveElectricityEstimate(ctx)
+	tariff := s.GetElectricityTariff(ctx, uid)
+	est := s.ResolveElectricityEstimate(ctx, uid)
 	elecInfo := map[string]any{
 		"kwh_30d":      round2(est.KWh),
 		"cost_30d":     round2(est.Cost),
@@ -203,7 +205,7 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 	if aiSnaps == nil {
 		aiSnaps = []db.AICreditSnapshot{}
 	}
-	promCfg := s.GetPrometheusConfig(ctx)
+	promCfg := s.GetPrometheusConfig(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"base_currency":      baseCur,
 		"cloud_accounts":     cloudSnaps,
@@ -218,16 +220,20 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleRDAPSync(w http.ResponseWriter, r *http.Request) {
-	checked, warnings := s.SyncRDAPDomains(r.Context())
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	checked, warnings := s.SyncRDAPDomains(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]any{"checked": checked, "warnings": warnings})
 }
 
 func (s *Server) handlePrometheusSync(w http.ResponseWriter, r *http.Request) {
-	if err := s.SyncPrometheus(r.Context()); err != nil {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	if err := s.SyncPrometheus(ctx, uid); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	est := s.ResolveElectricityEstimate(r.Context())
+	est := s.ResolveElectricityEstimate(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           est.LastError == "",
 		"kwh_30d":      round2(est.KWh),

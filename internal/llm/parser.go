@@ -65,7 +65,7 @@ type ExistingSubscription struct {
 	LinkedEntity    string  `json:"linked_entity,omitempty"`
 }
 
-// ParsedSubscription represents the structured output returned via LLM tool calling.
+// ParsedSubscription represents the structured output parsed from the LLM's JSON response.
 // When matched against an existing subscription, Action is set to "add_bill".
 type ParsedSubscription struct {
 	Action                string                `json:"action"` // create_subscription | add_bill
@@ -99,54 +99,54 @@ type ParsedSubscription struct {
 	UsageKWh              float64               `json:"usage_kwh,omitempty"`
 }
 
-func toolSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"action": map[string]any{
-				"type":        "string",
-				"enum":        []string{"create_subscription", "add_bill"},
-				"description": "Use add_bill when the text matches an existing subscription; otherwise use create_subscription.",
-			},
-			"matched_subscription_id": map[string]any{"type": "string", "description": "Exact id of the matched existing subscription, or empty string if none matches."},
-			"match_reason":            map[string]any{"type": "string", "description": "Brief explanation of why this matched an existing subscription."},
-			"name":                    map[string]any{"type": "string", "description": "Short descriptive asset/subscription/bill name"},
-			"category": map[string]any{
-				"type": "string",
-				"enum": []string{"vps", "domain", "cloud_fixed", "ai_member", "telecom", "saas", "media", "hardware", "electricity", "other"},
-			},
-			"vendor": map[string]any{"type": "string", "description": "Provider or vendor name"},
-			"billing_type": map[string]any{
-				"type": "string",
-				"enum": []string{"fixed", "usage", "prepaid", "metered"},
-			},
-			"currency": map[string]any{"type": "string", "description": "ISO 4217 currency code e.g. USD, CNY, EUR, HKD, JPY"},
-			"amount":   map[string]any{"type": "number", "description": "Numeric billing cycle amount or paid amount"},
-			"billing_cycle": map[string]any{
-				"type": "string",
-				"enum": []string{"monthly", "quarterly", "semiannual", "annual", "biennial", "triennial", "custom"},
-			},
-			"custom_cycle_months":   map[string]any{"type": "integer", "description": "Number of months when billing_cycle is custom"},
-			"next_renewal_date":     map[string]any{"type": "string", "description": "Next renewal or expiry date in YYYY-MM-DD"},
-			"auto_renew":            map[string]any{"type": "boolean"},
-			"linked_entity":         map[string]any{"type": "string", "description": "Node hostname, domain name, or SIM number"},
-			"traffic_quota_gb":      map[string]any{"type": "number", "description": "Monthly VPS traffic cap in GB if mentioned"},
-			"traffic_reset_day":     map[string]any{"type": "integer", "description": "Monthly traffic reset day (1-31)"},
-			"tags":                  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"notes":                 map[string]any{"type": "string"},
-			"paid_date":             map[string]any{"type": "string", "description": "Actual payment date in YYYY-MM-DD if mentioned"},
-			"list_amount":           map[string]any{"type": "number", "description": "Original/list price before discounts"},
-			"discount_amount":       map[string]any{"type": "number", "description": "Discount or coupon deduction amount"},
-			"paid_amount":           map[string]any{"type": "number", "description": "Actual amount paid"},
-			"promo_note":            map[string]any{"type": "string", "description": "Promo code or discount description e.g. BF20"},
-			"period_start":          map[string]any{"type": "string", "description": "Service period start date in YYYY-MM-DD"},
-			"period_end":            map[string]any{"type": "string", "description": "Service period end date in YYYY-MM-DD"},
-			"advance_renewal":       map[string]any{"type": "boolean", "description": "True if this payment is a subscription renewal that should advance next_renewal_date"},
-			"update_default_amount": map[string]any{"type": "boolean", "description": "True only if the user explicitly says the subscription's regular/default price permanently changed"},
-			"usage_kwh":             map[string]any{"type": "number", "description": "Electricity consumption in kWh when category is electricity"},
-		},
-		"required": []string{"name", "category", "currency", "amount", "billing_cycle"},
-	}
+const jsonFence = "```"
+
+func jsonFormatPrompt() string {
+	return "Output format:\n" +
+		"Wrap your final structured result inside a " + jsonFence + "json ... " + jsonFence + " fenced code block at the end of your response.\n" +
+		"Brief reasoning or analysis before the final " + jsonFence + "json ... " + jsonFence + " block is allowed if needed, but the final block itself must contain ONLY one valid JSON object with no comments or placeholders.\n\n" +
+		`JSON fields:
+- "action" (string): "create_subscription" or "add_bill". Use "add_bill" when the input matches an existing subscription; otherwise use "create_subscription".
+- "matched_subscription_id" (string): exact id of the matched existing subscription, or "" if none matches.
+- "match_reason" (string): brief explanation of why this matched an existing subscription.
+- "name" (string, REQUIRED): short descriptive asset, subscription, or bill name.
+- "category" (string, REQUIRED): one of "vps", "domain", "cloud_fixed", "ai_member", "telecom", "saas", "media", "hardware", "electricity", "other".
+- "vendor" (string): provider or vendor name.
+- "billing_type" (string): one of "fixed", "usage", "prepaid", "metered".
+- "currency" (string, REQUIRED): ISO 4217 currency code e.g. "USD", "CNY", "EUR", "HKD", "JPY".
+- "amount" (number, REQUIRED): numeric billing cycle amount or paid amount.
+- "billing_cycle" (string, REQUIRED): one of "monthly", "quarterly", "semiannual", "annual", "biennial", "triennial", "custom".
+- "custom_cycle_months" (integer): number of months when billing_cycle is "custom".
+- "next_renewal_date" (string): next renewal or expiry date in "YYYY-MM-DD".
+- "auto_renew" (boolean): whether auto-renew is enabled.
+- "linked_entity" (string): node hostname, domain name, or SIM number.
+- "traffic_quota_gb" (number): monthly VPS traffic cap in GB if mentioned.
+- "traffic_reset_day" (integer): monthly traffic reset day (1-31).
+- "tags" (array of strings): optional short tags.
+- "notes" (string): optional concise notes.
+- "paid_date" (string): actual payment date in "YYYY-MM-DD" if mentioned.
+- "list_amount" (number): original/list price before discounts.
+- "discount_amount" (number): discount or coupon deduction amount.
+- "paid_amount" (number): actual amount paid.
+- "promo_note" (string): promo code or discount description e.g. "BF20".
+- "period_start" (string): service period start date in "YYYY-MM-DD".
+- "period_end" (string): service period end date in "YYYY-MM-DD".
+- "advance_renewal" (boolean): true if this payment is a renewal that should advance next_renewal_date; false for one-off add-on charges. Omit if unknown unless clearly specified.
+- "update_default_amount" (boolean): true only if the user explicitly says the subscription's regular/default price permanently changed.
+- "usage_kwh" (number): electricity consumption in kWh when category is "electricity".
+
+Rules:
+- Use JSON numbers (not quoted strings) for numeric/integer fields.
+- Use JSON booleans (true/false) for boolean fields.
+- Omit unknown optional fields instead of guessing or outputting null.
+
+Examples:
+Example 1 (new subscription):
+` + jsonFence + "json\n" +
+		`{"action":"create_subscription","matched_subscription_id":"","name":"GreenCloud JP","category":"vps","vendor":"greencloudvps","billing_type":"fixed","currency":"USD","amount":25,"billing_cycle":"annual","next_renewal_date":"2027-01-15","auto_renew":false,"traffic_quota_gb":1000,"traffic_reset_day":15}` + "\n" + jsonFence + "\n\n" +
+		"Example 2 (bill matched to an existing subscription):\n" +
+		jsonFence + "json\n" +
+		`{"action":"add_bill","matched_subscription_id":"sub-123","match_reason":"Matches GreenCloud JP","name":"GreenCloud JP","category":"vps","vendor":"greencloudvps","currency":"USD","amount":20,"list_amount":25,"discount_amount":5,"paid_amount":20,"promo_note":"BF20","paid_date":"2026-12-26","billing_cycle":"annual","advance_renewal":true}` + "\n" + jsonFence
 }
 
 func validateImages(images []ImageInput) ([]ImageInput, error) {
@@ -205,7 +205,7 @@ func validateImages(images []ImageInput) ([]ImageInput, error) {
 	return out, nil
 }
 
-// ParseSmartEntry invokes OpenAI-compatible or Gemini REST APIs using structured tool_call,
+// ParseSmartEntry invokes OpenAI-compatible or Gemini REST APIs using prompt-guided JSON output,
 // comparing user text and/or billing screenshots against existing subscriptions to route
 // between add_bill and create_subscription.
 func ParseSmartEntry(ctx context.Context, client *http.Client, cfg Config, rawText string, images []ImageInput, existing []ExistingSubscription, now time.Time) (*ParsedSubscription, error) {
@@ -231,12 +231,13 @@ func ParseSmartEntry(ctx context.Context, client *http.Client, cfg Config, rawTe
 		capped = capped[:100]
 	}
 	sysPrompt := fmt.Sprintf(
-		"You are a FinOps data entry assistant. Today is %s. Extract billing/subscription details from the user's message and call fill_subscription_form.",
-		now.UTC().Format("2006-01-02"),
+		"You are a FinOps data entry assistant. Today is %s. Extract billing/subscription details from the user's message and output the final result as a single JSON object inside a %sjson ... %s code block.",
+		now.UTC().Format("2006-01-02"), jsonFence, jsonFence,
 	)
 	if len(cleanImages) > 0 {
 		sysPrompt += " Carefully read all attached billing, receipt, invoice, or order screenshots (vendor, service name, currency, list/original price, discount/coupon, paid amount, billing cycle, payment date, and next renewal date) and combine them with any user text (prioritizing explicit user clarifications)."
 	}
+	sysPrompt += "\n\n" + jsonFormatPrompt()
 	if len(capped) > 0 {
 		subsJSON, _ := json.Marshal(capped)
 		sysPrompt += fmt.Sprintf(
@@ -269,6 +270,13 @@ func callOpenAI(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 	if model == "" {
 		model = "gpt-4o-mini"
 	}
+	if strings.HasSuffix(base, "/responses") {
+		return callOpenAIResponses(ctx, client, base, cfg.APIKey, model, sysPrompt, rawText, images)
+	}
+	endpoint := base + "/chat/completions"
+	if strings.HasSuffix(base, "/chat/completions") {
+		endpoint = base
+	}
 	var userContent any = rawText
 	if len(images) > 0 {
 		userPrompt := strings.TrimSpace(rawText)
@@ -294,24 +302,9 @@ func callOpenAI(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 			{"role": "system", "content": sysPrompt},
 			{"role": "user", "content": userContent},
 		},
-		"tools": []map[string]any{
-			{
-				"type": "function",
-				"function": map[string]any{
-					"name":        "fill_subscription_form",
-					"description": "Fill structured fields of a subscription or actual bill entry.",
-					"parameters":  toolSchema(),
-				},
-			},
-		},
-		"tool_choice": map[string]any{
-			"type":     "function",
-			"function": map[string]string{"name": "fill_subscription_form"},
-		},
-		"temperature": 0,
 	})
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -324,28 +317,156 @@ func callOpenAI(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
+		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound) && shouldFallbackToResponsesAPI(raw) {
+			respEndpoint := strings.TrimSuffix(endpoint, "/chat/completions") + "/responses"
+			return callOpenAIResponses(ctx, client, respEndpoint, cfg.APIKey, model, sysPrompt, rawText, images)
+		}
 		return nil, nil, fmt.Errorf("openai API HTTP %d: %s", resp.StatusCode, string(raw))
 	}
 	var out struct {
 		Choices []struct {
 			Message struct {
-				ToolCalls []struct {
-					Function struct {
-						Name      string `json:"name"`
-						Arguments string `json:"arguments"`
-					} `json:"function"`
-				} `json:"tool_calls"`
+				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, nil, fmt.Errorf("decode openai response: %w", err)
 	}
-	if len(out.Choices) == 0 || len(out.Choices[0].Message.ToolCalls) == 0 {
-		return nil, nil, fmt.Errorf("LLM did not return a tool_call")
+	if len(out.Choices) == 0 {
+		return nil, nil, fmt.Errorf("LLM did not return message content")
 	}
-	argsBytes := []byte(out.Choices[0].Message.ToolCalls[0].Function.Arguments)
-	return decodeParsedArgs(argsBytes)
+	text := extractOpenAIMessageText(out.Choices[0].Message.Content)
+	if strings.TrimSpace(text) == "" {
+		return nil, nil, fmt.Errorf("LLM did not return message content")
+	}
+	return decodeParsedText(text)
+}
+
+func shouldFallbackToResponsesAPI(errBody []byte) bool {
+	lower := strings.ToLower(string(errBody))
+	return strings.Contains(lower, "/responses") || strings.Contains(lower, "v1/responses")
+}
+
+func extractOpenAIMessageText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err == nil {
+		return s
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(trimmed, &parts); err == nil {
+		var b strings.Builder
+		for _, p := range parts {
+			if p.Text == "" {
+				continue
+			}
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(p.Text)
+		}
+		return b.String()
+	}
+	return ""
+}
+
+func callOpenAIResponses(ctx context.Context, client *http.Client, endpoint, apiKey, model, sysPrompt, rawText string, images []ImageInput) (*ParsedSubscription, *bool, error) {
+	var input any = rawText
+	if len(images) > 0 {
+		userPrompt := strings.TrimSpace(rawText)
+		if userPrompt == "" {
+			userPrompt = "Extract billing or subscription details from the attached screenshot(s)."
+		}
+		parts := make([]map[string]any, 0, len(images)+1)
+		parts = append(parts, map[string]any{"type": "input_text", "text": userPrompt})
+		for _, img := range images {
+			parts = append(parts, map[string]any{
+				"type":      "input_image",
+				"image_url": "data:" + img.MIMEType + ";base64," + img.Data,
+				"detail":    "high",
+			})
+		}
+		input = []map[string]any{
+			{"role": "user", "content": parts},
+		}
+	}
+	body, _ := json.Marshal(map[string]any{
+		"model":        model,
+		"instructions": sysPrompt,
+		"input":        input,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 400 {
+		return nil, nil, fmt.Errorf("openai responses API HTTP %d: %s", resp.StatusCode, string(raw))
+	}
+	var out struct {
+		OutputText string `json:"output_text"`
+		Output     []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, nil, fmt.Errorf("decode openai responses output: %w", err)
+	}
+	var b strings.Builder
+	for _, item := range out.Output {
+		if item.Type != "message" {
+			continue
+		}
+		for _, part := range item.Content {
+			if (part.Type == "output_text" || part.Type == "text") && part.Text != "" {
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(part.Text)
+			}
+		}
+	}
+	if b.Len() == 0 {
+		for _, item := range out.Output {
+			if item.Type == "message" {
+				continue
+			}
+			for _, part := range item.Content {
+				if (part.Type == "output_text" || part.Type == "text") && part.Text != "" {
+					if b.Len() > 0 {
+						b.WriteByte('\n')
+					}
+					b.WriteString(part.Text)
+				}
+			}
+		}
+	}
+	text := b.String()
+	if strings.TrimSpace(text) == "" {
+		text = out.OutputText
+	}
+	if strings.TrimSpace(text) == "" {
+		return nil, nil, fmt.Errorf("LLM did not return message content")
+	}
+	return decodeParsedText(text)
 }
 
 func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt, rawText string, images []ImageInput) (*ParsedSubscription, *bool, error) {
@@ -379,23 +500,6 @@ func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 		"contents": []map[string]any{
 			{"role": "user", "parts": parts},
 		},
-		"tools": []map[string]any{
-			{
-				"functionDeclarations": []map[string]any{
-					{
-						"name":        "fill_subscription_form",
-						"description": "Fill structured fields of a subscription or actual bill entry.",
-						"parameters":  toolSchema(),
-					},
-				},
-			},
-		},
-		"toolConfig": map[string]any{
-			"functionCallingConfig": map[string]any{
-				"mode":                 "ANY",
-				"allowedFunctionNames": []string{"fill_subscription_form"},
-			},
-		},
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -416,10 +520,8 @@ func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 		Candidates []struct {
 			Content struct {
 				Parts []struct {
-					FunctionCall *struct {
-						Name string          `json:"name"`
-						Args json.RawMessage `json:"args"`
-					} `json:"functionCall"`
+					Text    string `json:"text"`
+					Thought bool   `json:"thought"`
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
@@ -428,25 +530,263 @@ func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 		return nil, nil, fmt.Errorf("decode gemini response: %w", err)
 	}
 	for _, cand := range out.Candidates {
+		var b strings.Builder
 		for _, part := range cand.Content.Parts {
-			if part.FunctionCall != nil && len(part.FunctionCall.Args) > 0 {
-				return decodeParsedArgs(part.FunctionCall.Args)
+			if !part.Thought && strings.TrimSpace(part.Text) != "" {
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(part.Text)
 			}
 		}
+		if b.Len() > 0 {
+			return decodeParsedText(b.String())
+		}
 	}
-	return nil, nil, fmt.Errorf("gemini did not return a functionCall")
+	return nil, nil, fmt.Errorf("gemini did not return text content")
 }
 
-func decodeParsedArgs(raw []byte) (*ParsedSubscription, *bool, error) {
+func decodeParsedText(content string) (*ParsedSubscription, *bool, error) {
+	raw, err := extractJSONObject(content)
+	if err != nil {
+		return nil, nil, err
+	}
+	return decodeParsedJSON(raw)
+}
+
+func decodeParsedJSON(raw []byte) (*ParsedSubscription, *bool, error) {
 	var parsed ParsedSubscription
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, nil, fmt.Errorf("decode tool_call arguments: %w", err)
+		return nil, nil, fmt.Errorf("decode LLM JSON output: %w", err)
 	}
 	var probe struct {
 		AdvanceRenewal *bool `json:"advance_renewal"`
 	}
 	_ = json.Unmarshal(raw, &probe)
 	return &parsed, probe.AdvanceRenewal, nil
+}
+
+var knownSchemaKeys = []string{
+	"name", "category", "currency", "amount", "billing_cycle",
+	"action", "paid_amount", "matched_subscription_id",
+}
+
+func extractJSONObject(raw string) ([]byte, error) {
+	s := strings.TrimPrefix(raw, "\uFEFF")
+	s = stripThinkBlocks(s)
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, fmt.Errorf("LLM returned empty content")
+	}
+	if strings.HasPrefix(s, "{") && json.Valid([]byte(s)) {
+		return []byte(s), nil
+	}
+
+	// Scan all markdown fenced code blocks (including inline or trailing unclosed fences)
+	// and prefer the last valid JSON object matching known schema keys.
+	var fencedCandidates []string
+	pos := 0
+	for {
+		openIdx := strings.Index(s[pos:], jsonFence)
+		if openIdx < 0 {
+			break
+		}
+		openIdx += pos
+		bodyStart := openIdx + len(jsonFence)
+		closeRel := strings.Index(s[bodyStart:], jsonFence)
+		var block string
+		unclosed := closeRel < 0
+		if unclosed {
+			block = s[bodyStart:]
+		} else {
+			block = s[bodyStart : bodyStart+closeRel]
+			pos = bodyStart + closeRel + len(jsonFence)
+		}
+		if nl := strings.IndexByte(block, '\n'); nl >= 0 {
+			firstLine := strings.TrimSpace(block[:nl])
+			if !strings.HasPrefix(firstLine, "{") {
+				block = block[nl+1:]
+			}
+		}
+		cand := strings.TrimSpace(block)
+		if strings.HasPrefix(cand, "{") && json.Valid([]byte(cand)) {
+			fencedCandidates = append(fencedCandidates, cand)
+		} else {
+			fencedCandidates = append(fencedCandidates, findJSONObjects(cand)...)
+		}
+		if unclosed {
+			break
+		}
+	}
+	if len(fencedCandidates) > 0 {
+		for i := len(fencedCandidates) - 1; i >= 0; i-- {
+			if hasKnownSchemaKey(fencedCandidates[i]) {
+				return []byte(fencedCandidates[i]), nil
+			}
+		}
+	}
+
+	// String-and-escape-aware balanced {...} scan.
+	candidates := findJSONObjects(s)
+	for i := len(candidates) - 1; i >= 0; i-- {
+		if hasKnownSchemaKey(candidates[i]) {
+			return []byte(candidates[i]), nil
+		}
+	}
+	if len(fencedCandidates) > 0 {
+		return []byte(fencedCandidates[len(fencedCandidates)-1]), nil
+	}
+	if len(candidates) == 0 {
+		preview := s
+		if len([]rune(preview)) > 200 {
+			preview = string([]rune(preview)[:200]) + "..."
+		}
+		return nil, fmt.Errorf("LLM did not return a valid JSON object (preview: %q)", preview)
+	}
+	return []byte(candidates[len(candidates)-1]), nil
+}
+
+func stripThinkBlocks(s string) string {
+	for _, tag := range []struct{ open, close string }{
+		{"<think>", "</think>"},
+		{"<thinking>", "</thinking>"},
+		{"<thought>", "</thought>"},
+		{"<reasoning>", "</reasoning>"},
+	} {
+		for {
+			start := indexFoldASCII(s, tag.open)
+			if start < 0 {
+				break
+			}
+			afterOpen := start + len(tag.open)
+			endRel := indexFoldASCII(s[afterOpen:], tag.close)
+			if endRel < 0 {
+				// If valid schema JSON already appears before the unclosed reasoning tag, drop the trailing fragment.
+				if before := strings.TrimSpace(s[:start]); before != "" {
+					if hasSchemaCandidate(before) {
+						s = before
+					}
+				}
+				break
+			}
+			end := afterOpen + endRel + len(tag.close)
+			s = s[:start] + s[end:]
+		}
+	}
+	return s
+}
+
+func hasSchemaCandidate(s string) bool {
+	for _, c := range findJSONObjects(s) {
+		if hasKnownSchemaKey(c) {
+			return true
+		}
+	}
+	return false
+}
+
+func indexFoldASCII(s, substr string) int {
+	n := len(substr)
+	if n == 0 {
+		return 0
+	}
+	if len(s) < n {
+		return -1
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		matched := true
+		for j := 0; j < n; j++ {
+			a := s[i+j]
+			b := substr[j]
+			if a >= 'A' && a <= 'Z' {
+				a += 'a' - 'A'
+			}
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if a != b {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func findJSONObjects(s string) []string {
+	var out []string
+	i := 0
+	for i < len(s) {
+		if s[i] != '{' {
+			i++
+			continue
+		}
+		start := i
+		depth := 0
+		inString := false
+		escaped := false
+		foundEnd := -1
+		for j := start; j < len(s); j++ {
+			c := s[j]
+			if inString {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if c == '\\' {
+					escaped = true
+					continue
+				}
+				if c == '"' {
+					inString = false
+				}
+				continue
+			}
+			switch c {
+			case '"':
+				inString = true
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					foundEnd = j + 1
+				}
+			}
+			if foundEnd >= 0 {
+				break
+			}
+		}
+		if foundEnd < 0 {
+			// Unclosed '{' in prose: advance past it so a later valid JSON object can still be found.
+			i = start + 1
+			continue
+		}
+		cand := s[start:foundEnd]
+		if json.Valid([]byte(cand)) {
+			out = append(out, cand)
+			i = foundEnd
+		} else {
+			i = start + 1
+		}
+	}
+	return out
+}
+
+func hasKnownSchemaKey(raw string) bool {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		return false
+	}
+	for _, k := range knownSchemaKeys {
+		if _, ok := obj[k]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 var genericPlanWords = map[string]bool{

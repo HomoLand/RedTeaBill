@@ -8,6 +8,7 @@ import type { FXRateItem, NotifyFn } from './types'
 
 interface FXTabProps {
   lang: Lang
+  isAdmin: boolean
   rates: FXRateItem[]
   setRates: React.Dispatch<React.SetStateAction<FXRateItem[]>>
   onChanged: () => void
@@ -16,6 +17,7 @@ interface FXTabProps {
 
 export const FXTab: React.FC<FXTabProps> = ({
   lang,
+  isAdmin,
   rates,
   setRates,
   onChanged,
@@ -68,20 +70,22 @@ export const FXTab: React.FC<FXTabProps> = ({
     <SectionCard
       icon={RefreshCw}
       title={t('settings.fx.title')}
-      subtitle={t('settings.fx.subtitle')}
+      subtitle={isAdmin ? t('settings.fx.subtitle') : t('settings.fx.subtitleReadOnly')}
       action={
-        <button
-          type="button"
-          onClick={syncFX}
-          className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> {t('settings.fx.syncBtn')}
-        </button>
+        isAdmin ? (
+          <button
+            type="button"
+            onClick={syncFX}
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> {t('settings.fx.syncBtn')}
+          </button>
+        ) : undefined
       }
       bodyClassName="text-xs"
     >
       <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
-        <table className="w-full min-w-[540px] text-xs">
+        <table className={`w-full ${isAdmin ? 'min-w-[540px]' : 'min-w-[320px]'} text-xs`}>
           <thead className="bg-[var(--surface-2)] text-[var(--text-muted)]">
             <tr>
               <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">
@@ -90,17 +94,21 @@ export const FXTab: React.FC<FXTabProps> = ({
               <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">
                 {t('settings.fx.colSynced')}
               </th>
-              <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">
-                {t('settings.fx.colOverride')}
-              </th>
-              <th className="text-right px-4 py-2.5 font-medium whitespace-nowrap">
-                {t('settings.fx.colAction')}
-              </th>
+              {isAdmin && (
+                <>
+                  <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">
+                    {t('settings.fx.colOverride')}
+                  </th>
+                  <th className="text-right px-4 py-2.5 font-medium whitespace-nowrap">
+                    {t('settings.fx.colAction')}
+                  </th>
+                </>
+              )}
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--border)]">
             {rates.map((r) => (
-              <tr key={r.currency} className="hover:bg-[var(--surface-2)]/30 transition-colors">
+              <tr key={r.currency} className="hover:bg-[var(--surface-hover)] transition-colors">
                 <td className="px-4 py-2.5">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">{r.currency}</span>
@@ -122,37 +130,41 @@ export const FXTab: React.FC<FXTabProps> = ({
                     {Number(r.rate_to_usd).toFixed(4)} {r.currency}
                   </span>
                 </td>
-                <td className="px-3 py-2.5 text-right">
-                  <input
-                    className="input !h-8 !min-h-0 !w-28 text-right !py-1 text-xs inline-block tabular-nums"
-                    type="number"
-                    step="any"
-                    min="0"
-                    placeholder={r.is_override ? String(r.manual_override) : '-'}
-                    value={ovInputs[r.currency] ?? ''}
-                    onChange={(e) =>
-                      setOvInputs({ ...ovInputs, [r.currency]: e.target.value })
-                    }
-                  />
-                </td>
-                <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
-                  <button
-                    type="button"
-                    onClick={() => setOverride(r.currency, ovInputs[r.currency] || '')}
-                    className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-[11px]"
-                  >
-                    {t('save')}
-                  </button>
-                  {r.is_override && (
-                    <button
-                      type="button"
-                      onClick={() => setOverride(r.currency, '')}
-                      className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-[11px] text-amber-600 dark:text-amber-400"
-                    >
-                      {t('common.reset')}
-                    </button>
-                  )}
-                </td>
+                {isAdmin && (
+                  <>
+                    <td className="px-3 py-2.5 text-right">
+                      <input
+                        className="input !h-8 !min-h-0 !w-28 text-right !py-1 text-xs inline-block tabular-nums"
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder={r.is_override ? String(r.manual_override) : '-'}
+                        value={ovInputs[r.currency] ?? ''}
+                        onChange={(e) =>
+                          setOvInputs({ ...ovInputs, [r.currency]: e.target.value })
+                        }
+                      />
+                    </td>
+                    <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setOverride(r.currency, ovInputs[r.currency] || '')}
+                        className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-[11px]"
+                      >
+                        {t('save')}
+                      </button>
+                      {r.is_override && (
+                        <button
+                          type="button"
+                          onClick={() => setOverride(r.currency, '')}
+                          className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-[11px] text-amber-600 dark:text-amber-400"
+                        >
+                          {t('common.reset')}
+                        </button>
+                      )}
+                    </td>
+                  </>
+                )}
               </tr>
             ))}
           </tbody>

@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/HomoLand/RedTeaBill/internal/auth"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/llm"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
@@ -35,12 +36,13 @@ func csvCell(s string) string {
 
 func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	items, err := s.Store.ListSubscriptions(ctx)
+	uid := auth.UserFromContext(ctx).ID
+	items, err := s.Store.ListSubscriptions(ctx, uid)
 	if err != nil {
 		writeInternalError(w, "list subscriptions failed", err)
 		return
 	}
-	baseCur := s.GetBaseCurrency(ctx)
+	baseCur := s.GetBaseCurrency(ctx, uid)
 	now := time.Now().UTC()
 	catFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))
 	statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
@@ -54,7 +56,7 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 		DaysUntil       *int    `json:"days_until"`
 		FXLocked        bool    `json:"fx_locked"`
 	}
-	activeBills := s.activeBillsBySub(ctx, now)
+	activeBills := s.activeBillsBySub(ctx, uid, now)
 	out := make([]enrichedSub, 0, len(items))
 	for _, it := range items {
 		if catFilter != "" && catFilter != "all" && strings.ToLower(it.Category) != catFilter {
@@ -87,7 +89,9 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
-	sub, err := s.Store.GetSubscription(r.Context(), chi.URLParam(r, "id"))
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	sub, err := s.Store.GetSubscription(ctx, uid, chi.URLParam(r, "id"))
 	if err != nil {
 		writeInternalError(w, "get subscription failed", err)
 		return
@@ -100,28 +104,33 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var sub db.Subscription
 	if err := readJSON(w, r, &sub); err != nil {
 		writeJSONDecodeError(w, err)
 		return
 	}
 	sub.ID = ""
+	sub.UserID = uid
 	if strings.TrimSpace(sub.Name) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
 		return
 	}
 	sub.Currency = strings.ToUpper(strings.TrimSpace(sub.Currency))
-	if err := s.Store.CreateSubscription(r.Context(), &sub); err != nil {
+	if err := s.Store.CreateSubscription(ctx, &sub); err != nil {
 		writeInternalError(w, "create subscription failed", err)
 		return
 	}
-	s.RollupCurrentMonth(r.Context())
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusCreated, sub)
 }
 
 func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	id := chi.URLParam(r, "id")
-	existing, err := s.Store.GetSubscription(r.Context(), id)
+	existing, err := s.Store.GetSubscription(ctx, uid, id)
 	if err != nil {
 		writeInternalError(w, "get subscription failed", err)
 		return
@@ -136,28 +145,40 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 		return
 	}
 	sub.ID = id
+	sub.UserID = uid
+	if strings.TrimSpace(sub.ExternalRef) == "" {
+		sub.ExternalRef = existing.ExternalRef
+	}
 	sub.Currency = strings.ToUpper(strings.TrimSpace(sub.Currency))
-	if err := s.Store.UpdateSubscription(r.Context(), &sub); err != nil {
+	if err := s.Store.UpdateSubscription(ctx, &sub); err != nil {
 		writeInternalError(w, "update subscription failed", err)
 		return
 	}
-	s.RollupCurrentMonth(r.Context())
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusOK, sub)
 }
 
 func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DeleteSubscription(r.Context(), chi.URLParam(r, "id")); err != nil {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	deleted, err := s.Store.DeleteSubscription(ctx, uid, chi.URLParam(r, "id"))
+	if err != nil {
 		writeInternalError(w, "delete subscription failed", err)
 		return
 	}
-	s.RollupCurrentMonth(r.Context())
+	if !deleted {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "subscription not found"})
+		return
+	}
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func (s *Server) handleRenewSubscription(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	id := chi.URLParam(r, "id")
-	sub, err := s.Store.GetSubscription(ctx, id)
+	sub, err := s.Store.GetSubscription(ctx, uid, id)
 	if err != nil {
 		writeInternalError(w, "get subscription failed", err)
 		return
@@ -221,9 +242,10 @@ func (s *Server) handleRenewSubscription(w http.ResponseWriter, r *http.Request)
 		writeInternalError(w, "update subscription failed", err)
 		return
 	}
-	baseCur, fxRate, baseAmt, fxSource := s.resolveBillFX(ctx, round2(paidAmt), sub.Currency, req.BaseCurrency, req.FXRate, req.BaseAmount, nil)
+	baseCur, fxRate, baseAmt, fxSource := s.resolveBillFX(ctx, uid, round2(paidAmt), sub.Currency, req.BaseCurrency, req.FXRate, req.BaseAmount, nil)
 
 	bill := &db.Bill{
+		UserID:         uid,
 		SubscriptionID: sub.ID,
 		Title:          sub.Name,
 		Vendor:         sub.Vendor,
@@ -247,13 +269,15 @@ func (s *Server) handleRenewSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if req.UpdateDefaultAmount {
-		s.RollupCurrentMonth(ctx)
+		s.RollupCurrentMonth(ctx, uid)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"subscription": sub, "bill": bill})
 }
 
 func (s *Server) handleExportSubscriptions(w http.ResponseWriter, r *http.Request) {
-	items, err := s.Store.ListSubscriptions(r.Context())
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	items, err := s.Store.ListSubscriptions(ctx, uid)
 	if err != nil {
 		writeInternalError(w, "export subscriptions failed", err)
 		return
@@ -315,18 +339,21 @@ func (s *Server) handleImportSubscriptions(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("import exceeds max %d items", maxImportSubscriptions)})
 		return
 	}
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	imported := 0
 	for i := range items {
 		sub := items[i]
 		sub.ID = ""
+		sub.UserID = uid
 		if strings.TrimSpace(sub.Name) == "" {
 			continue
 		}
-		if err := s.Store.CreateSubscription(r.Context(), &sub); err == nil {
+		if err := s.Store.CreateSubscription(ctx, &sub); err == nil {
 			imported++
 		}
 	}
-	s.RollupCurrentMonth(r.Context())
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]any{"imported": imported})
 }
 
@@ -391,6 +418,8 @@ func parseSubscriptionsCSV(raw string) ([]db.Subscription, error) {
 }
 
 func (s *Server) handleLLMParseSubscription(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req struct {
 		Text   string           `json:"text"`
 		Images []llm.ImageInput `json:"images"`
@@ -403,17 +432,17 @@ func (s *Server) handleLLMParseSubscription(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text or screenshot is required"})
 		return
 	}
-	cfg := s.GetLLMConfig(r.Context())
+	cfg := s.GetLLMConfig(ctx, uid)
 	if !cfg.Enabled || cfg.APIKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "LLM smart entry is not configured. Enable it in Settings -> LLM."})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "LLM smart entry is not configured. Enable it in Settings -> AI Smart Entry."})
 		return
 	}
 	if len(req.Images) > 0 && !cfg.SupportsVision {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Vision (multimodal) is disabled for the configured LLM. Enable it in Settings -> LLM."})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Vision (multimodal) is disabled for the configured LLM. Enable it in Settings -> AI Smart Entry."})
 		return
 	}
 	var existing []llm.ExistingSubscription
-	if subs, err := s.Store.ListSubscriptions(r.Context()); err == nil {
+	if subs, err := s.Store.ListSubscriptions(ctx, uid); err == nil {
 		for _, sub := range subs {
 			if strings.EqualFold(sub.Status, "retired") {
 				continue
@@ -431,7 +460,7 @@ func (s *Server) handleLLMParseSubscription(w http.ResponseWriter, r *http.Reque
 			})
 		}
 	}
-	parsed, err := llm.ParseSmartEntry(r.Context(), nil, cfg, req.Text, req.Images, existing, time.Now().UTC())
+	parsed, err := llm.ParseSmartEntry(ctx, nil, cfg, req.Text, req.Images, existing, time.Now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -441,35 +470,36 @@ func (s *Server) handleLLMParseSubscription(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	subs, _ := s.Store.ListSubscriptions(ctx)
-	allBills, _ := s.Store.ListBills(ctx, "")
-	doms, _ := s.Store.ListDomainRecords(ctx)
-	hist, _ := s.Store.ListMonthlySpendHistory(ctx, 24)
-	rules, _ := s.Store.ListAlertRules(ctx)
+	uid := auth.UserFromContext(ctx).ID
+	subs, _ := s.Store.ListSubscriptions(ctx, uid)
+	allBills, _ := s.Store.ListBills(ctx, uid, "")
+	doms, _ := s.Store.ListDomainRecords(ctx, uid)
+	hist, _ := s.Store.ListMonthlySpendHistory(ctx, uid, 24)
+	rules, _ := s.Store.ListAlertRules(ctx, uid)
 	rates, _ := s.Store.ListExchangeRates(ctx)
-	sources, _ := s.Store.ListDataSources(ctx)
+	sources, _ := s.Store.ListDataSources(ctx, uid)
 	maskedSources := make([]db.DataSource, 0, len(sources))
 	for _, ds := range sources {
 		maskedSources = append(maskedSources, s.maskSource(ds))
 	}
 
-	promCfg := s.GetPrometheusConfig(ctx)
+	promCfg := s.GetPrometheusConfig(ctx, uid)
 	promCfg.Password = ""
 	promCfg.BearerToken = ""
-	llmCfg := s.GetLLMConfig(ctx)
+	llmCfg := s.GetLLMConfig(ctx, uid)
 	llmCfg.APIKey = ""
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="redteabill-backup-%s.json"`, time.Now().UTC().Format("20060102")))
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"exported_at":           db.NowRFC3339(),
-		"base_currency":         s.GetBaseCurrency(ctx),
-		"monthly_budget":        s.GetMonthlyBudget(ctx),
+		"base_currency":         s.GetBaseCurrency(ctx, uid),
+		"monthly_budget":        s.GetMonthlyBudget(ctx, uid),
 		"redtea_unit_price_cny": round2(s.FX.RedTeaPriceCNY()),
-		"power_source_config":   s.GetPowerSourceConfig(ctx),
-		"traffic_source_config": s.GetTrafficSourceConfig(ctx),
+		"power_source_config":   s.GetPowerSourceConfig(ctx, uid),
+		"traffic_source_config": s.GetTrafficSourceConfig(ctx, uid),
 		"prometheus_config":     promCfg,
-		"electricity_tariff":    s.GetElectricityTariff(ctx),
+		"electricity_tariff":    s.GetElectricityTariff(ctx, uid),
 		"llm_config":            llmCfg,
 		"subscriptions":         subs,
 		"bills":                 allBills,

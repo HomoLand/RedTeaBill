@@ -35,7 +35,7 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 - **VPS 月流量（面板 + Prometheus）**
   原生对接 VirtFusion / Virtualizor 面板，小厂 VPS 可通过外部只读 Prometheus 补齐周期流量。支持双向、出站、入站和单边最大值四种计费方式。
 - **截图记账（VLM 智能录入）**
-  `Ctrl+V` 粘贴账单或付款截图），由 GPT-4o / Gemini / Qwen-VL 识别金额与优惠，匹配到已有订阅就追加账单，否则新建订阅。
+  `Ctrl+V` 粘贴账单或付款截图，由 GPT-4o / Gemini / Qwen-VL 识别金额与优惠，匹配到已有订阅就追加账单，否则新建订阅。
 - **域名到期、AI 额度与机房电费**
   支持注册商 API 与零密钥 RDAP 查询域名到期；聚合 OpenAI、OpenRouter、DeepSeek、硅基流动、Moonshot/Kimi 额度；内置单一/阶梯电价计算，插座断线时保持上次读数或按静态功率估算。
 - **全网页配置，单二进制部署**
@@ -113,12 +113,12 @@ make build
 | `ADMIN_USERNAME` | *（空）* | 可选预创建管理员用户名（留空则走网页初始化向导） |
 | `ADMIN_PASSWORD` | *（空）* | 可选预创建管理员密码 |
 | `COOKIE_SECURE` | `auto` | 会话 Cookie `Secure` 属性（`auto` \| `true` \| `false`） |
-| `METRICS_AUTH_MODE` | `none` | `/metrics` 鉴权模式（`none` \| `bearer`） |
-| `METRICS_BEARER_TOKEN` | *（空）* | `METRICS_AUTH_MODE=bearer` 时要求的令牌 |
+| `METRICS_AUTH_MODE` | `none` | 系统级 `/metrics` 鉴权模式（`none` \| `bearer`） |
+| `METRICS_BEARER_TOKEN` | *（空）* | `METRICS_AUTH_MODE=bearer` 时系统级 `/metrics` 要求的令牌 |
 | `SSO_MODE` | `disabled` | SSO 模式（`disabled` \| `header` \| `oidc`） |
 | `SSO_HEADER_USER` | `Remote-User` | ForwardAuth 用户名请求头 |
 | `SSO_HEADER_EMAIL` | `Remote-Email` | ForwardAuth 邮箱请求头 |
-| `SSO_TRUSTED_PROXIES` | `127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 允许透传代理与 ForwardAuth 请求头的 CIDR |
+| `SSO_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7` | 允许透传代理与 ForwardAuth 请求头的 CIDR（启用 `SSO_MODE=header` 时建议收窄为反向代理 IP/CIDR） |
 | `SYNC_TICK_SECONDS` | `60` | 调度器轮询间隔秒数（最小 `5`） |
 | `LOG_LEVEL` | `info` | 日志级别（`debug` \| `info` \| `warn` \| `error`） |
 | `DEMO_MODE` | `false` | 空库启动时注入示例演示数据 |
@@ -126,16 +126,22 @@ make build
 </details>
 
 <details>
-<summary>展开 Prometheus <code>/metrics</code> 指标与 OpenAPI 说明</summary>
+<summary>展开 Prometheus <code>/metrics</code> 与 <code>/api/v1/metrics</code> 指标与 OpenAPI 说明</summary>
 
 <br />
 
-| 指标分组 | 标签 | 说明 |
-| --- | --- | --- |
-| `finops_*` | `currency`, `category`, `name`, `vendor`, `node` | 月度支出与预算、均摊成本、续费倒计时、电费及 VPS 流量（含面板直连与 Prometheus） |
-| `cloud_*` | `provider`, `account`, `currency`, `category` | 云账号现金/赠金余额、本月 MTD 支出及数据源同步状态 |
-| `domain_*` | `domain`, `registrar` | 域名到期倒计时 |
-| `ai_credit_*` | `provider`, `account`, `currency` | AI API 剩余额度 |
+指标按职责拆分为两个独立端点以支持多用户隔离：
+
+- **系统级指标（`GET /metrics`）**：受 `METRICS_AUTH_MODE`（`none` / `bearer`）控制，仅暴露实例健康与聚合计数，不含任何用户的账单、账号、域名或密钥信息。
+- **用户级账单与额度指标（`GET /api/v1/metrics`）**：使用个人 API 令牌（`Authorization: Bearer rtb_...` 或 `X-API-Key`）、会话 Cookie 或可信反代 ForwardAuth 鉴权，严格只返回当前认证用户的数据。
+
+| 端点 | 指标分组 | 标签 | 说明 |
+| --- | --- | --- | --- |
+| `/metrics` | `redteabill_*` / `go_*` | `version`, `db_driver`, `status`, `role` | 版本与驱动信息、运行时间、数据库存活、用户/会话/令牌/数据源/汇率聚合计数与 Go 运行时指标 |
+| `/api/v1/metrics` | `finops_*` | `currency`, `category`, `name`, `vendor`, `node` | 月度支出与预算、均摊成本、续费倒计时、电费及 VPS 流量（含面板直连与 Prometheus） |
+| `/api/v1/metrics` | `cloud_*` | `provider`, `account`, `currency`, `category` | 云账号现金/赠金余额、本月 MTD 支出及数据源同步状态 |
+| `/api/v1/metrics` | `domain_*` | `domain`, `registrar` | 域名到期倒计时 |
+| `/api/v1/metrics` | `ai_credit_*` | `provider`, `account`, `currency` | AI API 剩余额度 |
 
 REST API 完整规范内嵌于 `/api/v1/openapi.yaml`（离线可用）；`/api/docs` 通过 CDN 加载 Swagger UI，方便在线调试。
 

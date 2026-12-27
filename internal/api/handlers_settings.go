@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -16,10 +18,11 @@ import (
 
 func (s *Server) handleGetGeneralSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	baseCur := s.GetBaseCurrency(ctx)
+	uid := auth.UserFromContext(ctx).ID
+	baseCur := s.GetBaseCurrency(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"base_currency":          baseCur,
-		"monthly_budget":         s.GetMonthlyBudget(ctx),
+		"monthly_budget":         s.GetMonthlyBudget(ctx, uid),
 		"redtea_unit_price_cny":  round2(s.FX.RedTeaPriceCNY()),
 		"redtea_rate_to_usd":     round4(s.FX.EffectiveRateToUSD("RTB")),
 		"redtea_unit_price_base": round4(s.FX.Convert(1, "RTB", baseCur)),
@@ -28,6 +31,8 @@ func (s *Server) handleGetGeneralSettings(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleUpdateGeneralSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	u := auth.UserFromContext(ctx)
+	uid := u.ID
 	var req struct {
 		BaseCurrency       string   `json:"base_currency"`
 		MonthlyBudget      *float64 `json:"monthly_budget"`
@@ -38,18 +43,31 @@ func (s *Server) handleUpdateGeneralSettings(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if cur := strings.ToUpper(strings.TrimSpace(req.BaseCurrency)); cur != "" {
-		_ = s.Store.SetSetting(ctx, "base_currency", cur, false)
-	}
-	if req.MonthlyBudget != nil && *req.MonthlyBudget >= 0 {
-		_ = s.Store.SetSetting(ctx, "monthly_budget", fmt.Sprintf("%.2f", *req.MonthlyBudget), false)
-	}
-	if req.RedTeaUnitPriceCNY != nil && *req.RedTeaUnitPriceCNY > 0 {
-		if err := s.FX.SetRedTeaPriceCNY(ctx, *req.RedTeaUnitPriceCNY); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		if err := s.Store.SetUserSetting(ctx, uid, "base_currency", cur, false); err != nil {
+			writeInternalError(w, "save base_currency failed", err)
 			return
 		}
 	}
-	s.RollupCurrentMonth(ctx)
+	if req.MonthlyBudget != nil && *req.MonthlyBudget >= 0 {
+		if err := s.Store.SetUserSetting(ctx, uid, "monthly_budget", fmt.Sprintf("%.2f", *req.MonthlyBudget), false); err != nil {
+			writeInternalError(w, "save monthly_budget failed", err)
+			return
+		}
+	}
+	if req.RedTeaUnitPriceCNY != nil {
+		if u.Role != "admin" {
+			if math.Abs(*req.RedTeaUnitPriceCNY-s.FX.RedTeaPriceCNY()) > 1e-6 {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin access required to update redtea_unit_price_cny"})
+				return
+			}
+		} else if *req.RedTeaUnitPriceCNY > 0 {
+			if err := s.FX.SetRedTeaPriceCNY(ctx, *req.RedTeaUnitPriceCNY); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+	}
+	s.RollupCurrentMonth(ctx, uid)
 	s.handleGetGeneralSettings(w, r)
 }
 
@@ -71,6 +89,8 @@ func (s *Server) handleSyncRates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOverrideRate(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req struct {
 		Currency       string   `json:"currency"`
 		ManualOverride *float64 `json:"manual_override"`
@@ -79,16 +99,18 @@ func (s *Server) handleOverrideRate(w http.ResponseWriter, r *http.Request) {
 		writeJSONDecodeError(w, err)
 		return
 	}
-	if err := s.FX.SetOverride(r.Context(), req.Currency, req.ManualOverride); err != nil {
+	if err := s.FX.SetOverride(ctx, req.Currency, req.ManualOverride); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.RollupCurrentMonth(r.Context())
+	s.RollupCurrentMonth(ctx, uid)
 	s.handleListRates(w, r)
 }
 
 func (s *Server) handleGetPrometheusSettings(w http.ResponseWriter, r *http.Request) {
-	cfg := s.GetPrometheusConfig(r.Context())
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	cfg := s.GetPrometheusConfig(ctx, uid)
 	cfg.Password = crypto.MaskSecret(cfg.Password)
 	cfg.BearerToken = crypto.MaskSecret(cfg.BearerToken)
 	writeJSON(w, http.StatusOK, cfg)
@@ -96,6 +118,7 @@ func (s *Server) handleGetPrometheusSettings(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req promcol.Config
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
@@ -107,7 +130,7 @@ func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	existing := s.GetPrometheusConfig(ctx)
+	existing := s.GetPrometheusConfig(ctx, uid)
 	secMap := crypto.MergeSecrets(map[string]string{
 		"password":     existing.Password,
 		"bearer_token": existing.BearerToken,
@@ -117,16 +140,30 @@ func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.R
 	})
 	req.Password = ""
 	req.BearerToken = ""
-	b, _ := json.Marshal(req)
-	_ = s.Store.SetSetting(ctx, "prometheus_config", string(b), false)
-	if enc, err := s.Cipher.EncryptMap(secMap); err == nil {
-		_ = s.Store.SetSetting(ctx, "prometheus_secrets", enc, true)
+	b, err := json.Marshal(req)
+	if err != nil {
+		writeInternalError(w, "marshal prometheus_config failed", err)
+		return
+	}
+	if err := s.Store.SetUserSetting(ctx, uid, "prometheus_config", string(b), false); err != nil {
+		writeInternalError(w, "save prometheus_config failed", err)
+		return
+	}
+	enc, err := s.Cipher.EncryptMap(secMap)
+	if err != nil {
+		writeInternalError(w, "encrypt prometheus_secrets failed", err)
+		return
+	}
+	if err := s.Store.SetUserSetting(ctx, uid, "prometheus_secrets", enc, true); err != nil {
+		writeInternalError(w, "save prometheus_secrets failed", err)
+		return
 	}
 	s.handleGetPrometheusSettings(w, r)
 }
 
 func (s *Server) handleTestPrometheusSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req promcol.Config
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
@@ -138,7 +175,13 @@ func (s *Server) handleTestPrometheusSettings(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	existing := s.GetPrometheusConfig(ctx)
+	existing := s.GetPrometheusConfig(ctx, uid)
+	reusePW := (req.Password == "" || crypto.IsMasked(req.Password)) && existing.Password != ""
+	reuseTok := (req.BearerToken == "" || crypto.IsMasked(req.BearerToken)) && existing.BearerToken != ""
+	if (reusePW || reuseTok) && strings.TrimSpace(req.URL) != "" && !sameURLOrigin(existing.URL, req.URL) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot send stored secrets to a different host"})
+		return
+	}
 	if req.Password == "" || crypto.IsMasked(req.Password) {
 		req.Password = existing.Password
 	}
@@ -156,11 +199,14 @@ func (s *Server) handleTestPrometheusSettings(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleGetPowerSourceSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.GetPowerSourceConfig(r.Context()))
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	writeJSON(w, http.StatusOK, s.GetPowerSourceConfig(ctx, uid))
 }
 
 func (s *Server) handleUpdatePowerSourceSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req promcol.PowerSourceConfig
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
@@ -178,14 +224,22 @@ func (s *Server) handleUpdatePowerSourceSettings(w http.ResponseWriter, r *http.
 	if strings.TrimSpace(req.PromQLExpr) == "" {
 		req.PromQLExpr = promcol.DefaultPowerSourceConfig().PromQLExpr
 	}
-	b, _ := json.Marshal(req)
-	_ = s.Store.SetSetting(ctx, "power_source_config", string(b), false)
-	s.RollupCurrentMonth(ctx)
+	b, err := json.Marshal(req)
+	if err != nil {
+		writeInternalError(w, "marshal power_source_config failed", err)
+		return
+	}
+	if err := s.Store.SetUserSetting(ctx, uid, "power_source_config", string(b), false); err != nil {
+		writeInternalError(w, "save power_source_config failed", err)
+		return
+	}
+	s.RollupCurrentMonth(ctx, uid)
 	s.handleGetPowerSourceSettings(w, r)
 }
 
 func (s *Server) handleTestPowerSourceSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req struct {
 		PromQLExpr string `json:"promql_expr"`
 	}
@@ -195,14 +249,14 @@ func (s *Server) handleTestPowerSourceSettings(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	promCfg := s.GetPrometheusConfig(ctx)
+	promCfg := s.GetPrometheusConfig(ctx, uid)
 	if !promCfg.Enabled || strings.TrimSpace(promCfg.URL) == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "prometheus connection is not enabled or URL is empty"})
 		return
 	}
 	expr := strings.TrimSpace(req.PromQLExpr)
 	if expr == "" {
-		expr = s.GetPowerSourceConfig(ctx).PromQLExpr
+		expr = s.GetPowerSourceConfig(ctx, uid).PromQLExpr
 	}
 	start := time.Now()
 	val, found, err := promcol.NewClient(promCfg).QueryScalarOptional(ctx, expr)
@@ -211,10 +265,10 @@ func (s *Server) handleTestPowerSourceSettings(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "latency_ms": latency, "error": err.Error()})
 		return
 	}
-	baseCur := s.GetBaseCurrency(ctx)
+	baseCur := s.GetBaseCurrency(ctx, uid)
 	estCost := 0.0
 	if found && val > 0 {
-		tariff := s.GetElectricityTariff(ctx)
+		tariff := s.GetElectricityTariff(ctx, uid)
 		costNative, _ := promcol.CalculateElectricityCost(val, tariff)
 		estCost = round2(s.FX.Convert(costNative, tariff.Currency, baseCur))
 	}
@@ -229,11 +283,14 @@ func (s *Server) handleTestPowerSourceSettings(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleGetTrafficSourceSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.GetTrafficSourceConfig(r.Context()))
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	writeJSON(w, http.StatusOK, s.GetTrafficSourceConfig(ctx, uid))
 }
 
 func (s *Server) handleUpdateTrafficSourceSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req promcol.TrafficSourceConfig
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
@@ -252,16 +309,27 @@ func (s *Server) handleUpdateTrafficSourceSettings(w http.ResponseWriter, r *htt
 	if strings.TrimSpace(req.VPSRXExpr) == "" {
 		req.VPSRXExpr = def.VPSRXExpr
 	}
-	b, _ := json.Marshal(req)
-	_ = s.Store.SetSetting(ctx, "traffic_source_config", string(b), false)
+	b, err := json.Marshal(req)
+	if err != nil {
+		writeInternalError(w, "marshal traffic_source_config failed", err)
+		return
+	}
+	if err := s.Store.SetUserSetting(ctx, uid, "traffic_source_config", string(b), false); err != nil {
+		writeInternalError(w, "save traffic_source_config failed", err)
+		return
+	}
 	s.handleGetTrafficSourceSettings(w, r)
 }
 
 func (s *Server) handleGetElectricitySettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.GetElectricityTariff(r.Context()))
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	writeJSON(w, http.StatusOK, s.GetElectricityTariff(ctx, uid))
 }
 
 func (s *Server) handleUpdateElectricitySettings(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var t promcol.ElectricityTariff
 	if err := readJSON(w, r, &t); err != nil {
 		writeJSONDecodeError(w, err)
@@ -271,22 +339,32 @@ func (s *Server) handleUpdateElectricitySettings(w http.ResponseWriter, r *http.
 		t.Mode = "tiered"
 	}
 	if t.Currency == "" {
-		t.Currency = s.GetBaseCurrency(r.Context())
+		t.Currency = s.GetBaseCurrency(ctx, uid)
 	}
-	b, _ := json.Marshal(t)
-	_ = s.Store.SetSetting(r.Context(), "electricity_tariff", string(b), false)
-	s.RollupCurrentMonth(r.Context())
+	b, err := json.Marshal(t)
+	if err != nil {
+		writeInternalError(w, "marshal electricity_tariff failed", err)
+		return
+	}
+	if err := s.Store.SetUserSetting(ctx, uid, "electricity_tariff", string(b), false); err != nil {
+		writeInternalError(w, "save electricity_tariff failed", err)
+		return
+	}
+	s.RollupCurrentMonth(ctx, uid)
 	s.handleGetElectricitySettings(w, r)
 }
 
 func (s *Server) handleGetLLMSettings(w http.ResponseWriter, r *http.Request) {
-	cfg := s.GetLLMConfig(r.Context())
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	cfg := s.GetLLMConfig(ctx, uid)
 	cfg.APIKey = crypto.MaskSecret(cfg.APIKey)
 	writeJSON(w, http.StatusOK, cfg)
 }
 
 func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req llm.Config
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
@@ -300,18 +378,31 @@ func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request)
 	}
 	req.SourceID = strings.TrimSpace(req.SourceID)
 	if req.SourceID != "" {
-		if _, err := s.resolveLLMSourceKey(ctx, req.SourceID); err != nil {
+		if _, err := s.resolveLLMSourceKey(ctx, uid, req.SourceID); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 	}
 	apiKey := strings.TrimSpace(req.APIKey)
 	req.APIKey = ""
-	b, _ := json.Marshal(req)
-	_ = s.Store.SetSetting(ctx, "llm_config", string(b), false)
+	b, err := json.Marshal(req)
+	if err != nil {
+		writeInternalError(w, "marshal llm_config failed", err)
+		return
+	}
+	if err := s.Store.SetUserSetting(ctx, uid, "llm_config", string(b), false); err != nil {
+		writeInternalError(w, "save llm_config failed", err)
+		return
+	}
 	if req.SourceID == "" && apiKey != "" && !crypto.IsMasked(apiKey) {
-		if enc, err := s.Cipher.EncryptString(apiKey); err == nil {
-			_ = s.Store.SetSetting(ctx, "llm_api_key", enc, true)
+		enc, err := s.Cipher.EncryptString(apiKey)
+		if err != nil {
+			writeInternalError(w, "encrypt llm_api_key failed", err)
+			return
+		}
+		if err := s.Store.SetUserSetting(ctx, uid, "llm_api_key", enc, true); err != nil {
+			writeInternalError(w, "save llm_api_key failed", err)
+			return
 		}
 	}
 	s.handleGetLLMSettings(w, r)
@@ -319,6 +410,7 @@ func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleTestLLMSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req llm.Config
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
@@ -332,15 +424,19 @@ func (s *Server) handleTestLLMSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	req.SourceID = strings.TrimSpace(req.SourceID)
 	if req.SourceID != "" {
-		key, err := s.resolveLLMSourceKey(ctx, req.SourceID)
+		key, err := s.resolveLLMSourceKey(ctx, uid, req.SourceID)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		req.APIKey = key
 	} else if req.APIKey == "" || crypto.IsMasked(req.APIKey) {
-		existing := s.GetLLMConfig(ctx)
+		existing := s.GetLLMConfig(ctx, uid)
 		if strings.TrimSpace(existing.SourceID) == "" {
+			if existing.APIKey != "" && strings.TrimSpace(req.BaseURL) != "" && !sameURLOrigin(existing.BaseURL, req.BaseURL) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot send stored secrets to a different host"})
+				return
+			}
 			req.APIKey = existing.APIKey
 		}
 	}
@@ -376,6 +472,10 @@ func (s *Server) handleUpdateAuthSettings(w http.ResponseWriter, r *http.Request
 	}
 	if req.SSO != nil {
 		if err := s.Auth.SaveSSOConfig(ctx, *req.SSO); err != nil {
+			if errors.Is(err, auth.ErrInvalidConfig) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
 			writeInternalError(w, "save sso settings failed", err)
 			return
 		}

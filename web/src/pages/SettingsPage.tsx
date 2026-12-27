@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Shield, Sparkles, Coins, Cloud, Bell } from 'lucide-react'
 import { api } from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
@@ -25,17 +25,31 @@ import type {
   PowerSourceSettings,
   PrometheusSettings,
   TrafficSourceSettings,
+  UserItem,
 } from './settings/types'
 
 export const SettingsPage: React.FC<{
   lang: Lang
+  currentUser: { id: string; username: string; email?: string; role: string; has_password?: boolean } | null
+  hasPassword?: boolean
   activeSection: SettingsSection
   onSectionChange: (section: SettingsSection) => void
   refreshTick: number
   onChanged: () => void
   onToast?: ToastFn
-}> = ({ lang, activeSection, onSectionChange, refreshTick, onChanged, onToast }) => {
+}> = ({
+  lang,
+  currentUser,
+  hasPassword = true,
+  activeSection,
+  onSectionChange,
+  refreshTick,
+  onChanged,
+  onToast,
+}) => {
   const { t } = createTranslator(lang)
+  const isAdmin = currentUser?.role === 'admin'
+  const reqIdRef = useRef(0)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [hydrated, setHydrated] = useState(false)
@@ -77,9 +91,10 @@ export const SettingsPage: React.FC<{
     source_id: '',
   })
   const [authCfg, setAuthCfg] = useState<AuthSettings>({
-    sso: { mode: 'disabled' },
+    sso: { mode: 'disabled', auto_register: false },
     metrics: { mode: 'none', bearer_token: '' },
   })
+  const [users, setUsers] = useState<UserItem[]>([])
   const [tokens, setTokens] = useState<APITokenItem[]>([])
 
   const notify = (
@@ -90,10 +105,11 @@ export const SettingsPage: React.FC<{
   }
 
   const loadAll = async () => {
+    const reqId = ++reqIdRef.current
     setLoading(true)
     setLoadError('')
     try {
-      const [g, r, s, p, pw, tr, el, l, a, tok] = await Promise.all([
+      const [g, r, s, p, pw, tr, el, l, tok, a, u] = await Promise.all([
         api('/api/v1/settings/general'),
         api('/api/v1/currency/rates'),
         api('/api/v1/sources'),
@@ -102,9 +118,11 @@ export const SettingsPage: React.FC<{
         api('/api/v1/settings/traffic-source'),
         api('/api/v1/settings/electricity'),
         api('/api/v1/settings/llm'),
-        api('/api/v1/settings/auth'),
         api('/api/v1/tokens'),
+        isAdmin ? api('/api/v1/settings/auth') : Promise.resolve(null),
+        isAdmin ? api('/api/v1/users') : Promise.resolve(null),
       ])
+      if (reqId !== reqIdRef.current) return
       setGeneral(g)
       setRates(r.items || [])
       setSources(s.items || [])
@@ -113,21 +131,36 @@ export const SettingsPage: React.FC<{
       if (tr) setTrafficCfg(tr)
       setTariff(el || null)
       setLlmCfg(l)
-      setAuthCfg(a)
       setTokens(tok.items || [])
+      if (isAdmin && a) {
+        setAuthCfg(a)
+      } else if (!isAdmin) {
+        setAuthCfg({
+          sso: { mode: 'disabled', auto_register: false },
+          metrics: { mode: 'none', bearer_token: '' },
+        })
+      }
+      if (isAdmin && u) {
+        setUsers(u.items || [])
+      } else if (!isAdmin) {
+        setUsers([])
+      }
       setHydrated(true)
     } catch (e: any) {
+      if (reqId !== reqIdRef.current) return
       const msg = e.message || t('settings.loadFailed')
       setLoadError(msg)
       notify(msg, 'error')
     } finally {
-      setLoading(false)
+      if (reqId === reqIdRef.current) {
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
     loadAll()
-  }, [refreshTick])
+  }, [refreshTick, isAdmin])
 
   const aiSources = useMemo(
     () => sources.filter((s) => String(s.category || '').toLowerCase() === 'ai'),
@@ -182,6 +215,7 @@ export const SettingsPage: React.FC<{
             <div className="space-y-5">
               <GeneralTab
                 lang={lang}
+                isAdmin={isAdmin}
                 general={general}
                 setGeneral={setGeneral}
                 onSaved={async () => {
@@ -192,6 +226,7 @@ export const SettingsPage: React.FC<{
               />
               <FXTab
                 lang={lang}
+                isAdmin={isAdmin}
                 rates={rates}
                 setRates={setRates}
                 onChanged={onChanged}
@@ -256,10 +291,16 @@ export const SettingsPage: React.FC<{
           {activeSection === 'auth' && (
             <SecurityTab
               lang={lang}
+              isAdmin={isAdmin}
+              hasPassword={hasPassword}
+              currentUserId={currentUser?.id || ''}
+              users={users}
+              setUsers={setUsers}
               authCfg={authCfg}
               setAuthCfg={setAuthCfg}
               tokens={tokens}
               setTokens={setTokens}
+              onPasswordUpdated={onChanged}
               notify={notify}
             />
           )}

@@ -2,9 +2,14 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 )
+
+type sqlExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
 
 type migration struct {
 	version    int
@@ -243,6 +248,87 @@ var migrations = []migration{
 			`ALTER TABLE panel_traffic_snapshots ADD COLUMN traffic_mode TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		version: 3,
+		statements: []string{
+			`ALTER TABLE users ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1`,
+			`CREATE TABLE IF NOT EXISTS user_settings (
+				user_id TEXT NOT NULL,
+				key TEXT NOT NULL,
+				value_text TEXT NOT NULL DEFAULT '',
+				is_secret INTEGER NOT NULL DEFAULT 0,
+				updated_at TEXT NOT NULL,
+				PRIMARY KEY (user_id, key),
+				FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+			)`,
+			`ALTER TABLE data_sources ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE cloud_snapshots ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE ai_credit_snapshots ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE subscriptions ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE bills ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE vps_traffic_snapshots ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE panel_traffic_snapshots ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE notification_channels ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE alert_logs ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE domain_records_v3 (
+				id TEXT PRIMARY KEY,
+				user_id TEXT NOT NULL DEFAULT '',
+				source_id TEXT NOT NULL DEFAULT '',
+				domain TEXT NOT NULL,
+				registrar TEXT NOT NULL DEFAULT '',
+				expires_at TEXT NOT NULL DEFAULT '',
+				auto_renew INTEGER NOT NULL DEFAULT 0,
+				status_json TEXT NOT NULL DEFAULT '[]',
+				source_type TEXT NOT NULL DEFAULT 'rdap',
+				synced_at TEXT NOT NULL,
+				UNIQUE (user_id, domain)
+			)`,
+			`INSERT INTO domain_records_v3 (id, user_id, source_id, domain, registrar, expires_at, auto_renew, status_json, source_type, synced_at)
+				SELECT id, '', source_id, domain, registrar, expires_at, auto_renew, status_json, source_type, synced_at FROM domain_records`,
+			`DROP TABLE domain_records`,
+			`ALTER TABLE domain_records_v3 RENAME TO domain_records`,
+			`CREATE INDEX IF NOT EXISTS idx_domain_records_user ON domain_records(user_id, expires_at, domain)`,
+			`CREATE TABLE monthly_spend_history_v3 (
+				user_id TEXT NOT NULL DEFAULT '',
+				month TEXT NOT NULL,
+				currency TEXT NOT NULL DEFAULT 'CNY',
+				fixed_amount REAL NOT NULL DEFAULT 0,
+				cloud_amount REAL NOT NULL DEFAULT 0,
+				electricity_amount REAL NOT NULL DEFAULT 0,
+				total_amount REAL NOT NULL DEFAULT 0,
+				updated_at TEXT NOT NULL,
+				PRIMARY KEY (user_id, month)
+			)`,
+			`INSERT INTO monthly_spend_history_v3 (user_id, month, currency, fixed_amount, cloud_amount, electricity_amount, total_amount, updated_at)
+				SELECT '', month, currency, fixed_amount, cloud_amount, electricity_amount, total_amount, updated_at FROM monthly_spend_history`,
+			`DROP TABLE monthly_spend_history`,
+			`ALTER TABLE monthly_spend_history_v3 RENAME TO monthly_spend_history`,
+			`CREATE TABLE alert_rules_v3 (
+				id TEXT PRIMARY KEY,
+				user_id TEXT NOT NULL DEFAULT '',
+				rule_type TEXT NOT NULL,
+				enabled INTEGER NOT NULL DEFAULT 1,
+				threshold_json TEXT NOT NULL DEFAULT '{}',
+				updated_at TEXT NOT NULL,
+				UNIQUE (user_id, rule_type)
+			)`,
+			`INSERT INTO alert_rules_v3 (id, user_id, rule_type, enabled, threshold_json, updated_at)
+				SELECT id, '', rule_type, enabled, threshold_json, updated_at FROM alert_rules`,
+			`DROP TABLE alert_rules`,
+			`ALTER TABLE alert_rules_v3 RENAME TO alert_rules`,
+			`DROP INDEX IF EXISTS idx_alert_dedup`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_dedup ON alert_logs(user_id, rule_type, entity_key, dedup_date, channel_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_data_sources_user ON data_sources(user_id, category, provider)`,
+			`CREATE INDEX IF NOT EXISTS idx_cloud_snapshots_user ON cloud_snapshots(user_id, source_id, synced_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_ai_snapshots_user ON ai_credit_snapshots(user_id, source_id, synced_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id, external_ref)`,
+			`CREATE INDEX IF NOT EXISTS idx_bills_user ON bills(user_id, paid_date DESC, created_at DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_vps_traffic_user ON vps_traffic_snapshots(user_id, subscription_id, synced_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_panel_traffic_user ON panel_traffic_snapshots(user_id, percent_used DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_channels_user ON notification_channels(user_id, created_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_alert_logs_user ON alert_logs(user_id, created_at DESC)`,
+		},
+	},
 }
 
 // Migrate applies all pending schema migrations and seeds default alert rules.
@@ -267,43 +353,151 @@ func (d *DB) Migrate(ctx context.Context) error {
 		}
 		applied[v] = true
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate schema_migrations: %w", err)
+	}
 	_ = rows.Close()
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	appliedV3 := false
 	for _, m := range migrations {
 		if applied[m.version] {
 			continue
 		}
+		tx, err := d.SQL.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin migration v%d tx: %w", m.version, err)
+		}
 		for _, stmt := range m.statements {
-			if _, err := d.Exec(ctx, stmt); err != nil {
+			if _, err := tx.ExecContext(ctx, d.Rebind(stmt)); err != nil {
+				_ = tx.Rollback()
 				return fmt.Errorf("migration v%d statement failed: %w\nSQL: %s", m.version, err, stmt)
 			}
 		}
-		if _, err := d.Exec(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, m.version, now); err != nil {
+		if _, err := tx.ExecContext(ctx, d.Rebind(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`), m.version, now); err != nil {
+			_ = tx.Rollback()
 			return fmt.Errorf("record migration v%d: %w", m.version, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration v%d: %w", m.version, err)
+		}
+		if m.version == 3 {
+			appliedV3 = true
 		}
 	}
 
-	// Seed default alert rules idempotently.
+	// Backfill legacy single-tenant rows once when v3 is newly applied.
+	if !appliedV3 {
+		return nil
+	}
+	var primaryUID string
+	err = d.QueryRow(ctx, `SELECT id FROM users ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`).Scan(&primaryUID)
+	if err == nil && primaryUID != "" {
+		tenantTables := []string{
+			"data_sources",
+			"cloud_snapshots",
+			"domain_records",
+			"ai_credit_snapshots",
+			"subscriptions",
+			"bills",
+			"vps_traffic_snapshots",
+			"panel_traffic_snapshots",
+			"monthly_spend_history",
+			"notification_channels",
+			"alert_rules",
+			"alert_logs",
+		}
+		for _, tbl := range tenantTables {
+			if _, err := d.Exec(ctx, fmt.Sprintf(`UPDATE %s SET user_id = ? WHERE user_id = ''`, tbl), primaryUID); err != nil {
+				return fmt.Errorf("backfill %s user_id: %w", tbl, err)
+			}
+		}
+
+		tenantSettingKeys := []string{
+			"base_currency",
+			"monthly_budget",
+			"prometheus_config",
+			"prometheus_secrets",
+			"power_source_config",
+			"traffic_source_config",
+			"electricity_tariff",
+			"llm_config",
+			"llm_api_key",
+			"last_good_electricity",
+		}
+		for _, key := range tenantSettingKeys {
+			if _, err := d.Exec(ctx, `INSERT INTO user_settings (user_id, key, value_text, is_secret, updated_at)
+				SELECT ?, key, value_text, is_secret, updated_at FROM settings WHERE key = ?
+				ON CONFLICT (user_id, key) DO NOTHING`, primaryUID, key); err != nil {
+				return fmt.Errorf("migrate setting %s: %w", key, err)
+			}
+			if _, err := d.Exec(ctx, `DELETE FROM settings WHERE key = ?`, key); err != nil {
+				return fmt.Errorf("delete migrated global setting %s: %w", key, err)
+			}
+		}
+
+		uRows, err := d.Query(ctx, `SELECT id FROM users`)
+		if err != nil {
+			return fmt.Errorf("query users for alert rules: %w", err)
+		}
+		var userIDs []string
+		for uRows.Next() {
+			var uid string
+			if err := uRows.Scan(&uid); err != nil {
+				_ = uRows.Close()
+				return err
+			}
+			userIDs = append(userIDs, uid)
+		}
+		_ = uRows.Close()
+		for _, uid := range userIDs {
+			if err := d.EnsureUserAlertRules(ctx, uid); err != nil {
+				return err
+			}
+		}
+	} else {
+		if _, err := d.Exec(ctx, `DELETE FROM alert_rules WHERE user_id = ''`); err != nil {
+			return fmt.Errorf("clean orphan alert rules: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// EnsureUserAlertRules seeds default alert rules idempotently for one user.
+func (d *DB) EnsureUserAlertRules(ctx context.Context, userID string) error {
+	return d.ensureUserAlertRulesExec(ctx, d.SQL, userID)
+}
+
+func (d *DB) ensureUserAlertRulesTx(ctx context.Context, tx *sql.Tx, userID string) error {
+	return d.ensureUserAlertRulesExec(ctx, tx, userID)
+}
+
+func (d *DB) ensureUserAlertRulesExec(ctx context.Context, exec sqlExecutor, userID string) error {
+	if userID == "" {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	defaults := []struct {
-		id        string
+		suffix    string
 		ruleType  string
 		threshold string
 	}{
-		{"rule-expiry", "expiry_reminder", `{"days":[30,7,1]}`},
-		{"rule-cloud-bal", "cloud_low_balance", `{"min_balance":100}`},
-		{"rule-ai-bal", "ai_low_balance", `{"min_balance":30}`},
-		{"rule-budget", "monthly_budget_exceeded", `{"percent":100}`},
-		{"rule-sync-fail", "sync_failure", `{"consecutive_failures":3}`},
-		{"rule-vps-traffic", "vps_traffic_high", `{"percent":85}`},
+		{"expiry", "expiry_reminder", `{"days":[30,7,1]}`},
+		{"cloud-bal", "cloud_low_balance", `{"min_balance":100}`},
+		{"ai-bal", "ai_low_balance", `{"min_balance":30}`},
+		{"budget", "monthly_budget_exceeded", `{"percent":100}`},
+		{"sync-fail", "sync_failure", `{"consecutive_failures":3}`},
+		{"vps-traffic", "vps_traffic_high", `{"percent":85}`},
 	}
 	for _, r := range defaults {
-		if _, err := d.Exec(ctx, `INSERT INTO alert_rules (id, rule_type, enabled, threshold_json, updated_at)
-			VALUES (?, ?, 1, ?, ?)
-			ON CONFLICT (rule_type) DO NOTHING`, r.id, r.ruleType, r.threshold, now); err != nil {
-			return fmt.Errorf("seed alert rule %s: %w", r.ruleType, err)
+		id := fmt.Sprintf("rule-%s-%s", userID, r.suffix)
+		if _, err := exec.ExecContext(ctx, d.Rebind(`INSERT INTO alert_rules (id, user_id, rule_type, enabled, threshold_json, updated_at)
+			VALUES (?, ?, ?, 1, ?, ?)
+			ON CONFLICT (user_id, rule_type) DO NOTHING`), id, userID, r.ruleType, r.threshold, now); err != nil {
+			return fmt.Errorf("seed alert rule %s for user %s: %w", r.ruleType, userID, err)
 		}
 	}
-
 	return nil
 }

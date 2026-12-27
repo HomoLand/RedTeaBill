@@ -4,12 +4,14 @@ import {
   FluentSelect,
   FluentInfoBar,
   FluentBadge,
+  FluentToggle,
   ConfirmDialog,
 } from '../../components/FluentUI'
 import { SectionCard, FormField, SegmentedControl } from '../../components/PagePrimitives'
+import { UsersCard } from './UsersCard'
 import { api } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
-import type { APITokenItem, AuthSettings, NotifyFn } from './types'
+import type { APITokenItem, AuthSettings, NotifyFn, UserItem } from './types'
 
 function generateSecureToken(byteLen = 24): string {
   const bytes = new Uint8Array(byteLen)
@@ -20,23 +22,36 @@ function generateSecureToken(byteLen = 24): string {
 
 interface SecurityTabProps {
   lang: Lang
+  isAdmin: boolean
+  hasPassword?: boolean
+  currentUserId: string
+  users: UserItem[]
+  setUsers: React.Dispatch<React.SetStateAction<UserItem[]>>
   authCfg: AuthSettings
   setAuthCfg: React.Dispatch<React.SetStateAction<AuthSettings>>
   tokens: APITokenItem[]
   setTokens: React.Dispatch<React.SetStateAction<APITokenItem[]>>
+  onPasswordUpdated?: () => void
   notify: NotifyFn
 }
 
 export const SecurityTab: React.FC<SecurityTabProps> = ({
   lang,
+  isAdmin,
+  hasPassword = true,
+  currentUserId,
+  users,
+  setUsers,
   authCfg,
   setAuthCfg,
   tokens,
   setTokens,
+  onPasswordUpdated,
   notify,
 }) => {
   const { t } = createTranslator(lang)
   const [snippetTab, setSnippetTab] = useState<'scrape' | 'servicemonitor'>('scrape')
+  const [userSnippetTab, setUserSnippetTab] = useState<'scrape' | 'servicemonitor'>('scrape')
   const [newTokName, setNewTokName] = useState('')
   const [issuedToken, setIssuedToken] = useState('')
   const [revokeTarget, setRevokeTarget] = useState<APITokenItem | null>(null)
@@ -127,6 +142,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       })
       setPwForm({ current_password: '', new_password: '' })
       notify(t('settings.security.pwUpdated'), 'success')
+      onPasswordUpdated?.()
     } catch (err: any) {
       notify(err.message || t('settings.security.pwUpdateFailed'), 'error')
     }
@@ -139,10 +155,16 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
       : 'http'
   const hostHint =
     typeof window !== 'undefined' ? window.location.host : 'redteabill.example.com'
+  const autoCallbackUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/v1/auth/oidc/callback`
+      : 'https://redteabill.example.com/api/v1/auth/oidc/callback'
+  const effectiveCallbackUrl =
+    (authCfg.sso?.oidc_redirect_url || '').trim() || autoCallbackUrl
 
   const scrapeConfigYaml = isBearerMetrics
     ? `scrape_configs:
-  - job_name: redteabill
+  - job_name: redteabill-system
     metrics_path: /metrics
     scheme: ${scheme}
     authorization:
@@ -151,7 +173,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
     static_configs:
       - targets: ["${hostHint}"]`
     : `scrape_configs:
-  - job_name: redteabill
+  - job_name: redteabill-system
     metrics_path: /metrics
     scheme: ${scheme}
     static_configs:
@@ -161,11 +183,12 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
     ? `apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: redteabill
+  name: redteabill-system
+  namespace: redteabill
 spec:
   selector:
     matchLabels:
-      app: redteabill
+      app.kubernetes.io/name: redteabill
   endpoints:
     - port: http
       path: /metrics
@@ -173,28 +196,84 @@ spec:
       authorization:
         type: Bearer
         credentials:
-          name: redteabill-metrics-secret
-          key: token`
+          name: redteabill-secret
+          key: METRICS_BEARER_TOKEN`
     : `apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: redteabill
+  name: redteabill-system
+  namespace: redteabill
 spec:
   selector:
     matchLabels:
-      app: redteabill
+      app.kubernetes.io/name: redteabill
   endpoints:
     - port: http
       path: /metrics
       interval: 60s`
 
+  const userScrapeConfigYaml = `scrape_configs:
+  - job_name: redteabill-user
+    metrics_path: /api/v1/metrics
+    scheme: ${scheme}
+    authorization:
+      type: Bearer
+      credentials: "<YOUR_PERSONAL_API_TOKEN>"
+    static_configs:
+      - targets: ["${hostHint}"]`
+
+  const userServiceMonitorYaml = `apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: redteabill-user-metrics
+  namespace: redteabill
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redteabill
+  endpoints:
+    - port: http
+      path: /api/v1/metrics
+      interval: 60s
+      authorization:
+        type: Bearer
+        credentials:
+          name: redteabill-user-token
+          key: token`
+
   return (
     <div className="space-y-5">
-      {/* Card 1: SSO & Metrics */}
+      {isAdmin && (
+        <UsersCard
+          lang={lang}
+          currentUserId={currentUserId}
+          users={users}
+          setUsers={setUsers}
+          notify={notify}
+        />
+      )}
+
+      {/* Card 2: SSO & Metrics (Admin only) */}
+      {isAdmin && (
       <SectionCard
         icon={Shield}
         title={t('settings.security.title')}
         subtitle={t('settings.security.subtitle')}
+        action={
+          <a
+            href="/metrics"
+            target="_blank"
+            rel="noreferrer"
+            title={
+              isBearerMetrics
+                ? t('settings.security.metricsBearerLinkTitle')
+                : undefined
+            }
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
+          >
+            <ExternalLink className="w-3.5 h-3.5" /> /metrics
+          </a>
+        }
         bodyClassName="space-y-5 text-xs"
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -238,7 +317,20 @@ spec:
                   }
                 />
               </FormField>
-              <FormField label={t('settings.security.trustedProxies')}>
+              <FormField label={t('settings.security.headerEmail')}>
+                <input
+                  className="input !h-9 !min-h-0"
+                  placeholder="Remote-Email"
+                  value={authCfg.sso?.header_email || ''}
+                  onChange={(e) =>
+                    setAuthCfg({
+                      ...authCfg,
+                      sso: { ...authCfg.sso, header_email: e.target.value },
+                    })
+                  }
+                />
+              </FormField>
+              <FormField className="sm:col-span-2" label={t('settings.security.trustedProxies')}>
                 <input
                   className="input !h-9 !min-h-0 font-mono text-[11px]"
                   value={authCfg.sso?.trusted_proxies || ''}
@@ -295,7 +387,11 @@ spec:
                 <input
                   className="input !h-9 !min-h-0"
                   type="password"
-                  placeholder={t('settings.security.secretKeep')}
+                  placeholder={
+                    String(authCfg.sso?.oidc_client_secret || '').includes('****')
+                      ? t('settings.security.secretKeep')
+                      : t('settings.security.secretEmpty')
+                  }
                   value={authCfg.sso?.oidc_client_secret || ''}
                   onChange={(e) =>
                     setAuthCfg({
@@ -305,6 +401,70 @@ spec:
                   }
                 />
               </FormField>
+              <FormField
+                className="sm:col-span-2"
+                label={t('settings.security.oidcRedirectUrl')}
+                hint={t('settings.security.oidcRedirectHint')}
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    className="input !h-9 !min-h-0 font-mono text-[11px] flex-1 min-w-0"
+                    placeholder={autoCallbackUrl}
+                    value={authCfg.sso?.oidc_redirect_url || ''}
+                    onChange={(e) =>
+                      setAuthCfg({
+                        ...authCfg,
+                        sso: { ...authCfg.sso, oidc_redirect_url: e.target.value },
+                      })
+                    }
+                  />
+                  <button
+                    type="button"
+                    onClick={() => copyText(effectiveCallbackUrl, 'Redirect URI')}
+                    className="btn-secondary !h-9 !w-9 !min-h-0 !p-0 justify-center shrink-0"
+                    title={t('settings.security.oidcCopyRedirect')}
+                    aria-label={t('settings.security.oidcCopyRedirect')}
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </FormField>
+              <FormField className="sm:col-span-2" label={t('settings.security.oidcScopes')}>
+                <input
+                  className="input !h-9 !min-h-0 font-mono text-[11px]"
+                  placeholder="openid profile email"
+                  value={authCfg.sso?.oidc_scopes || ''}
+                  onChange={(e) =>
+                    setAuthCfg({
+                      ...authCfg,
+                      sso: { ...authCfg.sso, oidc_scopes: e.target.value },
+                    })
+                  }
+                />
+              </FormField>
+            </div>
+          )}
+
+          {(authCfg.sso?.mode === 'header' || authCfg.sso?.mode === 'oidc') && (
+            <div className="sm:col-span-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 p-4 space-y-3">
+              <FluentToggle
+                checked={Boolean(authCfg.sso?.auto_register)}
+                onChange={(checked) =>
+                  setAuthCfg({
+                    ...authCfg,
+                    sso: { ...authCfg.sso, auto_register: checked },
+                  })
+                }
+                label={t('settings.security.autoRegisterLabel')}
+                description={t('settings.security.autoRegisterHint')}
+              />
+              {authCfg.sso?.auto_register && (
+                <FluentInfoBar
+                  intent="warning"
+                  title={t('settings.security.autoRegisterWarnTitle')}
+                  message={t('settings.security.autoRegisterWarning')}
+                />
+              )}
             </div>
           )}
 
@@ -317,7 +477,11 @@ spec:
                 <input
                   className="input !h-9 !min-h-0 font-mono text-[11px] flex-1 min-w-0"
                   type="password"
-                  placeholder={t('settings.security.secretKeep')}
+                  placeholder={
+                    String(authCfg.metrics?.bearer_token || '').includes('****')
+                      ? t('settings.security.secretKeep')
+                      : t('settings.security.secretEmpty')
+                  }
                   value={authCfg.metrics?.bearer_token || ''}
                   onChange={(e) =>
                     setAuthCfg({
@@ -375,7 +539,7 @@ spec:
               onClick={() =>
                 copyText(
                   snippetTab === 'scrape' ? scrapeConfigYaml : serviceMonitorYaml,
-                  snippetTab
+                  snippetTab === 'scrape' ? 'system scrape_config' : 'system ServiceMonitor'
                 )
               }
               className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
@@ -401,27 +565,42 @@ spec:
           </button>
         </div>
       </SectionCard>
+      )}
 
-      {/* Card 2: Change Local Password */}
+      {/* Card 3: Change / Set Local Password */}
       <form onSubmit={changePassword}>
         <SectionCard
           icon={Lock}
-          title={t('settings.security.pwTitle')}
-          subtitle={t('settings.security.pwSubtitle')}
+          title={
+            hasPassword
+              ? t('settings.security.pwTitle')
+              : t('settings.security.pwSetTitle')
+          }
+          subtitle={
+            hasPassword
+              ? t('settings.security.pwSubtitle')
+              : t('settings.security.pwSetSubtitle')
+          }
           bodyClassName="text-xs"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-4 items-end">
-            <FormField label={t('settings.security.pwCurrent')}>
-              <input
-                className="input !h-9 !min-h-0"
-                type="password"
-                placeholder={t('settings.security.pwCurrentPlaceholder')}
-                value={pwForm.current_password}
-                onChange={(e) =>
-                  setPwForm({ ...pwForm, current_password: e.target.value })
-                }
-              />
-            </FormField>
+          <div
+            className={`grid grid-cols-1 ${
+              hasPassword ? 'sm:grid-cols-[1fr_1fr_auto]' : 'sm:grid-cols-[1fr_auto]'
+            } gap-4 items-end`}
+          >
+            {hasPassword && (
+              <FormField label={t('settings.security.pwCurrent')}>
+                <input
+                  className="input !h-9 !min-h-0"
+                  type="password"
+                  placeholder={t('settings.security.pwCurrentPlaceholder')}
+                  value={pwForm.current_password}
+                  onChange={(e) =>
+                    setPwForm({ ...pwForm, current_password: e.target.value })
+                  }
+                />
+              </FormField>
+            )}
             <FormField label={t('settings.security.pwNew')}>
               <input
                 className="input !h-9 !min-h-0"
@@ -439,7 +618,9 @@ spec:
               type="submit"
               className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs whitespace-nowrap w-full sm:w-auto"
             >
-              {t('settings.security.pwUpdateBtn')}
+              {hasPassword
+                ? t('settings.security.pwUpdateBtn')
+                : t('settings.security.pwSetBtn')}
             </button>
           </div>
         </SectionCard>
@@ -461,12 +642,12 @@ spec:
               <ExternalLink className="w-3.5 h-3.5" /> {t('settings.security.openApiDocs')}
             </a>
             <a
-              href="/metrics"
+              href="/api/v1/metrics"
               target="_blank"
               rel="noreferrer"
               className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
             >
-              /metrics
+              <ExternalLink className="w-3.5 h-3.5" /> /api/v1/metrics
             </a>
           </>
         }
@@ -534,7 +715,7 @@ spec:
                   <button
                     type="button"
                     onClick={() => setRevokeTarget(tok)}
-                    className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-500 hover:!bg-red-500/10 shrink-0"
+                    className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10 shrink-0"
                     title={t('settings.security.revokeTitle')}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -544,6 +725,44 @@ spec:
             ))}
           </div>
         )}
+
+        {/* Per-user billing & quota Prometheus scrape snippet */}
+        <div className="rounded-lg border border-[var(--border)] overflow-hidden bg-[var(--surface-solid)]">
+          <div className="px-4 py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="font-semibold text-xs text-[var(--text)]">
+                {t('settings.security.userMetricsSnippetTitle')}
+              </span>
+              <SegmentedControl
+                size="sm"
+                value={userSnippetTab}
+                onChange={setUserSnippetTab}
+                items={[
+                  { value: 'scrape', label: 'scrape_config' },
+                  { value: 'servicemonitor', label: 'ServiceMonitor' },
+                ]}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                copyText(
+                  userSnippetTab === 'scrape' ? userScrapeConfigYaml : userServiceMonitorYaml,
+                  userSnippetTab === 'scrape' ? 'user scrape_config' : 'user ServiceMonitor'
+                )
+              }
+              className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
+            >
+              <Copy className="w-3 h-3" /> {t('settings.security.copyYaml')}
+            </button>
+          </div>
+          <div className="px-4 pt-3 text-[11px] text-[var(--text-muted)]">
+            {t('settings.security.userMetricsSnippetHint')}
+          </div>
+          <pre className="p-4 pt-2.5 text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">
+            {userSnippetTab === 'scrape' ? userScrapeConfigYaml : userServiceMonitorYaml}
+          </pre>
+        </div>
       </SectionCard>
 
       <ConfirmDialog

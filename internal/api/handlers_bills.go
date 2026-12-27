@@ -8,22 +8,24 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/HomoLand/RedTeaBill/internal/auth"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 )
 
 func (s *Server) handleListBills(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	subFilter := strings.TrimSpace(r.URL.Query().Get("subscription_id"))
 	monthFilter := strings.TrimSpace(r.URL.Query().Get("month"))
 	catFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 
-	raw, err := s.Store.ListBills(ctx, subFilter)
+	raw, err := s.Store.ListBills(ctx, uid, subFilter)
 	if err != nil {
 		writeInternalError(w, "list bills failed", err)
 		return
 	}
-	baseCur := s.GetBaseCurrency(ctx)
+	baseCur := s.GetBaseCurrency(ctx, uid)
 	curMonth := time.Now().UTC().Format("2006-01")
 
 	out := make([]db.Bill, 0, len(raw))
@@ -55,7 +57,7 @@ func (s *Server) handleListBills(w http.ResponseWriter, r *http.Request) {
 	}
 
 	monthPendingEstimate := 0.0
-	if subs, err := s.Store.ListSubscriptions(ctx); err == nil {
+	if subs, err := s.Store.ListSubscriptions(ctx, uid); err == nil {
 		for _, sub := range subs {
 			if sub.Status != "active" || !strings.HasPrefix(sub.NextRenewalDate, curMonth) {
 				continue
@@ -82,6 +84,7 @@ func (s *Server) handleListBills(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	var req struct {
 		db.Bill
 		FXRate     *float64 `json:"fx_rate"`
@@ -93,28 +96,36 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 	}
 	b := req.Bill
 	b.ID = ""
+	b.UserID = uid
 	b.SubscriptionID = strings.TrimSpace(b.SubscriptionID)
 	if b.SubscriptionID != "" {
-		if sub, err := s.Store.GetSubscription(ctx, b.SubscriptionID); err == nil && sub != nil {
-			if strings.TrimSpace(b.Title) == "" {
-				b.Title = sub.Name
-			}
-			if strings.TrimSpace(b.Vendor) == "" {
-				b.Vendor = sub.Vendor
-			}
-			if strings.TrimSpace(b.Category) == "" {
-				b.Category = sub.Category
-			}
-			if strings.TrimSpace(b.Currency) == "" {
-				b.Currency = sub.Currency
-			}
+		sub, err := s.Store.GetSubscription(ctx, uid, b.SubscriptionID)
+		if err != nil {
+			writeInternalError(w, "lookup subscription failed", err)
+			return
+		}
+		if sub == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "referenced subscription not found"})
+			return
+		}
+		if strings.TrimSpace(b.Title) == "" {
+			b.Title = sub.Name
+		}
+		if strings.TrimSpace(b.Vendor) == "" {
+			b.Vendor = sub.Vendor
+		}
+		if strings.TrimSpace(b.Category) == "" {
+			b.Category = sub.Category
+		}
+		if strings.TrimSpace(b.Currency) == "" {
+			b.Currency = sub.Currency
 		}
 	}
 	if strings.TrimSpace(b.Title) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title is required"})
 		return
 	}
-	baseCur := s.GetBaseCurrency(ctx)
+	baseCur := s.GetBaseCurrency(ctx, uid)
 	b.Currency = strings.ToUpper(strings.TrimSpace(b.Currency))
 	if b.Currency == "" {
 		b.Currency = baseCur
@@ -137,7 +148,7 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 	if b.UsageKWh < 0 {
 		b.UsageKWh = 0
 	}
-	resolvedBaseCur, fxRate, baseAmt, fxSource := s.resolveBillFX(ctx, b.PaidAmount, b.Currency, b.BaseCurrency, req.FXRate, req.BaseAmount, nil)
+	resolvedBaseCur, fxRate, baseAmt, fxSource := s.resolveBillFX(ctx, uid, b.PaidAmount, b.Currency, b.BaseCurrency, req.FXRate, req.BaseAmount, nil)
 	b.BaseCurrency = resolvedBaseCur
 	b.FXRate = fxRate
 	b.BaseAmount = baseAmt
@@ -147,15 +158,16 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.EqualFold(b.Category, "electricity") {
-		s.RollupCurrentMonth(ctx)
+		s.RollupCurrentMonth(ctx, uid)
 	}
 	writeJSON(w, http.StatusCreated, b)
 }
 
 func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	id := chi.URLParam(r, "id")
-	existing, err := s.Store.GetBill(ctx, id)
+	existing, err := s.Store.GetBill(ctx, uid, id)
 	if err != nil {
 		writeInternalError(w, "get bill failed", err)
 		return
@@ -175,6 +187,19 @@ func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 	}
 	b := req.Bill
 	b.ID = id
+	b.UserID = uid
+	b.SubscriptionID = strings.TrimSpace(b.SubscriptionID)
+	if b.SubscriptionID != "" {
+		sub, err := s.Store.GetSubscription(ctx, uid, b.SubscriptionID)
+		if err != nil {
+			writeInternalError(w, "lookup subscription failed", err)
+			return
+		}
+		if sub == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "referenced subscription not found"})
+			return
+		}
+	}
 	b.Currency = strings.ToUpper(strings.TrimSpace(b.Currency))
 	if b.Currency == "" {
 		b.Currency = existing.Currency
@@ -191,7 +216,7 @@ func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 	if b.UsageKWh < 0 {
 		b.UsageKWh = 0
 	}
-	resolvedBaseCur, fxRate, baseAmt, fxSource := s.resolveBillFX(ctx, b.PaidAmount, b.Currency, b.BaseCurrency, req.FXRate, req.BaseAmount, existing)
+	resolvedBaseCur, fxRate, baseAmt, fxSource := s.resolveBillFX(ctx, uid, b.PaidAmount, b.Currency, b.BaseCurrency, req.FXRate, req.BaseAmount, existing)
 	b.BaseCurrency = resolvedBaseCur
 	b.FXRate = fxRate
 	b.BaseAmount = baseAmt
@@ -201,25 +226,30 @@ func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.EqualFold(existing.Category, "electricity") || strings.EqualFold(b.Category, "electricity") {
-		s.RollupCurrentMonth(ctx)
+		s.RollupCurrentMonth(ctx, uid)
 	}
 	writeJSON(w, http.StatusOK, b)
 }
 
 func (s *Server) handleDeleteBill(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
 	id := chi.URLParam(r, "id")
-	existing, err := s.Store.GetBill(ctx, id)
+	existing, err := s.Store.GetBill(ctx, uid, id)
 	if err != nil {
 		writeInternalError(w, "get bill failed", err)
 		return
 	}
-	if err := s.Store.DeleteBill(ctx, id); err != nil {
+	if existing == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "bill not found"})
+		return
+	}
+	if _, err := s.Store.DeleteBill(ctx, uid, id); err != nil {
 		writeInternalError(w, "delete bill failed", err)
 		return
 	}
-	if existing != nil && strings.EqualFold(existing.Category, "electricity") {
-		s.RollupCurrentMonth(ctx)
+	if strings.EqualFold(existing.Category, "electricity") {
+		s.RollupCurrentMonth(ctx, uid)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
