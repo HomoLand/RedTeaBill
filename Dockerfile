@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1
+
 # Stage 1: Build React SPA
 FROM --platform=$BUILDPLATFORM node:26-alpine AS web-builder
 WORKDIR /src/web
@@ -9,18 +11,19 @@ RUN pnpm exec tsc --noEmit && pnpm run build
 
 # Stage 2: Build static Go binary (embeds web/dist)
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+ARG TARGETOS
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/redteabill ./cmd/redteabill
+RUN GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} CGO_ENABLED=0 \
+    go build -trimpath -ldflags="-s -w" -o /out/redteabill ./cmd/redteabill \
+    && go version -m /out/redteabill | grep -q "GOARCH=${TARGETARCH:-amd64}"
 
 # Stage 3: Prepare non-root writable directories for distroless
-FROM alpine:3.25 AS rootfs-prep
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS rootfs-prep
 RUN mkdir -p /rootfs/data /rootfs/tmp && chown -R 65532:65532 /rootfs/data /rootfs/tmp && chmod 0700 /rootfs/data
 
 # Stage 4: Minimal nonroot runtime (Kubernetes restricted PSS compliant)

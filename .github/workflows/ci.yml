@@ -25,6 +25,12 @@ jobs:
         run: go vet ./...
       - name: Run unit & integration tests
         run: go test -race -v -count=1 ./...
+      - name: Verify cross-compile (linux/amd64 & linux/arm64)
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/redteabill-amd64 ./cmd/redteabill
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/redteabill-arm64 ./cmd/redteabill
+          file /tmp/redteabill-amd64 | grep -q 'x86-64'
+          file /tmp/redteabill-arm64 | grep -q 'ARM aarch64'
 
   frontend:
     name: React Frontend (typecheck & build)
@@ -80,6 +86,7 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
       - name: Build multi-arch image
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -89,3 +96,17 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+      - name: Verify multi-arch manifest (linux/amd64 & linux/arm64)
+        if: github.event_name != 'pull_request'
+        run: |
+          IMAGE_NAME="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          INDEX_REF="ghcr.io/${IMAGE_NAME}@${{ steps.build.outputs.digest }}"
+          INDEX_JSON="$(docker buildx imagetools inspect --raw "$INDEX_REF")"
+          AMD64_DIGEST="$(echo "$INDEX_JSON" | jq -r '.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest' | head -n1)"
+          ARM64_DIGEST="$(echo "$INDEX_JSON" | jq -r '.manifests[] | select(.platform.os=="linux" and .platform.architecture=="arm64") | .digest' | head -n1)"
+          test -n "$AMD64_DIGEST" && test -n "$ARM64_DIGEST"
+          AMD64_BIN="$(docker buildx imagetools inspect --raw "ghcr.io/${IMAGE_NAME}@${AMD64_DIGEST}" | jq -r '.layers | max_by(.size).digest')"
+          ARM64_BIN="$(docker buildx imagetools inspect --raw "ghcr.io/${IMAGE_NAME}@${ARM64_DIGEST}" | jq -r '.layers | max_by(.size).digest')"
+          echo "linux/amd64 binary layer: $AMD64_BIN"
+          echo "linux/arm64 binary layer: $ARM64_BIN"
+          test -n "$AMD64_BIN" && test -n "$ARM64_BIN" && test "$AMD64_BIN" != "$ARM64_BIN"
