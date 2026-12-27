@@ -301,7 +301,7 @@ paths:
           description: Import count
   /api/v1/llm/parse-subscription:
     post:
-      summary: Context-aware multimodal LLM smart entry routing existing matches to add_bill and new items to create_subscription
+      summary: Context-aware multimodal LLM smart entry returning one or more items routed across create_subscription, create_subscription_and_bill, add_bill, and update_subscription
       requestBody:
         required: true
         content:
@@ -325,7 +325,7 @@ paths:
                         description: Base64-encoded raster image (max 5 MiB decoded)
       responses:
         "200":
-          description: Parsed smart-entry draft with action (create_subscription or add_bill), optional matched_subscription, and bill discount fields
+          description: ParsedEntryResult containing summary and items array, each with action (create_subscription, create_subscription_and_bill, add_bill, or update_subscription), optional matched_subscription, and subscription/bill fields
         "400":
           description: Empty input, invalid image, or vision disabled (supports_vision=false)
   /api/v1/settings/prometheus:

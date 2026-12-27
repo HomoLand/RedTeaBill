@@ -1,23 +1,18 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, Sparkles, ChevronDown, ChevronUp, ImagePlus, X } from 'lucide-react'
-import { api, fmtBytes, fmtMoney, formatCloudVendor } from '../../lib/api'
+import { api, fmtBytes } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import {
   FluentStepper,
   FluentInfoBar,
   FluentBadge,
-  FluentSelect,
-  FluentToggle,
   type ToastFn,
 } from '../../components/FluentUI'
-import { FormField, SegmentedControl } from '../../components/PagePrimitives'
 import {
-  createEmptySubForm,
-  round2,
-  todayISO,
   type BillFormState,
-  type LLMParseResult,
+  type LLMDraftItem,
+  type LLMParseResponse,
   type SubFormState,
   type SubscriptionItem,
 } from './types'
@@ -27,6 +22,16 @@ import {
   prepareImageAttachment,
   type AttachedImage,
 } from './imageUtils'
+import {
+  buildBillPayload,
+  buildDraftItems,
+  buildSubCreatePayload,
+  buildSubUpdatePayload,
+  draftToBillFormPreset,
+  draftToSubFormPreset,
+  normalizeKey,
+} from './llmDraftUtils'
+import { LLMDraftCard } from './LLMDraftCard'
 
 interface LLMEntryModalProps {
   lang: Lang
@@ -60,24 +65,18 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
-  const [result, setResult] = useState<LLMParseResult | null>(null)
+  const [rawResult, setRawResult] = useState<LLMParseResponse | null>(null)
+  const [drafts, setDrafts] = useState<LLMDraftItem[]>([])
   const [step, setStep] = useState<'input' | 'review'>('input')
   const [showRaw, setShowRaw] = useState(false)
-  const [action, setAction] = useState<'create_subscription' | 'add_bill'>('create_subscription')
-  const [matchedSubId, setMatchedSubId] = useState('standalone')
-  const [advanceRenewal, setAdvanceRenewal] = useState(false)
-  const [updateDefault, setUpdateDefault] = useState(false)
 
   useEffect(() => {
     if (!open) return
     setErr('')
-    setResult(null)
+    setRawResult(null)
+    setDrafts([])
     setShowRaw(false)
     setStep('input')
-    setAction('create_subscription')
-    setMatchedSubId('standalone')
-    setAdvanceRenewal(false)
-    setUpdateDefault(false)
     setImages([])
     setDragOver(false)
     setSupportsVision(true)
@@ -165,31 +164,46 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
     setImages((prev) => prev.filter((img) => img.id !== id))
   }
 
+  const updateDraft = (localId: string, patch: Partial<LLMDraftItem>) => {
+    setDrafts((prev) =>
+      prev.map((d) => (d.localId === localId ? { ...d, ...patch } : d)),
+    )
+  }
+
   const runParse = async () => {
     setBusy(true)
     setErr('')
-    setResult(null)
+    setRawResult(null)
+    setDrafts([])
     setShowRaw(false)
     try {
       const body: Record<string, any> = { text }
       if (images.length > 0) {
         body.images = images.map(({ mime_type, data }) => ({ mime_type, data }))
       }
-      const res = await api<LLMParseResult>('/api/v1/llm/parse-subscription', {
+      const res = await api<LLMParseResponse>('/api/v1/llm/parse-subscription', {
         method: 'POST',
         body: JSON.stringify(body),
       })
-      const routedAction = res?.action === 'add_bill' ? 'add_bill' : 'create_subscription'
-      const mId = res?.matched_subscription_id || 'standalone'
-      setResult(res)
-      setAction(routedAction)
-      setMatchedSubId(mId)
-      setAdvanceRenewal(
-        typeof res?.advance_renewal === 'boolean' ? res.advance_renewal : mId !== 'standalone',
-      )
-      setUpdateDefault(Boolean(res?.update_default_amount))
+      const built = buildDraftItems(res, items, baseCur, lang, t)
+      setRawResult(res)
+      setDrafts(built)
       setStep('review')
-      onToast?.(routedAction === 'add_bill' ? t('subs.llm.routedBill') : t('subs.llm.routedSub'), 'success')
+
+      if (built.length > 1) {
+        onToast?.(t('subs.llm.routedMulti', { count: built.length }), 'success')
+      } else if (built.length === 1) {
+        const act = built[0].action
+        const toastKey =
+          act === 'add_bill'
+            ? 'subs.llm.routedBill'
+            : act === 'create_subscription_and_bill'
+              ? 'subs.llm.routedSubAndBill'
+              : act === 'update_subscription'
+                ? 'subs.llm.routedUpdate'
+                : 'subs.llm.routedSub'
+        onToast?.(t(toastKey), 'success')
+      }
     } catch (e: any) {
       setErr(e.message || t('subs.llm.parseFailed'))
     } finally {
@@ -197,156 +211,234 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
     }
   }
 
-  const resolveBillDraft = () => {
-    const linked =
-      matchedSubId !== 'standalone'
-        ? items.find((it) => it.id === matchedSubId) || result?.matched_subscription || null
-        : null
-    const rawList = Number(result?.list_amount)
-    const rawPaid = Number(result?.paid_amount)
-    const rawAmt = Number(result?.amount)
-    const rawDisc = Number(result?.discount_amount)
-    const listAmt =
-      rawList > 0
-        ? rawList
-        : linked && Number(linked.amount) > 0
-        ? Number(linked.amount)
-        : rawPaid > 0
-        ? rawPaid
-        : rawAmt > 0
-        ? rawAmt
-        : 0
-    const paidAmt =
-      rawPaid > 0
-        ? rawPaid
-        : rawAmt > 0
-        ? rawAmt
-        : Math.max(0, round2(listAmt - (rawDisc > 0 ? rawDisc : 0)))
-    const discAmt = rawDisc > 0 ? rawDisc : listAmt > paidAmt ? round2(listAmt - paidAmt) : 0
-    const usageKWh = Number(result?.usage_kwh) > 0 ? Number(result?.usage_kwh) : 0
-    return {
-      subscription_id: matchedSubId !== 'standalone' ? matchedSubId : '',
-      title: String(result?.name || linked?.name || '').trim(),
-      vendor: String(result?.vendor || linked?.vendor || '').trim(),
-      category: result?.category || linked?.category || 'other',
-      currency: result?.currency || linked?.currency || baseCur,
-      list_amount: listAmt,
-      discount_amount: discAmt,
-      paid_amount: paidAmt,
-      usage_kwh: usageKWh,
-      paid_date: result?.paid_date || todayISO(),
-      period_start: result?.period_start || '',
-      period_end: result?.period_end || '',
-      promo_note: String(result?.promo_note || '').trim(),
-      notes: String(result?.notes || '').trim(),
-    }
-  }
-
-  const handleApplyToForm = () => {
-    if (!result) return
+  const openFullFormForDraft = (draft: LLMDraftItem) => {
     onClose()
-    if (action === 'add_bill') {
-      const draft = resolveBillDraft()
-      onEditBill({
-        subscription_id: draft.subscription_id,
-        title: draft.title,
-        vendor: draft.vendor,
-        category: draft.category,
-        currency: draft.currency,
-        list_amount: String(draft.list_amount),
-        discount_amount: String(draft.discount_amount),
-        paid_amount: String(draft.paid_amount),
-        usage_kwh: draft.usage_kwh > 0 ? String(draft.usage_kwh) : '',
-        paid_date: draft.paid_date,
-        period_start: draft.period_start,
-        period_end: draft.period_end,
-        promo_note: draft.promo_note,
-        notes: draft.notes,
-      })
-      return
+    if (draft.action === 'add_bill') {
+      onEditBill(draftToBillFormPreset(draft, items))
+    } else {
+      onEditSub(draftToSubFormPreset(draft))
     }
-    onEditSub({
-      ...result,
-      tagsText: Array.isArray(result.tags) ? result.tags.join(', ') : '',
-    })
   }
 
-  const handleSaveDirectly = async () => {
-    if (!result) return
-    if (action === 'add_bill') {
-      const draft = resolveBillDraft()
-      if (!draft.title && !draft.subscription_id) {
-        onToast?.(t('subs.llm.billTitleRequired'), 'warning')
+  const handleSaveSelected = async () => {
+    const targets = drafts.filter((d) => d.selected && d.execStatus !== 'saved')
+    if (targets.length === 0) return
+
+    setSaving(true)
+    const createdByKey = new Map<string, string>()
+    let createdSubs = 0
+    let updatedSubs = 0
+    let loggedBills = 0
+    let failedCount = 0
+    let anySaved = false
+
+    const applyPatch = (localId: string, patch: Partial<LLMDraftItem>) => {
+      setDrafts((prev) =>
+        prev.map((d) => (d.localId === localId ? { ...d, ...patch } : d)),
+      )
+    }
+
+    const pass1 = targets.filter(
+      (d) => d.action === 'create_subscription' || d.action === 'create_subscription_and_bill',
+    )
+    const pass2 = targets.filter((d) => d.action === 'update_subscription')
+    const pass3 = targets.filter((d) => d.action === 'add_bill')
+
+    try {
+      // Pass 1: create_subscription & create_subscription_and_bill
+      for (const d of pass1) {
+        const name = d.name.trim()
+        if (!name) {
+          failedCount++
+          applyPatch(d.localId, {
+            execStatus: 'error',
+            execError: t('subs.llm.subNameRequired'),
+            expanded: true,
+          })
+          continue
+        }
+        try {
+          const created = await api<SubscriptionItem>('/api/v1/subscriptions', {
+            method: 'POST',
+            body: JSON.stringify(buildSubCreatePayload(d)),
+          })
+          createdSubs++
+          anySaved = true
+          const createdId = created?.id || ''
+          if (createdId) {
+            createdByKey.set(normalizeKey(name), createdId)
+          }
+
+          if (d.action === 'create_subscription_and_bill') {
+            try {
+              const billPayload = buildBillPayload(d, items, createdId)
+              if (!billPayload.title) billPayload.title = name
+              await api('/api/v1/bills', {
+                method: 'POST',
+                body: JSON.stringify(billPayload),
+              })
+              loggedBills++
+              applyPatch(d.localId, {
+                execStatus: 'saved',
+                execError: undefined,
+                savedSubId: createdId,
+                expanded: false,
+              })
+            } catch (billErr: any) {
+              // Convert draft to add_bill linked to created sub so retry won't duplicate the subscription
+              failedCount++
+              applyPatch(d.localId, {
+                action: 'add_bill',
+                matchedSubId: createdId || 'standalone',
+                advanceRenewal: false,
+                updateDefault: false,
+                savedSubId: createdId,
+                execStatus: 'error',
+                execError: t('subs.llm.subCreatedBillFailed', {
+                  err: billErr?.message || t('subs.llm.billSaveFailed'),
+                }),
+                expanded: true,
+              })
+            }
+          } else {
+            applyPatch(d.localId, {
+              execStatus: 'saved',
+              execError: undefined,
+              savedSubId: createdId,
+              expanded: false,
+            })
+          }
+        } catch (subErr: any) {
+          failedCount++
+          applyPatch(d.localId, {
+            execStatus: 'error',
+            execError: subErr?.message || t('subs.saveFailed'),
+            expanded: true,
+          })
+        }
+      }
+
+      // Pass 2: update_subscription
+      for (const d of pass2) {
+        const existing =
+          d.matchedSubId !== 'standalone'
+            ? items.find((it) => it.id === d.matchedSubId) || null
+            : null
+        if (!existing) {
+          failedCount++
+          applyPatch(d.localId, {
+            execStatus: 'error',
+            execError: t('subs.llm.updateSubRequired'),
+            expanded: true,
+          })
+          continue
+        }
+        try {
+          await api(`/api/v1/subscriptions/${existing.id}`, {
+            method: 'PUT',
+            body: JSON.stringify(buildSubUpdatePayload(d, existing)),
+          })
+          updatedSubs++
+          anySaved = true
+          applyPatch(d.localId, {
+            execStatus: 'saved',
+            execError: undefined,
+            expanded: false,
+          })
+        } catch (updErr: any) {
+          failedCount++
+          applyPatch(d.localId, {
+            execStatus: 'error',
+            execError: updErr?.message || t('subs.saveFailed'),
+            expanded: true,
+          })
+        }
+      }
+
+      // Pass 3: add_bill (auto-links standalone bill to a same-batch newly created sub if name matches)
+      for (const d of pass3) {
+        let effectiveSubId = d.matchedSubId !== 'standalone' ? d.matchedSubId : ''
+        if (!effectiveSubId && d.name.trim()) {
+          const sameBatchId = createdByKey.get(normalizeKey(d.name))
+          if (sameBatchId) effectiveSubId = sameBatchId
+        }
+        const billPayload = buildBillPayload(d, items, effectiveSubId)
+        if (!billPayload.title && !billPayload.subscription_id) {
+          failedCount++
+          applyPatch(d.localId, {
+            execStatus: 'error',
+            execError: t('subs.llm.billTitleRequired'),
+            expanded: true,
+          })
+          continue
+        }
+        try {
+          const isExistingLinked =
+            Boolean(billPayload.subscription_id) &&
+            items.some((it) => it.id === billPayload.subscription_id)
+          if (isExistingLinked && d.advanceRenewal) {
+            await api<any>(`/api/v1/subscriptions/${billPayload.subscription_id}/renew`, {
+              method: 'POST',
+              body: JSON.stringify({
+                list_amount: billPayload.list_amount,
+                discount_amount: billPayload.discount_amount,
+                paid_amount: billPayload.paid_amount,
+                paid_date: billPayload.paid_date,
+                promo_note: billPayload.promo_note,
+                notes: billPayload.notes,
+                update_default_amount: d.updateDefault,
+              }),
+            })
+          } else {
+            await api('/api/v1/bills', {
+              method: 'POST',
+              body: JSON.stringify(billPayload),
+            })
+          }
+          loggedBills++
+          anySaved = true
+          applyPatch(d.localId, {
+            execStatus: 'saved',
+            execError: undefined,
+            expanded: false,
+          })
+        } catch (billErr: any) {
+          failedCount++
+          applyPatch(d.localId, {
+            execStatus: 'error',
+            execError: billErr?.message || t('subs.llm.billSaveFailed'),
+            expanded: true,
+          })
+        }
+      }
+
+      const targetTab: 'plans' | 'bills' =
+        loggedBills > 0 && createdSubs === 0 && updatedSubs === 0 ? 'bills' : 'plans'
+
+      if (failedCount > 0) {
+        onToast?.(
+          t('subs.llm.batchPartial', {
+            done: createdSubs + updatedSubs + loggedBills,
+            failed: failedCount,
+          }),
+          'warning',
+        )
+        if (anySaved) {
+          await onSaved(targetTab)
+        }
         return
       }
-      setSaving(true)
-      try {
-        if (draft.subscription_id && advanceRenewal) {
-          const res = await api<any>(`/api/v1/subscriptions/${draft.subscription_id}/renew`, {
-            method: 'POST',
-            body: JSON.stringify({
-              list_amount: draft.list_amount,
-              discount_amount: draft.discount_amount,
-              paid_amount: draft.paid_amount,
-              paid_date: draft.paid_date,
-              promo_note: draft.promo_note,
-              notes: draft.notes,
-              update_default_amount: updateDefault,
-            }),
-          })
-          const newDate = res?.subscription?.next_renewal_date || t('subs.renewUpdated')
-          onToast?.(t('subs.llm.billSavedRenewed', { title: draft.title, date: newDate }), 'success')
-        } else {
-          await api('/api/v1/bills', {
-            method: 'POST',
-            body: JSON.stringify(draft),
-          })
-          onToast?.(t('subs.llm.billSaved', { title: draft.title }), 'success')
-        }
-        setText('')
-        setImages([])
-        onClose()
-        await onSaved('bills')
-      } catch (e: any) {
-        onToast?.(e.message || t('subs.llm.billSaveFailed'), 'error')
-      } finally {
-        setSaving(false)
-      }
-      return
-    }
 
-    const name = String(result.name || '').trim()
-    if (!name) {
-      onToast?.(t('subs.llm.subNameRequired'), 'warning')
-      return
-    }
-    setSaving(true)
-    try {
-      const defaults = createEmptySubForm()
-      const payload = {
-        ...defaults,
-        ...result,
-        name,
-        amount: Number(result.amount) || 0,
-        custom_cycle_months: Number(result.custom_cycle_months) || 1,
-        traffic_quota_gb: Number(result.traffic_quota_gb) || 0,
-        traffic_reset_day: Number(result.traffic_reset_day) || 1,
-        tags: Array.isArray(result.tags)
-          ? result.tags.map((s) => String(s).trim()).filter(Boolean)
-          : [],
-      }
-      delete (payload as any).tagsText
-      await api('/api/v1/subscriptions', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })
-      onToast?.(t('subs.llm.subSaved', { name }), 'success')
+      const parts: string[] = []
+      if (createdSubs > 0) parts.push(t('subs.llm.batchSummaryCreateSub', { count: createdSubs }))
+      if (updatedSubs > 0) parts.push(t('subs.llm.batchSummaryUpdateSub', { count: updatedSubs }))
+      if (loggedBills > 0) parts.push(t('subs.llm.batchSummaryBills', { count: loggedBills }))
+      onToast?.(t('subs.llm.batchDone', { detail: parts.join(' · ') }), 'success')
+
       setText('')
       setImages([])
       onClose()
-      await onSaved('plans')
-    } catch (e: any) {
-      onToast?.(e.message || t('subs.saveFailed'), 'error')
+      await onSaved(targetTab)
     } finally {
       setSaving(false)
     }
@@ -354,50 +446,46 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
 
   const canParse = !busy && (text.trim().length > 0 || images.length > 0)
 
-  const subPreviewFields = result
-    ? [
-        { label: t('subs.llm.preview.name'), value: result.name },
-        { label: t('subs.llm.preview.vendor'), value: result.vendor ? formatCloudVendor(result.vendor, lang) : result.vendor },
-        {
-          label: t('subs.llm.preview.category'),
-          value: result.category ? t(`cat_${result.category}`) : undefined,
-        },
-        {
-          label: t('subs.llm.preview.amount'),
-          value:
-            result.amount !== undefined
-              ? fmtMoney(Number(result.amount) || 0, result.currency || 'USD', lang)
-              : undefined,
-        },
-        {
-          label: t('subs.llm.preview.cycle'),
-          value: result.billing_cycle
-            ? `${t(`cyc_${result.billing_cycle}`)}${
-                result.billing_cycle === 'custom' && result.custom_cycle_months
-                  ? ` (${result.custom_cycle_months}m)`
-                  : ''
-              }`
-            : undefined,
-        },
-        { label: t('subs.llm.preview.nextRenewal'), value: result.next_renewal_date },
-        { label: t('subs.llm.preview.linkedEntity'), value: result.linked_entity },
-        {
-          label: t('subs.llm.preview.trafficQuota'),
-          value:
-            result.traffic_quota_gb && result.traffic_quota_gb > 0
-              ? t('subs.llm.preview.trafficReset', {
-                  gb: result.traffic_quota_gb,
-                  day: result.traffic_reset_day || 1,
-                })
-              : undefined,
-        },
-      ].filter((f) => f.value !== undefined && f.value !== null && String(f.value).trim() !== '')
-    : []
+  const unsavedDrafts = useMemo(
+    () => drafts.filter((d) => d.execStatus !== 'saved'),
+    [drafts],
+  )
+  const selectedDrafts = useMemo(
+    () => unsavedDrafts.filter((d) => d.selected),
+    [unsavedDrafts],
+  )
+  const allSelected = unsavedDrafts.length > 0 && selectedDrafts.length === unsavedDrafts.length
+
+  const actionCounts = useMemo(() => {
+    const counts = {
+      create_subscription: 0,
+      create_subscription_and_bill: 0,
+      add_bill: 0,
+      update_subscription: 0,
+    }
+    for (const d of drafts) counts[d.action]++
+    return counts
+  }, [drafts])
+
+  const singleDraft = drafts.length === 1 ? drafts[0] : null
+  const primaryBtnLabel = (() => {
+    if (saving) return t('loading')
+    if (singleDraft && selectedDrafts.length === 1) {
+      if (singleDraft.action === 'add_bill') return t('subs.llm.saveBillBtn')
+      if (singleDraft.action === 'create_subscription_and_bill') {
+        return t('subs.llm.saveSubAndBillBtn')
+      }
+      if (singleDraft.action === 'update_subscription') return t('subs.llm.saveUpdateBtn')
+      return t('subs.llm.saveSubBtn')
+    }
+    return t('subs.llm.executeBatchBtn', { count: selectedDrafts.length })
+  })()
 
   return (
     <Modal
       open={open}
       onClose={() => !busy && !saving && onClose()}
+      maxWidth={step === 'review' ? 'max-w-3xl' : 'max-w-2xl'}
       title={t('llmEntry')}
       subtitle={t('subs.llm.subtitle')}
       footer={
@@ -432,28 +520,29 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               {t('subs.llm.back')}
             </button>
             <div className="flex items-center gap-2">
+              {singleDraft &&
+                singleDraft.execStatus !== 'saved' &&
+                (singleDraft.action === 'create_subscription' ||
+                  singleDraft.action === 'add_bill') && (
+                  <button
+                    type="button"
+                    onClick={() => openFullFormForDraft(singleDraft)}
+                    disabled={saving}
+                    className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+                  >
+                    {singleDraft.action === 'add_bill'
+                      ? t('subs.llm.editBillBtn')
+                      : t('subs.llm.editSubBtn')}
+                  </button>
+                )}
               <button
                 type="button"
-                onClick={handleApplyToForm}
-                disabled={saving}
-                className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
-              >
-                {action === 'add_bill' ? t('subs.llm.editBillBtn') : t('subs.llm.editSubBtn')}
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveDirectly}
-                disabled={saving}
+                onClick={handleSaveSelected}
+                disabled={saving || selectedDrafts.length === 0}
                 className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
               >
                 <Plus className="w-4 h-4" />
-                <span>
-                  {saving
-                    ? t('loading')
-                    : action === 'add_bill'
-                    ? t('subs.llm.saveBillBtn')
-                    : t('subs.llm.saveSubBtn')}
-                </span>
+                <span>{primaryBtnLabel}</span>
               </button>
             </div>
           </div>
@@ -502,7 +591,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
 
             <textarea
               className="input"
-              rows={4}
+              rows={5}
               placeholder={t('subs.llm.placeholder')}
               value={text}
               onChange={(e) => setText(e.target.value)}
@@ -544,7 +633,8 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                       onClick={() => {
                         setText('')
                         setImages([])
-                        setResult(null)
+                        setRawResult(null)
+                        setDrafts([])
                         setErr('')
                       }}
                       className="text-xs text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
@@ -593,7 +683,8 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                     onClick={() => {
                       setText('')
                       setImages([])
-                      setResult(null)
+                      setRawResult(null)
+                      setDrafts([])
                       setErr('')
                     }}
                     className="text-xs text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer shrink-0"
@@ -614,212 +705,113 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
           </div>
         )}
 
-        {step === 'review' && result && (() => {
-          const matched = result.matched_subscription
-          const billDraft = resolveBillDraft()
-          const billPreviewFields = [
-            { label: t('subs.llm.preview.billTitle'), value: billDraft.title },
-            { label: t('subs.llm.preview.vendor'), value: billDraft.vendor ? formatCloudVendor(billDraft.vendor, lang) : billDraft.vendor },
-            {
-              label: t('bills.modal.listAmount'),
-              value: billDraft.list_amount > 0 ? fmtMoney(billDraft.list_amount, billDraft.currency, lang) : '—',
-            },
-            {
-              label: t('bills.modal.discount'),
-              value: billDraft.discount_amount > 0 ? `-${fmtMoney(billDraft.discount_amount, billDraft.currency, lang)}` : '—',
-            },
-            {
-              label: t('bills.modal.paidAmount'),
-              value: fmtMoney(billDraft.paid_amount, billDraft.currency, lang),
-            },
-            ...(billDraft.usage_kwh > 0
-              ? [
-                  {
-                    label: t('subs.llm.preview.usage'),
-                    value: `${billDraft.usage_kwh.toFixed(1)} kWh`,
-                  },
-                ]
-              : []),
-            { label: t('bills.modal.paidDate'), value: billDraft.paid_date },
-            { label: t('bills.colNotes'), value: billDraft.promo_note || '—' },
-            {
-              label: t('bills.colPeriod'),
-              value:
-                billDraft.period_start && billDraft.period_end
-                  ? `${billDraft.period_start} → ${billDraft.period_end}`
-                  : billDraft.period_start || billDraft.period_end || '—',
-            },
-          ]
-
-          return (
-            <div className="space-y-3.5">
-              {matched ? (
-                <FluentInfoBar
-                  intent="success"
-                  title={t('subs.llm.matchedTitle', { name: matched.name })}
-                  message={
-                    <span className="tabular-nums">
-                      {result.match_reason ? `${result.match_reason} · ` : ''}
-                      {t('subs.llm.matchedDefault', {
-                        amount: fmtMoney(matched.amount, matched.currency, lang),
-                        cycle: t(`cyc_${matched.billing_cycle}`),
-                      })}
-                    </span>
-                  }
-                />
-              ) : (
-                <FluentInfoBar
-                  intent="info"
-                  title={t('subs.llm.unmatchedTitle')}
-                  message={t('subs.llm.unmatchedDesc')}
-                />
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <SegmentedControl
-                    value={action}
-                    onChange={setAction}
-                    items={[
-                      { value: 'create_subscription', label: t('subs.llm.actionNewSub') },
-                      { value: 'add_bill', label: t('subs.llm.actionAddBill') },
-                    ]}
-                  />
-                  {images.length > 0 && (
-                    <FluentBadge color="violet" appearance="tint">
-                      {t('subs.llm.withScreenshots', { count: images.length })}
-                    </FluentBadge>
-                  )}
+        {step === 'review' && rawResult && (
+          <div className="space-y-3.5">
+            <FluentInfoBar
+              intent="info"
+              title={t('subs.llm.reviewTitle', { count: drafts.length })}
+              message={
+                <div className="space-y-1.5">
+                  <div>{rawResult.summary || t('subs.llm.reviewSummaryFallback')}</div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {actionCounts.create_subscription > 0 && (
+                      <FluentBadge color="violet" appearance="tint" className="!text-[10px]">
+                        {t('subs.llm.badge.create_subscription')} · {actionCounts.create_subscription}
+                      </FluentBadge>
+                    )}
+                    {actionCounts.create_subscription_and_bill > 0 && (
+                      <FluentBadge color="success" appearance="tint" className="!text-[10px]">
+                        {t('subs.llm.badge.create_subscription_and_bill')} · {actionCounts.create_subscription_and_bill}
+                      </FluentBadge>
+                    )}
+                    {actionCounts.update_subscription > 0 && (
+                      <FluentBadge color="warning" appearance="tint" className="!text-[10px]">
+                        {t('subs.llm.badge.update_subscription')} · {actionCounts.update_subscription}
+                      </FluentBadge>
+                    )}
+                    {actionCounts.add_bill > 0 && (
+                      <FluentBadge color="info" appearance="tint" className="!text-[10px]">
+                        {t('subs.llm.badge.add_bill')} · {actionCounts.add_bill}
+                      </FluentBadge>
+                    )}
+                  </div>
                 </div>
+              }
+            />
 
-                <button
-                  type="button"
-                  onClick={() => setShowRaw((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-                >
-                  {showRaw ? (
-                    <>
-                      <ChevronUp className="w-3.5 h-3.5" />
-                      <span>{t('subs.llm.hideRaw')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <ChevronDown className="w-3.5 h-3.5" />
-                      <span>{t('subs.llm.showRaw')}</span>
-                    </>
-                  )}
-                </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {drafts.length > 1 && unsavedDrafts.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() =>
+                      setDrafts((prev) =>
+                        prev.map((d) =>
+                          d.execStatus === 'saved' ? d : { ...d, selected: !allSelected },
+                        ),
+                      )
+                    }
+                    className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-xs"
+                  >
+                    {allSelected ? t('subs.llm.deselectAll') : t('subs.llm.selectAll')}
+                  </button>
+                )}
+                <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                  {t('subs.llm.selectedCount', {
+                    selected: selectedDrafts.length,
+                    total: unsavedDrafts.length,
+                  })}
+                </span>
+                {images.length > 0 && (
+                  <FluentBadge color="violet" appearance="tint">
+                    {t('subs.llm.withScreenshots', { count: images.length })}
+                  </FluentBadge>
+                )}
               </div>
 
-              <div className="space-y-3 border border-[var(--border)] rounded-xl p-4 bg-[var(--surface-2)]/50">
-                {action === 'add_bill' ? (
+              <button
+                type="button"
+                onClick={() => setShowRaw((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+              >
+                {showRaw ? (
                   <>
-                    <FormField label={t('bills.modal.linkedSub')}>
-                      <FluentSelect
-                        value={matchedSubId}
-                        onChange={(val) => {
-                          setMatchedSubId(val)
-                          if (val === 'standalone') {
-                            setAdvanceRenewal(false)
-                            setUpdateDefault(false)
-                          }
-                        }}
-                        options={[
-                          { value: 'standalone', label: t('bills.modal.standaloneOption') },
-                          ...items.map((it) => ({ value: it.id, label: it.name })),
-                        ]}
-                      />
-                    </FormField>
-
-                    {matchedSubId !== 'standalone' && (
-                      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)]/70 px-3.5 py-2.5 space-y-2.5">
-                        <FluentToggle
-                          id="llm-advance-renewal"
-                          checked={advanceRenewal}
-                          onChange={setAdvanceRenewal}
-                          label={t('subs.llm.advanceRenewal')}
-                        />
-                        <FluentToggle
-                          id="llm-update-default"
-                          checked={updateDefault}
-                          onChange={setUpdateDefault}
-                          label={t('subs.llm.updateDefault')}
-                        />
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      {billPreviewFields.map((f) => (
-                        <div
-                          key={f.label}
-                          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
-                        >
-                          <div className="text-[10px] text-[var(--text-muted)]">{f.label}</div>
-                          <div className="text-xs font-semibold mt-0.5 break-words tabular-nums">
-                            {String(f.value)}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    <span>{t('subs.llm.hideRaw')}</span>
                   </>
                 ) : (
                   <>
-                    <div className="flex items-center gap-2">
-                      <FluentBadge color="violet" appearance="tint">
-                        {t('subs.llm.subPreview')}
-                      </FluentBadge>
-                      {typeof result.auto_renew === 'boolean' && (
-                        <FluentBadge color={result.auto_renew ? 'success' : 'neutral'} appearance="outline">
-                          {result.auto_renew ? t('subs.llm.autoRenew') : t('subs.llm.manualRenew')}
-                        </FluentBadge>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                      {subPreviewFields.map((f) => (
-                        <div
-                          key={f.label}
-                          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
-                        >
-                          <div className="text-[10px] text-[var(--text-muted)]">{f.label}</div>
-                          <div className="text-xs font-semibold mt-0.5 break-words tabular-nums">
-                            {String(f.value)}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {Array.isArray(result.tags) && result.tags.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10px] text-[var(--text-muted)]">
-                          {t('subs.llm.tagsLabel')}
-                        </span>
-                        {result.tags.map((tag) => (
-                          <FluentBadge key={tag} color="neutral" appearance="tint">
-                            #{tag}
-                          </FluentBadge>
-                        ))}
-                      </div>
-                    )}
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    <span>{t('subs.llm.showRaw')}</span>
                   </>
                 )}
-
-                {result.notes && (
-                  <div className="text-xs text-[var(--text-muted)] bg-[var(--surface)] rounded-lg border border-[var(--border)] px-3 py-2">
-                    <span className="font-medium text-[var(--text)]">{t('subs.llm.notesPrefix')}</span>
-                    {result.notes}
-                  </div>
-                )}
-
-                {showRaw && (
-                  <pre className="text-[11px] font-mono overflow-x-auto rounded-lg bg-[var(--surface)] border border-[var(--border)] p-3">
-                    {JSON.stringify(result, null, 2)}
-                  </pre>
-                )}
-              </div>
+              </button>
             </div>
-          )
-        })()}
+
+            <div className="space-y-2.5">
+              {drafts.map((d) => (
+                <LLMDraftCard
+                  key={d.localId}
+                  lang={lang}
+                  draft={d}
+                  existingSubs={items}
+                  saving={saving}
+                  onChange={(patch) => updateDraft(d.localId, patch)}
+                  onOpenFullForm={
+                    drafts.length > 1 ? () => openFullFormForDraft(d) : undefined
+                  }
+                />
+              ))}
+            </div>
+
+            {showRaw && (
+              <pre className="text-[11px] font-mono overflow-x-auto rounded-lg bg-[var(--surface)] border border-[var(--border)] p-3 max-h-60">
+                {JSON.stringify(rawResult, null, 2)}
+              </pre>
+            )}
+          </div>
+        )}
       </div>
     </Modal>
   )

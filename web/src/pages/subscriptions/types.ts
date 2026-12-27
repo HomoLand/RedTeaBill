@@ -156,11 +156,19 @@ export interface MatchedSubscription {
   amount: number
   billing_cycle: string
   next_renewal_date: string
+  auto_renew?: boolean
+  status?: string
   linked_entity: string
 }
 
-export interface LLMParseResult {
-  action?: 'create_subscription' | 'add_bill'
+export type LLMAction =
+  | 'create_subscription'
+  | 'create_subscription_and_bill'
+  | 'add_bill'
+  | 'update_subscription'
+
+export interface LLMParseItem {
+  action?: LLMAction
   matched_subscription_id?: string
   matched_subscription?: MatchedSubscription
   match_reason?: string
@@ -174,6 +182,7 @@ export interface LLMParseResult {
   custom_cycle_months?: number
   next_renewal_date?: string
   auto_renew?: boolean
+  status?: string
   linked_entity?: string
   traffic_quota_gb?: number
   traffic_reset_day?: number
@@ -190,6 +199,57 @@ export interface LLMParseResult {
   period_end?: string
   advance_renewal?: boolean
   update_default_amount?: boolean
+}
+
+export interface LLMParseResponse {
+  items: LLMParseItem[]
+  summary?: string
+}
+
+export type LLMDraftExecStatus = 'idle' | 'saved' | 'error'
+
+export interface LLMDraftItem {
+  localId: string
+  raw: LLMParseItem
+  selected: boolean
+  expanded: boolean
+  action: LLMAction
+  matchedSubId: string // 'standalone' for unlinked bill, otherwise existing sub ID
+  matchReason: string
+  advanceRenewal: boolean
+  updateDefault: boolean
+  // Common / subscription fields
+  name: string
+  vendor: string
+  category: string
+  billingType: string
+  currency: string
+  amount: string
+  billingCycle: string
+  customCycleMonths: string
+  nextRenewalDate: string
+  autoRenew: boolean
+  status: string // '' | 'active' | 'paused' | 'retired'
+  linkedEntity: string
+  trafficQuotaGb: string
+  trafficResetDay: string
+  trafficMode: string
+  tagsText: string
+  // Bill fields
+  listAmount: string
+  discountAmount: string
+  paidAmount: string
+  paidDate: string
+  periodStart: string
+  periodEnd: string
+  promoNote: string
+  usageKWh: string
+  notes: string
+  // Execution state
+  execStatus: LLMDraftExecStatus
+  execError?: string
+  savedSubId?: string
+  savedSummary?: string
 }
 
 export interface QuickTemplate {

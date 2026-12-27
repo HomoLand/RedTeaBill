@@ -29,12 +29,16 @@ func TestParseSubscriptionOpenAIAndGemini(t *testing.T) {
 	defer srv.Close()
 
 	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
-	p1, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+	r1, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
 		Provider: "openai", BaseURL: srv.URL + "/v1", Model: "gpt-4o-mini", APIKey: "sk-test",
 	}, "GreenCloud JP 25 USD/year renew 2027-01-15 1000GB reset 15th", nil, nil, now)
 	if err != nil {
 		t.Fatalf("openai parse: %v", err)
 	}
+	if len(r1.Items) != 1 {
+		t.Fatalf("expected 1 item from openai, got %d", len(r1.Items))
+	}
+	p1 := &r1.Items[0]
 	if p1.Category != "vps" || math.Abs(p1.Amount-25) > 1e-6 || p1.TrafficQuotaGB != 1000 {
 		t.Fatalf("unexpected openai parsed: %#v", p1)
 	}
@@ -46,18 +50,22 @@ func TestParseSubscriptionOpenAIAndGemini(t *testing.T) {
 	msgs, _ := gotOpenAIReq["messages"].([]any)
 	sysMsg, _ := msgs[0].(map[string]any)
 	sysContent, _ := sysMsg["content"].(string)
-	for _, want := range []string{jsonFence + "json", "create_subscription", "add_bill", "Example 1", "Example 2"} {
+	for _, want := range []string{jsonFence + "json", "create_subscription", "create_subscription_and_bill", "update_subscription", "add_bill", "Example 1", "Example 2", "Example 3"} {
 		if !strings.Contains(sysContent, want) {
 			t.Fatalf("expected openai system prompt to contain %q, got %s", want, sysContent)
 		}
 	}
 
-	p2, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+	r2, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
 		Provider: "gemini", BaseURL: srv.URL, Model: "gemini-2.0-flash", APIKey: "gem-key",
 	}, "ChatGPT Plus $20/month", nil, nil, now)
 	if err != nil {
 		t.Fatalf("gemini parse: %v", err)
 	}
+	if len(r2.Items) != 1 {
+		t.Fatalf("expected 1 item from gemini, got %d", len(r2.Items))
+	}
+	p2 := &r2.Items[0]
 	if p2.Category != "ai_member" || math.Abs(p2.Amount-20) > 1e-6 || !p2.AutoRenew {
 		t.Fatalf("unexpected gemini parsed: %#v", p2)
 	}
@@ -70,7 +78,7 @@ func TestParseSubscriptionOpenAIAndGemini(t *testing.T) {
 	gemParts, _ := gemSys["parts"].([]any)
 	gemPart0, _ := gemParts[0].(map[string]any)
 	gemSysText, _ := gemPart0["text"].(string)
-	for _, want := range []string{jsonFence + "json", "create_subscription", "add_bill", "Example 1", "Example 2"} {
+	for _, want := range []string{jsonFence + "json", "create_subscription", "create_subscription_and_bill", "update_subscription", "add_bill", "Example 1", "Example 2", "Example 3"} {
 		if !strings.Contains(gemSysText, want) {
 			t.Fatalf("expected gemini system prompt to contain %q, got %s", want, gemSysText)
 		}
@@ -110,10 +118,11 @@ func TestParseSmartEntryExistingVsNew(t *testing.T) {
 
 	// (a) LLM matches existing subscription -> add_bill with discount & matched_subscription
 	mode = "match"
-	p1, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Renewed GreenCloud Tokyo JP with BF20 for $20", nil, existing, now)
+	r1, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Renewed GreenCloud Tokyo JP with BF20 for $20", nil, existing, now)
 	if err != nil {
 		t.Fatalf("match parse: %v", err)
 	}
+	p1 := &r1.Items[0]
 	if p1.Action != "add_bill" || p1.MatchedSubscriptionID != "sub-gc" || p1.MatchedSubscription == nil {
 		t.Fatalf("expected add_bill matched sub-gc, got %#v", p1)
 	}
@@ -123,20 +132,22 @@ func TestParseSmartEntryExistingVsNew(t *testing.T) {
 
 	// (b) New service "Cursor Pro" must NOT falsely match "Claude Pro"
 	mode = "new_cursor"
-	p2, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Subscribed to Cursor Pro $20/month", nil, existing, now)
+	r2, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Subscribed to Cursor Pro $20/month", nil, existing, now)
 	if err != nil {
 		t.Fatalf("new_cursor parse: %v", err)
 	}
+	p2 := &r2.Items[0]
 	if p2.Action != "create_subscription" || p2.MatchedSubscriptionID != "" || p2.MatchedSubscription != nil {
 		t.Fatalf("expected create_subscription without false match, got %#v", p2)
 	}
 
 	// (c) Deterministic fallback matches jp-tyo-01 / GreenCloud Tokyo JP even when LLM omits matched_subscription_id
 	mode = "fallback_omit"
-	p3, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Renewed jp-tyo-01 for $20 today", nil, existing, now)
+	r3, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Renewed jp-tyo-01 for $20 today", nil, existing, now)
 	if err != nil {
 		t.Fatalf("fallback parse: %v", err)
 	}
+	p3 := &r3.Items[0]
 	if p3.Action != "add_bill" || p3.MatchedSubscriptionID != "sub-gc" || p3.MatchedSubscription == nil || !p3.AdvanceRenewal {
 		t.Fatalf("expected deterministic fallback match sub-gc, got %#v", p3)
 	}
@@ -180,12 +191,13 @@ func TestParseSmartEntryMultimodalOpenAIAndGemini(t *testing.T) {
 	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
 
 	// 1. OpenAI multimodal (text + image_url with detail:"high") + add_bill match reconciliation
-	p1, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+	r1, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
 		Provider: "openai", BaseURL: srv.URL + "/v1", Model: "gpt-4o-mini", APIKey: "sk-vlm", SupportsVision: true,
 	}, "BF20 receipt", []ImageInput{validPNG}, existing, now)
 	if err != nil {
 		t.Fatalf("openai multimodal parse: %v", err)
 	}
+	p1 := &r1.Items[0]
 	if p1.Action != "add_bill" || p1.MatchedSubscriptionID != "sub-gc" || math.Abs(p1.DiscountAmount-5) > 1e-6 {
 		t.Fatalf("unexpected openai multimodal result: %+v", p1)
 	}
@@ -197,12 +209,13 @@ func TestParseSmartEntryMultimodalOpenAIAndGemini(t *testing.T) {
 	}
 
 	// 2. Gemini image-only (inlineData + x-goog-api-key header, NO ?key= in URL)
-	p2, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+	r2, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
 		Provider: "gemini", BaseURL: srv.URL, Model: "gemini-2.0-flash", APIKey: "gem-vlm-key", SupportsVision: true,
 	}, "", []ImageInput{validPNG}, existing, now)
 	if err != nil {
 		t.Fatalf("gemini multimodal parse: %v", err)
 	}
+	p2 := &r2.Items[0]
 	if p2.Action != "add_bill" || p2.MatchedSubscriptionID != "sub-gc" {
 		t.Fatalf("unexpected gemini multimodal result: %+v", p2)
 	}
@@ -255,12 +268,13 @@ func TestParseSmartEntryStandaloneElectricityRoutesToBill(t *testing.T) {
 	defer srv.Close()
 
 	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
-	p, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+	r, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
 		Provider: "openai", BaseURL: srv.URL + "/v1", Model: "gpt-4o-mini", APIKey: "sk-test", SupportsVision: true,
 	}, "12月机房电费 296.4度 157.95元", nil, nil, now)
 	if err != nil {
 		t.Fatalf("electricity parse: %v", err)
 	}
+	p := &r.Items[0]
 	if p.Action != "add_bill" || p.Category != "electricity" || math.Abs(p.UsageKWh-296.4) > 1e-6 || math.Abs(p.PaidAmount-157.95) > 1e-6 {
 		t.Fatalf("expected add_bill electricity with 296.4 kWh / 157.95, got %+v", p)
 	}
@@ -294,12 +308,13 @@ func TestParseSmartEntryGPT6NoToolsOrTemperature(t *testing.T) {
 	defer srv.Close()
 
 	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
-	p, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+	r, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
 		Provider: "openai", BaseURL: srv.URL + "/v1", Model: "gpt-6.2", APIKey: "sk-gpt6",
 	}, "VPS 12 USD/month", nil, nil, now)
 	if err != nil {
 		t.Fatalf("gpt-6.2 parse failed: %v", err)
 	}
+	p := &r.Items[0]
 	if calls != 1 {
 		t.Fatalf("expected 1 request, got %d", calls)
 	}
@@ -350,19 +365,21 @@ func TestParseSmartEntryResponsesFallback(t *testing.T) {
 	}
 
 	// 1. Text request falls back to /v1/responses
-	p1, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Responses Pro $30/month", nil, nil, now)
+	r1, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Responses Pro $30/month", nil, nil, now)
 	if err != nil {
 		t.Fatalf("responses text fallback failed: %v", err)
 	}
+	p1 := &r1.Items[0]
 	if p1.Name != "Responses Pro" || math.Abs(p1.Amount-30) > 1e-6 {
 		t.Fatalf("unexpected responses parsed: %+v", p1)
 	}
 
 	// 2. Multimodal request falls back to /v1/responses using input_text + input_image
-	p2, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Check receipt", []ImageInput{validPNG}, nil, now)
+	r2, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Check receipt", []ImageInput{validPNG}, nil, now)
 	if err != nil {
 		t.Fatalf("responses multimodal fallback failed: %v", err)
 	}
+	p2 := &r2.Items[0]
 	if p2.Name != "Responses Pro" || chatCalls != 2 || len(gotResponsesBodies) != 2 {
 		t.Fatalf("unexpected fallback call counts: chat=%d resp=%d parsed=%+v", chatCalls, len(gotResponsesBodies), p2)
 	}
@@ -496,24 +513,123 @@ func TestExtractJSONObjectAndResponseVariants(t *testing.T) {
 	defer srv.Close()
 
 	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
-	p1, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+	r1, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
 		Provider: "openai", BaseURL: srv.URL + "/v1", Model: "gpt-6", APIKey: "sk-test",
 	}, "saas 7 usd monthly", nil, nil, now)
-	if err != nil || p1.Name != "Array Content" || math.Abs(p1.Amount-7) > 1e-6 {
-		t.Fatalf("openai array content failed: err=%v parsed=%+v", err, p1)
+	if err != nil || len(r1.Items) != 1 || r1.Items[0].Name != "Array Content" || math.Abs(r1.Items[0].Amount-7) > 1e-6 {
+		t.Fatalf("openai array content failed: err=%v parsed=%+v", err, r1)
 	}
 
-	p1b, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+	r1b, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
 		Provider: "openai", BaseURL: srv.URL + "/v1", Model: "gpt-6", APIKey: "sk-test",
 	}, "vps 14 usd monthly", nil, nil, now)
-	if err != nil || p1b.Name != "Final Fenced" || math.Abs(p1b.Amount-14) > 1e-6 {
-		t.Fatalf("openai multi-fence final block failed: err=%v parsed=%+v", err, p1b)
+	if err != nil || len(r1b.Items) != 1 || r1b.Items[0].Name != "Final Fenced" || math.Abs(r1b.Items[0].Amount-14) > 1e-6 {
+		t.Fatalf("openai multi-fence final block failed: err=%v parsed=%+v", err, r1b)
 	}
 
-	p2, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+	r2, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
 		Provider: "gemini", BaseURL: srv.URL, Model: "gemini-2.5-flash", APIKey: "gem-test",
 	}, "media 15 cny monthly", nil, nil, now)
-	if err != nil || p2.Name != "Gemini Final" || math.Abs(p2.Amount-15) > 1e-6 {
-		t.Fatalf("gemini thought skipping failed: err=%v parsed=%+v", err, p2)
+	if err != nil || len(r2.Items) != 1 || r2.Items[0].Name != "Gemini Final" || math.Abs(r2.Items[0].Amount-15) > 1e-6 {
+		t.Fatalf("gemini thought skipping failed: err=%v parsed=%+v", err, r2)
+	}
+}
+
+func TestParseSmartEntryMultiItemAndActions(t *testing.T) {
+	existing := []ExistingSubscription{
+		{
+			ID: "sub-yt", Name: "YouTube Premium", Vendor: "Google",
+			Category: "media", Currency: "USD", Amount: 13.99, BillingCycle: "monthly",
+			NextRenewalDate: "2026-12-27", AutoRenew: true, Status: "active",
+		},
+		{
+			ID: "sub-gc", Name: "GreenCloud Tokyo JP", Vendor: "greencloudvps",
+			Category: "vps", Currency: "USD", Amount: 25, BillingCycle: "annual",
+			NextRenewalDate: "2027-01-15", LinkedEntity: "jp-tyo-01", AutoRenew: false, Status: "active",
+		},
+	}
+
+	mode := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch mode {
+		case "overview":
+			// Mixed Google Subscriptions overview: 1 new create_subscription, 1 matched create_subscription with no payment (should route to update_subscription),
+			// 1 matched explicit update_subscription with status canceled->retired and omitted auto_renew (must preserve true).
+			content := "```json\n" +
+				`{"summary":"3 subscriptions from Google Play overview","items":[` +
+				`{"action":"create_subscription","name":"Google One 2TB","category":"saas","vendor":"Google","currency":"USD","amount":9.99,"billing_cycle":"monthly","next_renewal_date":"2027-01-20","auto_renew":true,"status":"active"},` +
+				`{"action":"create_subscription","name":"YouTube Premium","category":"media","vendor":"Google","currency":"USD","amount":15.99,"billing_cycle":"monthly","next_renewal_date":"2027-01-27"},` +
+				`{"action":"update_subscription","matched_subscription_id":"sub-gc","name":"GreenCloud Tokyo JP","status":"canceled"}` +
+				`]}` + "\n```"
+			resp, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"message": map[string]any{"content": content}}}})
+			_, _ = w.Write(resp)
+		case "receipt_and_cross_match":
+			// Bare JSON array: item 1 is a NEW receipt (create_subscription_and_bill), item 2 is a NEW subscription.
+			// Shared rawText mentions "jp-tyo-01" to prove multi-item responses do NOT cross-match unrelated items!
+			content := `[` +
+				`{"action":"create_subscription_and_bill","name":"Spotify Duo","category":"media","vendor":"Spotify","currency":"USD","amount":16.99,"billing_cycle":"monthly","next_renewal_date":"2027-01-27","auto_renew":true,"list_amount":16.99,"paid_amount":11.99,"promo_note":"Intro","paid_date":"2026-12-27"},` +
+				`{"action":"create_subscription","name":"iCloud+ 200GB","category":"saas","vendor":"Apple","currency":"USD","amount":2.99,"billing_cycle":"monthly","next_renewal_date":"2027-01-10","auto_renew":true}` +
+				`]`
+			resp, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"message": map[string]any{"content": content}}}})
+			_, _ = w.Write(resp)
+		case "receipt_existing":
+			// Receipt for an ALREADY existing sub where LLM mistakenly said create_subscription_and_bill -> must dedupe to add_bill
+			content := `{"summary":"Receipt for YouTube Premium","items":[{"action":"create_subscription_and_bill","matched_subscription_id":"sub-yt","name":"YouTube Premium","category":"media","vendor":"Google","currency":"USD","amount":13.99,"paid_amount":11.99,"paid_date":"2026-12-27"}]}`
+			resp, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"message": map[string]any{"content": content}}}})
+			_, _ = w.Write(resp)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	cfg := Config{Provider: "openai", BaseURL: srv.URL + "/v1", Model: "gpt-4o-mini", APIKey: "sk-test"}
+
+	// 1. Multi-item Google overview
+	mode = "overview"
+	r1, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "Google Play subscriptions page", nil, existing, now)
+	if err != nil {
+		t.Fatalf("overview parse failed: %v", err)
+	}
+	if r1.Summary != "3 subscriptions from Google Play overview" || len(r1.Items) != 3 {
+		t.Fatalf("unexpected overview result: %+v", r1)
+	}
+	if r1.Items[0].Action != ActionCreateSubscription || r1.Items[0].PaidDate != "" {
+		t.Fatalf("expected create_subscription without fabricated paid_date for item 0, got %+v", r1.Items[0])
+	}
+	if r1.Items[1].Action != ActionUpdateSubscription || r1.Items[1].MatchedSubscriptionID != "sub-yt" || !r1.Items[1].AutoRenew || r1.Items[1].PaidDate != "" {
+		t.Fatalf("expected matched overview item to route to update_subscription preserving auto_renew, got %+v", r1.Items[1])
+	}
+	if r1.Items[2].Action != ActionUpdateSubscription || r1.Items[2].MatchedSubscriptionID != "sub-gc" || r1.Items[2].Status != "retired" || math.Abs(r1.Items[2].Amount-25) > 1e-6 {
+		t.Fatalf("expected status canceled->retired and preserved amount=25, got %+v", r1.Items[2])
+	}
+
+	// 2. Bare array + create_subscription_and_bill + cross-match isolation
+	mode = "receipt_and_cross_match"
+	r2, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "compare against jp-tyo-01 note", nil, existing, now)
+	if err != nil {
+		t.Fatalf("receipt_and_cross_match failed: %v", err)
+	}
+	if len(r2.Items) != 2 {
+		t.Fatalf("expected 2 items from bare array, got %d", len(r2.Items))
+	}
+	sp := r2.Items[0]
+	if sp.Action != ActionCreateSubscriptionAndBill || sp.MatchedSubscriptionID != "" || math.Abs(sp.Amount-16.99) > 1e-6 || math.Abs(sp.PaidAmount-11.99) > 1e-6 || math.Abs(sp.DiscountAmount-5) > 1e-6 {
+		t.Fatalf("unexpected Spotify create_subscription_and_bill item: %+v", sp)
+	}
+	ic := r2.Items[1]
+	if ic.Action != ActionCreateSubscription || ic.MatchedSubscriptionID != "" {
+		t.Fatalf("expected iCloud+ NOT to cross-match jp-tyo-01, got %+v", ic)
+	}
+
+	// 3. Receipt colliding with existing sub dedupes to add_bill
+	mode = "receipt_existing"
+	r3, err := ParseSmartEntry(context.Background(), srv.Client(), cfg, "YouTube receipt", nil, existing, now)
+	if err != nil {
+		t.Fatalf("receipt_existing failed: %v", err)
+	}
+	yt := r3.Items[0]
+	if yt.Action != ActionAddBill || yt.MatchedSubscriptionID != "sub-yt" || math.Abs(yt.DiscountAmount-2) > 1e-6 || !yt.AdvanceRenewal {
+		t.Fatalf("expected existing receipt to dedupe to add_bill, got %+v", yt)
 	}
 }

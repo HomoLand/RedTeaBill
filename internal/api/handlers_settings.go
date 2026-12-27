@@ -445,7 +445,11 @@ func (s *Server) handleTestLLMSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sample": parsed})
+	var sample *llm.ParsedSubscription
+	if len(parsed.Items) > 0 {
+		sample = &parsed.Items[0]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sample": sample})
 }
 
 func (s *Server) handleGetAuthSettings(w http.ResponseWriter, r *http.Request) {

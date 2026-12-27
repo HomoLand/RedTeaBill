@@ -456,6 +456,8 @@ func (s *Server) handleLLMParseSubscription(w http.ResponseWriter, r *http.Reque
 				Amount:          sub.Amount,
 				BillingCycle:    sub.BillingCycle,
 				NextRenewalDate: sub.NextRenewalDate,
+				AutoRenew:       sub.AutoRenew,
+				Status:          sub.Status,
 				LinkedEntity:    sub.LinkedEntity,
 			})
 		}

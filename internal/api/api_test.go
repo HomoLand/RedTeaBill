@@ -551,7 +551,7 @@ func TestLLMParseSmartRouting(t *testing.T) {
 		t.Fatalf("update llm settings failed: %d %s", w.Code, w.Body.String())
 	}
 
-	// 1. Existing subscription -> add_bill
+	// 1. Existing subscription -> add_bill (inside items array)
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/parse-subscription", bytes.NewBufferString(`{"text":"Renewed GreenCloud Tokyo JP with BF20 for $20"}`))
 	req.AddCookie(cookie)
@@ -560,15 +560,17 @@ func TestLLMParseSmartRouting(t *testing.T) {
 		t.Fatalf("smart parse existing failed: %d %s", w.Code, w.Body.String())
 	}
 	var res1 struct {
-		Action                string `json:"action"`
-		MatchedSubscriptionID string `json:"matched_subscription_id"`
-		DiscountAmount        float64 `json:"discount_amount"`
-		MatchedSubscription   *struct {
-			Name string `json:"name"`
-		} `json:"matched_subscription"`
+		Items []struct {
+			Action                string  `json:"action"`
+			MatchedSubscriptionID string  `json:"matched_subscription_id"`
+			DiscountAmount        float64 `json:"discount_amount"`
+			MatchedSubscription   *struct {
+				Name string `json:"name"`
+			} `json:"matched_subscription"`
+		} `json:"items"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &res1)
-	if res1.Action != "add_bill" || res1.MatchedSubscriptionID != gc.ID || res1.MatchedSubscription == nil || res1.DiscountAmount != 5 {
+	if len(res1.Items) != 1 || res1.Items[0].Action != "add_bill" || res1.Items[0].MatchedSubscriptionID != gc.ID || res1.Items[0].MatchedSubscription == nil || res1.Items[0].DiscountAmount != 5 {
 		t.Fatalf("expected add_bill for GreenCloud with discount 5, got %+v", res1)
 	}
 
@@ -581,11 +583,13 @@ func TestLLMParseSmartRouting(t *testing.T) {
 		t.Fatalf("smart parse new failed: %d %s", w.Code, w.Body.String())
 	}
 	var res2 struct {
-		Action                string `json:"action"`
-		MatchedSubscriptionID string `json:"matched_subscription_id"`
+		Items []struct {
+			Action                string `json:"action"`
+			MatchedSubscriptionID string `json:"matched_subscription_id"`
+		} `json:"items"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &res2)
-	if res2.Action != "create_subscription" || res2.MatchedSubscriptionID != "" {
+	if len(res2.Items) != 1 || res2.Items[0].Action != "create_subscription" || res2.Items[0].MatchedSubscriptionID != "" {
 		t.Fatalf("expected create_subscription for Cursor Pro, got %+v", res2)
 	}
 }
@@ -1031,7 +1035,7 @@ func TestLLMParseMultimodalAndVisionToggle(t *testing.T) {
 
 	mockVLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"action\":\"create_subscription\",\"name\":\"Screenshot SaaS\",\"category\":\"saas\",\"currency\":\"USD\",\"amount\":15,\"billing_cycle\":\"monthly\"}"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"summary\":\"2 items\",\"items\":[{\"action\":\"create_subscription\",\"name\":\"Screenshot SaaS\",\"category\":\"saas\",\"currency\":\"USD\",\"amount\":15,\"billing_cycle\":\"monthly\"},{\"action\":\"create_subscription_and_bill\",\"name\":\"Spotify Duo\",\"category\":\"media\",\"vendor\":\"Spotify\",\"currency\":\"USD\",\"amount\":16.99,\"paid_amount\":11.99,\"list_amount\":16.99,\"billing_cycle\":\"monthly\"}]}"}}]}`))
 	}))
 	defer mockVLM.Close()
 
@@ -1056,7 +1060,7 @@ func TestLLMParseMultimodalAndVisionToggle(t *testing.T) {
 		t.Fatalf("expected 400 when supports_vision=false, got %d %s", w.Code, w.Body.String())
 	}
 
-	// 2. supports_vision=true -> 200 multimodal pass
+	// 2. supports_vision=true -> 200 multi-item multimodal pass
 	cfgOn := `{"enabled":true,"provider":"openai","base_url":"` + mockVLM.URL + `/v1","model":"gpt-4o-mini","api_key":"sk-mock","supports_vision":true}`
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(cfgOn))
@@ -1070,8 +1074,8 @@ func TestLLMParseMultimodalAndVisionToggle(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/parse-subscription", bytes.NewBufferString(body))
 	req.AddCookie(cookie)
 	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Screenshot SaaS") {
-		t.Fatalf("expected 200 multimodal parse, got %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Screenshot SaaS") || !strings.Contains(w.Body.String(), "create_subscription_and_bill") {
+		t.Fatalf("expected 200 multi-item multimodal parse, got %d %s", w.Code, w.Body.String())
 	}
 }
 
