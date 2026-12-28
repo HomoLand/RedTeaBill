@@ -31,8 +31,11 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		return err
 	}
 	uid := adminUser.ID
+	_ = s.Store.SetUserSetting(ctx, uid, "display_currency", "CNY", false)
+	_ = s.Store.SetUserSetting(ctx, uid, "accounting_currency", "CNY", false)
 	_ = s.Store.SetUserSetting(ctx, uid, "base_currency", "CNY", false)
 	_ = s.Store.SetUserSetting(ctx, uid, "monthly_budget", "1600.00", false)
+	_ = s.Store.SetUserSetting(ctx, uid, "monthly_budget_currency", "CNY", false)
 
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)

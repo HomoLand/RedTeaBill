@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -167,5 +168,84 @@ func TestFallbackKWh30dAndQueryScalarOptional(t *testing.T) {
 	mode = "http_err"
 	if _, _, err := cli.QueryScalarOptional(ctx, "expr"); err == nil {
 		t.Fatal("expected HTTP error")
+	}
+}
+
+func TestQueryNodeResources(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(q, "node_cpu_seconds_total"):
+			// Exceeds 100 -> must clamp to 100
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"112.5"]}]}}`))
+		case strings.Contains(q, "node_memory_MemAvailable_bytes"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"64.326"]}]}}`))
+		case strings.Contains(q, "node_filesystem_avail_bytes"):
+			// Empty result -> must remain nil
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"NaN"]}]}}`))
+		}
+	}))
+	defer srv.Close()
+
+	cli := &Client{Config: Config{URL: srv.URL}, HTTPClient: srv.Client()}
+	res := cli.QueryNodeResources(context.Background(), "hk-node-1", "", "", "")
+	if !res.HasAny() {
+		t.Fatal("expected HasAny() to be true")
+	}
+	if res.CPUAvg7dPct == nil || *res.CPUAvg7dPct != 100 {
+		t.Fatalf("expected CPU clamped to 100, got %v", res.CPUAvg7dPct)
+	}
+	if res.MemAvg7dPct == nil || math.Abs(*res.MemAvg7dPct-64.33) > 1e-6 {
+		t.Fatalf("expected Mem rounded to 64.33, got %v", res.MemAvg7dPct)
+	}
+	if res.DiskUsedPct != nil {
+		t.Fatalf("expected missing Disk to stay nil, got %v", *res.DiskUsedPct)
+	}
+
+	// Custom NaN expr stays nil -> status no_data
+	nanRes := cli.QueryNodeResources(context.Background(), "hk-node-1", "custom_nan", "custom_nan", "custom_nan")
+	if nanRes.HasAny() || nanRes.Status() != "no_data" {
+		t.Fatalf("expected NaN metrics to stay nil with status=no_data, got %+v (%s)", nanRes, nanRes.Status())
+	}
+	if res.Status() != "partial" {
+		t.Fatalf("expected partial status when 2/3 metrics collected, got %s", res.Status())
+	}
+	allOK := NodeResourceUsage{CPUAvg7dPct: nanRes.CPUAvg7dPct}
+	zero := 0.0
+	allOK.CPUAvg7dPct, allOK.MemAvg7dPct, allOK.DiskUsedPct = &zero, &zero, &zero
+	if allOK.Status() != "ok" {
+		t.Fatalf("expected ok status when all 3 metrics present (even 0%%), got %s", allOK.Status())
+	}
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer errSrv.Close()
+	errCli := &Client{Config: Config{URL: errSrv.URL}, HTTPClient: errSrv.Client()}
+	errRes := errCli.QueryNodeResources(context.Background(), "hk-node-1", "", "", "")
+	if errRes.HasAny() || !errRes.HadError || errRes.Status() != "error" {
+		t.Fatalf("expected status=error on HTTP 500, got %+v (%s)", errRes, errRes.Status())
+	}
+}
+
+func TestRenderPromQLNodeEscaping(t *testing.T) {
+	// Normal hostnames and IPv4s unchanged
+	if got := RenderNodeExpr(`up{instance=~"{{node}}.*"}`, "hk-node-1"); got != `up{instance=~"hk-node-1.*"}` {
+		t.Fatalf("unexpected normal hostname expr: %s", got)
+	}
+	if got := RenderVPSTrafficExpr(`tx{instance=~"{{node}}.*"}[{{window}}]`, "10.0.1.5", "24h"); got != `tx{instance=~"10.0.1.5.*"}[24h]` {
+		t.Fatalf("unexpected normal IP expr: %s", got)
+	}
+
+	// Hostile characters escaped / stripped so they cannot break out of PromQL string literal
+	hostile := "hk\"}\r\n+ up{\\x"
+	wantEscaped := `hk\"}+ up{\\x`
+	if got := RenderNodeExpr(`cpu{instance=~"{{node}}.*"}`, hostile); got != `cpu{instance=~"`+wantEscaped+`.*"}` {
+		t.Fatalf("unexpected escaped RenderNodeExpr: %q", got)
+	}
+	if got := RenderVPSTrafficExpr(`tx{instance=~"{{node}}.*"}[{{window}}]`, hostile, "12h"); got != `tx{instance=~"`+wantEscaped+`.*"}[12h]` {
+		t.Fatalf("unexpected escaped RenderVPSTrafficExpr: %q", got)
 	}
 }

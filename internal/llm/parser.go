@@ -39,23 +39,80 @@ type ImageInput struct {
 	Data     string `json:"data"`
 }
 
-// Config holds web-configurable LLM provider settings for smart subscription entry.
+// InsightsScopes controls which sanitized data domains are sent to the LLM for cost & utilization analysis.
+type InsightsScopes struct {
+	Subscriptions bool `json:"subscriptions"`
+	VPS           bool `json:"vps"`
+	Cloud         bool `json:"cloud"`
+	AI            bool `json:"ai"`
+	Electricity   bool `json:"electricity"`
+}
+
+func DefaultInsightsScopes() InsightsScopes {
+	return InsightsScopes{
+		Subscriptions: true,
+		VPS:           true,
+		Cloud:         true,
+		AI:            true,
+		Electricity:   true,
+	}
+}
+
+func (s InsightsScopes) Any() bool {
+	return s.Subscriptions || s.VPS || s.Cloud || s.AI || s.Electricity
+}
+
+func (s InsightsScopes) EnabledList() []string {
+	var out []string
+	if s.Subscriptions {
+		out = append(out, "subscriptions")
+	}
+	if s.VPS {
+		out = append(out, "vps")
+	}
+	if s.Cloud {
+		out = append(out, "cloud")
+	}
+	if s.AI {
+		out = append(out, "ai")
+	}
+	if s.Electricity {
+		out = append(out, "electricity")
+	}
+	return out
+}
+
+// Config holds web-configurable LLM provider settings for AI features.
 type Config struct {
-	Enabled        bool   `json:"enabled"`
-	Provider       string `json:"provider"` // openai | gemini
-	BaseURL        string `json:"base_url"`
-	Model          string `json:"model"`
-	APIKey         string `json:"api_key,omitempty"`
-	SourceID       string `json:"source_id,omitempty"`
-	SupportsVision bool   `json:"supports_vision"`
+	Enabled           bool            `json:"enabled"`
+	Provider          string          `json:"provider"` // openai | gemini
+	BaseURL           string          `json:"base_url"`
+	Model             string          `json:"model"`
+	APIKey            string          `json:"api_key,omitempty"`
+	SourceID          string          `json:"source_id,omitempty"`
+	SupportsVision    bool            `json:"supports_vision"`
+	SmartEntryEnabled bool            `json:"smart_entry_enabled"`
+	InsightsEnabled   bool            `json:"insights_enabled"`
+	InsightsScopes    *InsightsScopes `json:"insights_scopes,omitempty"`
+}
+
+func (c Config) EffectiveInsightsScopes() InsightsScopes {
+	if c.InsightsScopes == nil {
+		return DefaultInsightsScopes()
+	}
+	return *c.InsightsScopes
 }
 
 func DefaultConfig() Config {
+	scopes := DefaultInsightsScopes()
 	return Config{
-		Provider:       "openai",
-		BaseURL:        "https://api.openai.com/v1",
-		Model:          "gpt-4o-mini",
-		SupportsVision: true,
+		Provider:          "openai",
+		BaseURL:           "https://api.openai.com/v1",
+		Model:             "gpt-4o-mini",
+		SupportsVision:    true,
+		SmartEntryEnabled: true,
+		InsightsEnabled:   false,
+		InsightsScopes:    &scopes,
 	}
 }
 
@@ -290,32 +347,41 @@ func ParseSmartEntry(ctx context.Context, client *http.Client, cfg Config, rawTe
 		)
 	}
 
-	var dec *decodedResult
-	if strings.EqualFold(cfg.Provider, "gemini") {
-		dec, err = callGemini(ctx, client, cfg, sysPrompt, rawText, cleanImages)
-	} else {
-		dec, err = callOpenAI(ctx, client, cfg, sysPrompt, rawText, cleanImages)
+	text, err := completeText(ctx, client, cfg, sysPrompt, rawText, cleanImages)
+	if err != nil {
+		return nil, err
 	}
+	dec, err := decodeParsedText(text)
 	if err != nil {
 		return nil, err
 	}
 	return reconcileAll(dec, existing, rawText, now), nil
 }
 
-func callOpenAI(ctx context.Context, client *http.Client, cfg Config, sysPrompt, rawText string, images []ImageInput) (*decodedResult, error) {
+func completeText(ctx context.Context, client *http.Client, cfg Config, sysPrompt, rawText string, images []ImageInput) (string, error) {
+	if client == nil {
+		client = &http.Client{Timeout: 55 * time.Second}
+	}
+	if strings.EqualFold(cfg.Provider, "gemini") {
+		return callGeminiRaw(ctx, client, cfg, sysPrompt, rawText, images)
+	}
+	return callOpenAIRaw(ctx, client, cfg, sysPrompt, rawText, images)
+}
+
+func callOpenAIRaw(ctx context.Context, client *http.Client, cfg Config, sysPrompt, rawText string, images []ImageInput) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
 		base = "https://api.openai.com/v1"
 	}
 	if err := validateHTTPURL(base); err != nil {
-		return nil, fmt.Errorf("invalid openai base_url: %w", err)
+		return "", fmt.Errorf("invalid openai base_url: %w", err)
 	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
 		model = "gpt-4o-mini"
 	}
 	if strings.HasSuffix(base, "/responses") {
-		return callOpenAIResponses(ctx, client, base, cfg.APIKey, model, sysPrompt, rawText, images)
+		return callOpenAIResponsesRaw(ctx, client, base, cfg.APIKey, model, sysPrompt, rawText, images)
 	}
 	endpoint := base + "/chat/completions"
 	if strings.HasSuffix(base, "/chat/completions") {
@@ -350,22 +416,22 @@ func callOpenAI(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
 		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound) && shouldFallbackToResponsesAPI(raw) {
 			respEndpoint := strings.TrimSuffix(endpoint, "/chat/completions") + "/responses"
-			return callOpenAIResponses(ctx, client, respEndpoint, cfg.APIKey, model, sysPrompt, rawText, images)
+			return callOpenAIResponsesRaw(ctx, client, respEndpoint, cfg.APIKey, model, sysPrompt, rawText, images)
 		}
-		return nil, fmt.Errorf("openai API HTTP %d: %s", resp.StatusCode, sanitizeErrBody(raw, cfg.APIKey))
+		return "", fmt.Errorf("openai API HTTP %d: %s", resp.StatusCode, sanitizeErrBody(raw, cfg.APIKey))
 	}
 	var out struct {
 		Choices []struct {
@@ -375,16 +441,16 @@ func callOpenAI(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode openai response: %w", err)
+		return "", fmt.Errorf("decode openai response: %w", err)
 	}
 	if len(out.Choices) == 0 {
-		return nil, fmt.Errorf("LLM did not return message content")
+		return "", fmt.Errorf("LLM did not return message content")
 	}
 	text := extractOpenAIMessageText(out.Choices[0].Message.Content)
 	if strings.TrimSpace(text) == "" {
-		return nil, fmt.Errorf("LLM did not return message content")
+		return "", fmt.Errorf("LLM did not return message content")
 	}
-	return decodeParsedText(text)
+	return text, nil
 }
 
 func shouldFallbackToResponsesAPI(errBody []byte) bool {
@@ -421,7 +487,7 @@ func extractOpenAIMessageText(raw json.RawMessage) string {
 	return ""
 }
 
-func callOpenAIResponses(ctx context.Context, client *http.Client, endpoint, apiKey, model, sysPrompt, rawText string, images []ImageInput) (*decodedResult, error) {
+func callOpenAIResponsesRaw(ctx context.Context, client *http.Client, endpoint, apiKey, model, sysPrompt, rawText string, images []ImageInput) (string, error) {
 	var input any = rawText
 	if len(images) > 0 {
 		userPrompt := strings.TrimSpace(rawText)
@@ -448,18 +514,18 @@ func callOpenAIResponses(ctx context.Context, client *http.Client, endpoint, api
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("openai responses API HTTP %d: %s", resp.StatusCode, sanitizeErrBody(raw, apiKey))
+		return "", fmt.Errorf("openai responses API HTTP %d: %s", resp.StatusCode, sanitizeErrBody(raw, apiKey))
 	}
 	var out struct {
 		OutputText string `json:"output_text"`
@@ -472,7 +538,7 @@ func callOpenAIResponses(ctx context.Context, client *http.Client, endpoint, api
 		} `json:"output"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode openai responses output: %w", err)
+		return "", fmt.Errorf("decode openai responses output: %w", err)
 	}
 	var b strings.Builder
 	for _, item := range out.Output {
@@ -508,18 +574,18 @@ func callOpenAIResponses(ctx context.Context, client *http.Client, endpoint, api
 		text = out.OutputText
 	}
 	if strings.TrimSpace(text) == "" {
-		return nil, fmt.Errorf("LLM did not return message content")
+		return "", fmt.Errorf("LLM did not return message content")
 	}
-	return decodeParsedText(text)
+	return text, nil
 }
 
-func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt, rawText string, images []ImageInput) (*decodedResult, error) {
+func callGeminiRaw(ctx context.Context, client *http.Client, cfg Config, sysPrompt, rawText string, images []ImageInput) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com"
 	}
 	if err := validateHTTPURL(base); err != nil {
-		return nil, fmt.Errorf("invalid gemini base_url: %w", err)
+		return "", fmt.Errorf("invalid gemini base_url: %w", err)
 	}
 	model := strings.TrimSpace(cfg.Model)
 	model = strings.TrimPrefix(model, "models/")
@@ -527,7 +593,7 @@ func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 		model = "gemini-2.0-flash"
 	}
 	if strings.ContainsAny(model, "/?#\\\r\n") || strings.Contains(model, "..") {
-		return nil, fmt.Errorf("invalid gemini model name")
+		return "", fmt.Errorf("invalid gemini model name")
 	}
 	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", base, url.PathEscape(model))
 	userPrompt := strings.TrimSpace(rawText)
@@ -554,18 +620,18 @@ func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", cfg.APIKey)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("gemini API HTTP %d: %s", resp.StatusCode, sanitizeErrBody(raw, cfg.APIKey))
+		return "", fmt.Errorf("gemini API HTTP %d: %s", resp.StatusCode, sanitizeErrBody(raw, cfg.APIKey))
 	}
 	var out struct {
 		Candidates []struct {
@@ -578,7 +644,7 @@ func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 		} `json:"candidates"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode gemini response: %w", err)
+		return "", fmt.Errorf("decode gemini response: %w", err)
 	}
 	for _, cand := range out.Candidates {
 		var b strings.Builder
@@ -591,10 +657,10 @@ func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 			}
 		}
 		if b.Len() > 0 {
-			return decodeParsedText(b.String())
+			return b.String(), nil
 		}
 	}
-	return nil, fmt.Errorf("gemini did not return text content")
+	return "", fmt.Errorf("gemini did not return text content")
 }
 
 func decodeParsedText(content string) (*decodedResult, error) {
@@ -725,6 +791,10 @@ func sanitizeErrBody(raw []byte, secret string) string {
 }
 
 func extractJSONPayload(raw string) ([]byte, error) {
+	return extractJSONPayloadWithKeys(raw, knownSchemaKeys)
+}
+
+func extractJSONPayloadWithKeys(raw string, keys []string) ([]byte, error) {
 	s := strings.TrimPrefix(raw, "\uFEFF")
 	s = stripThinkBlocks(s)
 	s = strings.TrimSpace(s)
@@ -736,7 +806,7 @@ func extractJSONPayload(raw string) ([]byte, error) {
 	}
 
 	// Scan all markdown fenced code blocks (including inline or trailing unclosed fences)
-	// and prefer the last valid JSON object/array matching known schema keys.
+	// and prefer the last valid JSON object/array matching the requested schema keys.
 	var fencedCandidates []string
 	pos := 0
 	for {
@@ -773,7 +843,7 @@ func extractJSONPayload(raw string) ([]byte, error) {
 	}
 	if len(fencedCandidates) > 0 {
 		for i := len(fencedCandidates) - 1; i >= 0; i-- {
-			if hasKnownSchemaKey(fencedCandidates[i]) {
+			if hasAnyKey(fencedCandidates[i], keys) {
 				return []byte(fencedCandidates[i]), nil
 			}
 		}
@@ -782,7 +852,7 @@ func extractJSONPayload(raw string) ([]byte, error) {
 	// String-and-escape-aware balanced {...} / [...] scan.
 	candidates := findJSONPayloads(s)
 	for i := len(candidates) - 1; i >= 0; i-- {
-		if hasKnownSchemaKey(candidates[i]) {
+		if hasAnyKey(candidates[i], keys) {
 			return []byte(candidates[i]), nil
 		}
 	}
@@ -797,6 +867,22 @@ func extractJSONPayload(raw string) ([]byte, error) {
 		return nil, fmt.Errorf("LLM did not return a valid JSON object (preview: %q)", preview)
 	}
 	return []byte(candidates[len(candidates)-1]), nil
+}
+
+func hasAnyKey(jsonStr string, keys []string) bool {
+	if len(keys) == 0 {
+		return hasKnownSchemaKey(jsonStr)
+	}
+	var obj map[string]any
+	if json.Unmarshal([]byte(jsonStr), &obj) == nil {
+		for _, k := range keys {
+			if _, ok := obj[k]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 func stripThinkBlocks(s string) string {

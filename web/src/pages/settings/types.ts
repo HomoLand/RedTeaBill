@@ -8,7 +8,11 @@ export type NotifyFn = (
 
 export interface GeneralSettings {
   base_currency: string
+  display_currency?: string
+  accounting_currency?: string
   monthly_budget: number
+  monthly_budget_currency?: string
+  monthly_budget_display?: number
   redtea_unit_price_cny?: number
   redtea_rate_to_usd?: number
   redtea_unit_price_base?: number
@@ -28,6 +32,9 @@ export interface PrometheusSettings {
   username: string
   password: string
   bearer_token: string
+  node_cpu_expr?: string
+  node_mem_expr?: string
+  node_disk_expr?: string
 }
 
 export interface PowerSourceSettings {
@@ -59,6 +66,14 @@ export interface ElectricityTariff {
   ytd_base_month?: number
 }
 
+export interface LLMInsightsScopes {
+  subscriptions: boolean
+  vps: boolean
+  cloud: boolean
+  ai: boolean
+  electricity: boolean
+}
+
 export interface LLMSettings {
   enabled: boolean
   provider: 'openai' | 'gemini' | string
@@ -66,6 +81,9 @@ export interface LLMSettings {
   model: string
   api_key: string
   supports_vision: boolean
+  smart_entry_enabled?: boolean
+  insights_enabled?: boolean
+  insights_scopes?: LLMInsightsScopes
   source_id?: string
 }
 

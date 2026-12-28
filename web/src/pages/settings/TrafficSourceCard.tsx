@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { Server } from 'lucide-react'
 import { FluentInfoBar } from '../../components/FluentUI'
-import { SectionCard, FormField } from '../../components/PagePrimitives'
+import { SectionCard } from '../../components/PagePrimitives'
 import { api } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import type { NotifyFn, TrafficSourceSettings } from './types'
@@ -101,34 +101,12 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
         })}
       </div>
 
-      {usesProm && (
-        <div className="space-y-3 pt-2 border-t border-[var(--border)]">
-          {!promEnabled && (
-            <FluentInfoBar
-              intent="info"
-              title={t('settings.traffic.promDisabledTitle')}
-              message={t('settings.traffic.promDisabledMsg')}
-            />
-          )}
-          <FormField label={t('settings.traffic.txLabel')}>
-            <input
-              className="input !h-9 !min-h-0 font-mono text-[11px]"
-              value={trafficCfg.vps_tx_expr}
-              onChange={(e) =>
-                setTrafficCfg({ ...trafficCfg, vps_tx_expr: e.target.value })
-              }
-            />
-          </FormField>
-          <FormField label={t('settings.traffic.rxLabel')}>
-            <input
-              className="input !h-9 !min-h-0 font-mono text-[11px]"
-              value={trafficCfg.vps_rx_expr}
-              onChange={(e) =>
-                setTrafficCfg({ ...trafficCfg, vps_rx_expr: e.target.value })
-              }
-            />
-          </FormField>
-        </div>
+      {usesProm && !promEnabled && (
+        <FluentInfoBar
+          intent="info"
+          title={t('settings.traffic.promDisabledTitle')}
+          message={t('settings.traffic.promDisabledMsg')}
+        />
       )}
 
       <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">

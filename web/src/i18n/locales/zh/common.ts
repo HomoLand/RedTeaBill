@@ -64,7 +64,7 @@ export const zhCommon = {
 
   // Subscriptions Shared
   addSub: '新增订阅 / 资产',
-  llmEntry: 'AI 智能录入',
+  llmEntry: '智能录入',
   importBtn: '导入',
   backupBtn: '下载备份',
   quickTemplates: '快捷模板',
@@ -78,7 +78,7 @@ export const zhCommon = {
   tabDomains: '域名与 RDAP',
   tabAI: '模型额度',
   tabPower: '机房电费',
-  tabVPS: 'VPS 月流量',
+  tabVPS: 'VPS 用量',
 
   // Auth Existing Keys
   setupTitle: '初始化红茶账单',
@@ -158,7 +158,7 @@ export const zhCommon = {
   'image.readFileFailed': '读取图片文件失败',
   'image.invalidDataUrl': '图片数据格式无效',
   'image.decodeFailed': '图片解码失败',
-  'image.unsupportedType': '不支持的图片格式（{mime}），仅支持 PNG、JPEG、WebP、GIF。',
+  'image.unsupportedType': '不支持的图片格式 {mime}，仅支持 PNG、JPEG、WebP、GIF。',
   'image.unknownType': '未知',
   'image.canvasUnavailable': '浏览器不支持 Canvas 2D 压缩',
   'image.emptyPayload': '图片内容为空',

@@ -27,19 +27,26 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	if baseCur == "" {
 		baseCur = "CNY"
 	}
+	acctCur := baseCur
+	if acctCur == "RTB" {
+		acctCur = "CNY"
+	}
 	var userOut any
 	if user != nil {
-		baseCur = s.GetBaseCurrency(ctx, user.ID)
+		baseCur = s.GetDisplayCurrency(ctx, user.ID)
+		acctCur = s.GetAccountingCurrency(ctx, user.ID)
 		userOut = toUserView(*user)
 	}
 	resp := map[string]any{
-		"setup_required": needsSetup,
-		"authenticated":  user != nil,
-		"auth_via":       via,
-		"user":           userOut,
-		"sso_mode":       sso.Mode,
-		"sso_name":       sso.DisplayName,
-		"base_currency":  baseCur,
+		"setup_required":      needsSetup,
+		"authenticated":       user != nil,
+		"auth_via":            via,
+		"user":                userOut,
+		"sso_mode":            sso.Mode,
+		"sso_name":            sso.DisplayName,
+		"base_currency":       baseCur,
+		"display_currency":    baseCur,
+		"accounting_currency": acctCur,
 	}
 	if ssoErr != "" {
 		resp["sso_error"] = ssoErr
@@ -92,8 +99,12 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "create initial admin failed", err)
 		return
 	}
-	if cur := strings.ToUpper(strings.TrimSpace(req.BaseCurrency)); cur != "" {
+	if cur := strings.ToUpper(strings.TrimSpace(req.BaseCurrency)); isValidCurrencyCode(cur) {
+		_ = s.Store.SetUserSetting(ctx, u.ID, "display_currency", cur, false)
 		_ = s.Store.SetUserSetting(ctx, u.ID, "base_currency", cur, false)
+		if cur != "RTB" {
+			_ = s.Store.SetUserSetting(ctx, u.ID, "accounting_currency", cur, false)
+		}
 	}
 	if err := s.Auth.IssueSession(ctx, u.ID, r, w); err != nil {
 		writeInternalError(w, "issue setup session failed", err)

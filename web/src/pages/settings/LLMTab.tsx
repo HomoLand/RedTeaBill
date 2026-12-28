@@ -1,11 +1,27 @@
 import React, { useState } from 'react'
-import { Sparkles, Link2 } from 'lucide-react'
+import { Sparkles, Link2, Check } from 'lucide-react'
 import { FluentToggle, FluentSelect, FluentInfoBar } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api, safeJsonParse } from '../../lib/api'
 import { formatProviderBadge, type ProviderMetaInfo } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
-import type { AISourceOption, LLMSettings, NotifyFn } from './types'
+import type { AISourceOption, LLMInsightsScopes, LLMSettings, NotifyFn } from './types'
+
+const DEFAULT_INSIGHTS_SCOPES: LLMInsightsScopes = {
+  subscriptions: true,
+  vps: true,
+  cloud: true,
+  ai: true,
+  electricity: true,
+}
+
+const SCOPE_ITEMS: { key: keyof LLMInsightsScopes; labelKey: string }[] = [
+  { key: 'subscriptions', labelKey: 'settings.llm.scopeSubs' },
+  { key: 'vps', labelKey: 'settings.llm.scopeVps' },
+  { key: 'cloud', labelKey: 'settings.llm.scopeCloud' },
+  { key: 'ai', labelKey: 'settings.llm.scopeAi' },
+  { key: 'electricity', labelKey: 'settings.llm.scopePower' },
+]
 
 function deriveCustomBaseURL(configJSON?: string): string {
   const cfg = safeJsonParse<Record<string, any>>(configJSON, {})
@@ -25,6 +41,7 @@ interface LLMTabProps {
   setLlmCfg: React.Dispatch<React.SetStateAction<LLMSettings>>
   aiSources: AISourceOption[]
   providerMap?: Record<string, ProviderMetaInfo>
+  onChanged?: () => void
   notify: NotifyFn
 }
 
@@ -34,10 +51,13 @@ export const LLMTab: React.FC<LLMTabProps> = ({
   setLlmCfg,
   aiSources,
   providerMap,
+  onChanged,
   notify,
 }) => {
   const { t } = createTranslator(lang)
   const [llmTest, setLlmTest] = useState<any>(null)
+  const [saving, setSaving] = useState(false)
+  const [testing, setTesting] = useState(false)
 
   const boundSourceId = (llmCfg.source_id || '').trim()
   const boundSource = boundSourceId
@@ -79,20 +99,51 @@ export const LLMTab: React.FC<LLMTabProps> = ({
     })
   }
 
+  const scopes: LLMInsightsScopes = {
+    ...DEFAULT_INSIGHTS_SCOPES,
+    ...(llmCfg.insights_scopes || {}),
+  }
+  const selectedScopeCount = SCOPE_ITEMS.filter((it) => scopes[it.key]).length
+
+  const toggleScope = (key: keyof LLMInsightsScopes) => {
+    setLlmCfg({
+      ...llmCfg,
+      insights_scopes: {
+        ...scopes,
+        [key]: !scopes[key],
+      },
+    })
+  }
+
   const saveLLM = async () => {
+    if (llmCfg.insights_enabled && selectedScopeCount === 0) {
+      notify(t('settings.llm.scopesMinOne'), 'warning')
+      return
+    }
+    setSaving(true)
     try {
       const res = await api('/api/v1/settings/llm', {
         method: 'PUT',
-        body: JSON.stringify(llmCfg),
+        body: JSON.stringify({
+          ...llmCfg,
+          smart_entry_enabled: llmCfg.smart_entry_enabled !== false,
+          supports_vision: llmCfg.supports_vision !== false,
+          insights_enabled: !!llmCfg.insights_enabled,
+          insights_scopes: scopes,
+        }),
       })
       setLlmCfg(res)
       notify(t('settings.llm.saved'), 'success')
+      onChanged?.()
     } catch (e: any) {
       notify(e.message || t('settings.llm.saveFailed'), 'error')
+    } finally {
+      setSaving(false)
     }
   }
 
   const testLLM = async () => {
+    setTesting(true)
     setLlmTest(null)
     try {
       const res = await api('/api/v1/settings/llm/test', {
@@ -109,6 +160,8 @@ export const LLMTab: React.FC<LLMTabProps> = ({
     } catch (e: any) {
       setLlmTest({ ok: false, error: e.message })
       notify(e.message || t('settings.llm.testFailed'), 'error')
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -164,7 +217,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
         <FormField label={t('settings.llm.providerLabel')}>
           <FluentSelect
             disabled={isReusingSource}
-            value={isReusingSource ? 'openai' : llmCfg.provider || 'openai'}
+            value={llmCfg.provider || 'openai'}
             onChange={(val) =>
               setLlmCfg({
                 ...llmCfg,
@@ -246,14 +299,92 @@ export const LLMTab: React.FC<LLMTabProps> = ({
         />
       )}
 
-      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 px-4 py-3">
-        <FluentToggle
-          id="llm-supports-vision"
-          checked={llmCfg.supports_vision !== false}
-          onChange={(checked) => setLlmCfg({ ...llmCfg, supports_vision: checked })}
-          label={t('settings.llm.visionLabel')}
-          description={t('settings.llm.visionDesc')}
-        />
+      <div className="space-y-2">
+        <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+          {t('settings.llm.featuresTitle')}
+        </div>
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 divide-y divide-[var(--border)]">
+          <div className="px-4 py-3">
+            <FluentToggle
+              id="llm-smart-entry-enabled"
+              checked={llmCfg.smart_entry_enabled !== false}
+              onChange={(checked) =>
+                setLlmCfg({ ...llmCfg, smart_entry_enabled: checked })
+              }
+              label={t('settings.llm.smartEntryLabel')}
+              description={t('settings.llm.smartEntryDesc')}
+            />
+          </div>
+          <div className="px-4 py-3">
+            <FluentToggle
+              id="llm-supports-vision"
+              checked={llmCfg.supports_vision !== false}
+              disabled={llmCfg.smart_entry_enabled === false}
+              onChange={(checked) =>
+                setLlmCfg({ ...llmCfg, supports_vision: checked })
+              }
+              label={t('settings.llm.visionLabel')}
+              description={t('settings.llm.visionDesc')}
+            />
+          </div>
+          <div className="px-4 py-3">
+            <FluentToggle
+              id="llm-insights-enabled"
+              checked={!!llmCfg.insights_enabled}
+              onChange={(checked) =>
+                setLlmCfg({ ...llmCfg, insights_enabled: checked })
+              }
+              label={t('settings.llm.insightsLabel')}
+              description={t('settings.llm.insightsDesc')}
+            />
+            {!!llmCfg.insights_enabled && (
+              <div className="mt-3 pt-3 border-t border-[var(--border)]/70 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                      {t('settings.llm.scopesTitle')}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[10px] font-medium text-[var(--text-muted)] tabular-nums">
+                      {selectedScopeCount} / {SCOPE_ITEMS.length}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    {t('settings.llm.scopesHint')}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {SCOPE_ITEMS.map((item) => {
+                    const active = !!scopes[item.key]
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => toggleScope(item.key)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/35 text-[var(--accent-text)]'
+                            : 'border-[var(--border)] bg-[var(--surface)]/60 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]/70'
+                        }`}
+                      >
+                        <span
+                          className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                              : 'border-[var(--border-strong)]'
+                          }`}
+                        >
+                          {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                        </span>
+                        <span>{t(item.labelKey)}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       {llmTest && (
@@ -282,16 +413,18 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           <button
             type="button"
             onClick={testLLM}
+            disabled={testing}
             className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
           >
-            {t('testConn')}
+            {testing ? t('testing') : t('testConn')}
           </button>
           <button
             type="button"
             onClick={saveLLM}
+            disabled={saving}
             className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs"
           >
-            {t('save')}
+            {saving ? t('loading') : t('save')}
           </button>
         </div>
       </div>

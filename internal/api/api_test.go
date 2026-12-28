@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,7 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/crypto"
 	"github.com/HomoLand/RedTeaBill/internal/currency"
 	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/llm"
 )
 
 func newTestServer(t *testing.T) (*Server, http.Handler) {
@@ -3009,13 +3011,13 @@ func TestBillFXSmallUnitVND(t *testing.T) {
 		t.Fatalf("VND->CNY base_amount = %.2f, want %.2f", gotCNY.BaseAmount, wantCNYAmt)
 	}
 
-	// Switch base currency to USD and verify tiny VND->USD rate does not round to 0
+	// Switch accounting & display currency to USD and verify tiny VND->USD rate does not round to 0
 	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"base_currency":"USD"}`))
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"display_currency":"USD","accounting_currency":"USD"}`))
 	req.AddCookie(cookie)
 	handler.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("switch base_currency to USD failed: %d %s", w.Code, w.Body.String())
+		t.Fatalf("switch accounting/display currency to USD failed: %d %s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(billCNY))
@@ -3569,8 +3571,8 @@ func TestPrometheusNodeDecoupledFromLinkedEntity(t *testing.T) {
 	if err := srv.SyncPrometheus(ctx, admin.ID); err != nil {
 		t.Fatalf("SyncPrometheus: %v", err)
 	}
-	if len(queries) != 2 {
-		t.Fatalf("expected 2 PromQL queries (tx+rx), got %d: %v", len(queries), queries)
+	if len(queries) != 5 {
+		t.Fatalf("expected 5 PromQL queries (tx+rx+cpu+mem+disk), got %d: %v", len(queries), queries)
 	}
 	for _, q := range queries {
 		if !strings.Contains(q, "sh-ecs-01") || strings.Contains(q, "i-bp1ecs123") {
@@ -3746,3 +3748,1156 @@ func TestTencentRazorspeedPrometheusTakeover(t *testing.T) {
 		t.Fatalf("expected Prometheus to take over 0-byte Tencent 锐驰型 without duplicates, got %+v", list2)
 	}
 }
+
+func TestDiscountedBillSpendAndProjectedDeduplication(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	curMonth := now.Format("2006-01")
+	dueThisMonth := now.Format("2006-01") + "-15"
+	paidToday := now.Format("2006-01-02")
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup admin failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	// Subscription A: 100 CNY/mo, due this month; paid with discounted bill 60 CNY (no period_start/end supplied!)
+	subA := &db.Subscription{
+		UserID: admin.ID, Name: "Discounted VPS", Category: "vps", Vendor: "greencloud",
+		Currency: "CNY", Amount: 100, BillingCycle: "monthly", NextRenewalDate: dueThisMonth, Status: "active",
+	}
+	// Subscription B: 50 CNY/mo, due this month; paid with 100%-discounted free promo bill (0 CNY)
+	subB := &db.Subscription{
+		UserID: admin.ID, Name: "Free Promo SaaS", Category: "saas", Vendor: "demo",
+		Currency: "CNY", Amount: 50, BillingCycle: "monthly", NextRenewalDate: dueThisMonth, Status: "active",
+	}
+	// Subscription C: 30 CNY/mo, due this month; NOT paid yet
+	subC := &db.Subscription{
+		UserID: admin.ID, Name: "Unpaid Media", Category: "media", Vendor: "stream",
+		Currency: "CNY", Amount: 30, BillingCycle: "monthly", NextRenewalDate: dueThisMonth, Status: "active",
+	}
+	for _, s := range []*db.Subscription{subA, subB, subC} {
+		if err := srv.Store.CreateSubscription(ctx, s); err != nil {
+			t.Fatalf("create sub %s: %v", s.Name, err)
+		}
+	}
+
+	// Create discounted bill for A WITHOUT explicit period_start/period_end -> API must auto-populate window
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(fmt.Sprintf(
+		`{"subscription_id":%q,"title":"Discounted VPS","list_amount":100,"discount_amount":40,"paid_amount":60,"currency":"CNY","paid_date":%q}`,
+		subA.ID, paidToday,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create bill A failed: %d %s", w.Code, w.Body.String())
+	}
+	var billA db.Bill
+	_ = json.Unmarshal(w.Body.Bytes(), &billA)
+	if billA.PeriodStart != paidToday || billA.PeriodEnd == "" {
+		t.Fatalf("expected bill A PeriodStart/PeriodEnd auto-populated, got %+v", billA)
+	}
+
+	// Create 100%-discounted bill for B
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(fmt.Sprintf(
+		`{"subscription_id":%q,"title":"Free Promo SaaS","list_amount":50,"discount_amount":50,"paid_amount":0,"currency":"CNY","paid_date":%q}`,
+		subB.ID, paidToday,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create bill B failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Dashboard overview:
+	// fixed_monthly = 60 (A discounted) + 0 (B 100% discounted) + 30 (C unpaid) = 90
+	// month_actual_paid = 60, month_pending_estimate = 30 (C only), month_cash_projected = 90
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("dashboard overview failed: %d %s", w.Code, w.Body.String())
+	}
+	var dash struct {
+		KPIs struct {
+			FixedMonthly         float64 `json:"fixed_monthly"`
+			MonthActualPaid      float64 `json:"month_actual_paid"`
+			MonthPendingEstimate float64 `json:"month_pending_estimate"`
+			MonthCashProjected   float64 `json:"month_cash_projected"`
+		} `json:"kpis"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &dash)
+	if math.Abs(dash.KPIs.FixedMonthly-90) > 0.01 || math.Abs(dash.KPIs.MonthActualPaid-60) > 0.01 || math.Abs(dash.KPIs.MonthPendingEstimate-30) > 0.01 || math.Abs(dash.KPIs.MonthCashProjected-90) > 0.01 {
+		t.Fatalf("expected discounted fixed=90, paid=60, pending=30, projected=90, got %+v", dash.KPIs)
+	}
+
+	// Bills summary must match pending=30, projected=90
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/bills", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var billsResp struct {
+		Summary struct {
+			MonthPaid            float64 `json:"month_paid"`
+			MonthPendingEstimate float64 `json:"month_pending_estimate"`
+			MonthProjectedTotal  float64 `json:"month_projected_total"`
+		} `json:"summary"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &billsResp)
+	if math.Abs(billsResp.Summary.MonthPaid-60) > 0.01 || math.Abs(billsResp.Summary.MonthPendingEstimate-30) > 0.01 || math.Abs(billsResp.Summary.MonthProjectedTotal-90) > 0.01 {
+		t.Fatalf("unexpected bills summary: %+v", billsResp.Summary)
+	}
+
+	// Calendar must exclude paid subs A & B from pending events
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/dashboard/calendar?year=%d&month=%d", now.Year(), int(now.Month())), nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var cal struct {
+		PendingTotal float64 `json:"pending_total"`
+		PaidTotal    float64 `json:"paid_total"`
+		MonthTotal   float64 `json:"month_total"`
+		Events       []struct {
+			ID string `json:"id"`
+		} `json:"events"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &cal)
+	if len(cal.Events) != 1 || cal.Events[0].ID != subC.ID || math.Abs(cal.PendingTotal-30) > 0.01 || math.Abs(cal.PaidTotal-60) > 0.01 || math.Abs(cal.MonthTotal-90) > 0.01 {
+		t.Fatalf("unexpected calendar totals/events for %s: %+v", curMonth, cal)
+	}
+}
+
+func TestAccountingVsDisplayCurrencySeparation(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// Setup admin with CNY
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup admin failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	// Set deterministic FX: 1 USD = 7.2 CNY (RTB defaults to 4 CNY/bottle)
+	_ = srv.FX.SetOverride(ctx, "CNY", floatPtr(7.2))
+
+	// Reject RTB as accounting_currency and electricity tariff currency
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"accounting_currency":"RTB"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for accounting_currency=RTB, got %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/electricity", bytes.NewBufferString(`{"mode":"flat","flat_rate":1.0,"currency":"RTB"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for electricity currency=RTB, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Configure: accounting=CNY, display=USD, budget=100 USD, electricity=flat 0.72 CNY/kWh @ static 100 kWh (= 72 CNY = 10 USD)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"display_currency":"USD","accounting_currency":"CNY","monthly_budget":100,"monthly_budget_currency":"USD"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update general settings failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/electricity", bytes.NewBufferString(`{"mode":"flat","flat_rate":0.72,"currency":"CNY"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update electricity tariff failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/power-source", bytes.NewBufferString(`{"mode":"static","static_watts":100}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update power source failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Bill created without explicit base_currency must lock to accounting_currency (CNY), NOT display_currency (USD)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(`{"title":"HK VPS","currency":"USD","paid_amount":10,"list_amount":10}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create bill failed: %d %s", w.Code, w.Body.String())
+	}
+	var createdBill db.Bill
+	_ = json.Unmarshal(w.Body.Bytes(), &createdBill)
+	if createdBill.BaseCurrency != "CNY" || math.Abs(createdBill.BaseAmount-72) > 0.01 {
+		t.Fatalf("expected bill locked to accounting CNY (72), got %+v", createdBill)
+	}
+
+	// Seed a historical month in CNY (720 CNY = 100 USD) and confirm dashboard converts it to USD
+	_ = srv.Store.UpsertMonthlySpend(ctx, &db.MonthlySpendHistory{
+		UserID: admin.ID, Month: "2026-01", Currency: "CNY", FixedAmount: 720, TotalAmount: 720,
+	})
+
+	// Dashboard in USD display currency: budget=100 USD, electricity = 72h? 100W * 720h = 72kWh * 0.72CNY = 51.84CNY = 7.20 USD
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var dash struct {
+		BaseCurrency          string  `json:"base_currency"`
+		DisplayCurrency       string  `json:"display_currency"`
+		AccountingCurrency    string  `json:"accounting_currency"`
+		MonthlyBudget         float64 `json:"monthly_budget"`
+		MonthlyBudgetNative   float64 `json:"monthly_budget_native"`
+		MonthlyBudgetCurrency string  `json:"monthly_budget_currency"`
+		KPIs                  struct {
+			Electricity30dKWh  float64 `json:"electricity_30d_kwh"`
+			Electricity30dCost float64 `json:"electricity_30d_cost"`
+		} `json:"kpis"`
+		MonthlyHistory []db.MonthlySpendHistory `json:"monthly_history"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &dash)
+	if dash.DisplayCurrency != "USD" || dash.AccountingCurrency != "CNY" || math.Abs(dash.MonthlyBudget-100) > 0.01 || dash.MonthlyBudgetCurrency != "USD" {
+		t.Fatalf("unexpected dashboard currency fields: %+v", dash)
+	}
+	if math.Abs(dash.KPIs.Electricity30dKWh-72) > 0.01 || math.Abs(dash.KPIs.Electricity30dCost-7.2) > 0.05 {
+		t.Fatalf("expected electricity 72kWh / 7.20 USD, got %+v", dash.KPIs)
+	}
+	if len(dash.MonthlyHistory) == 0 || dash.MonthlyHistory[0].Currency != "USD" || math.Abs(dash.MonthlyHistory[0].TotalAmount-100) > 0.1 {
+		t.Fatalf("expected 2026-01 history converted to 100 USD, got %+v", dash.MonthlyHistory)
+	}
+
+	// Switch display_currency to RTB — accounting_currency must STAY CNY and budget converts to RTB
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"display_currency":"RTB"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("switch display to RTB failed: %d %s", w.Code, w.Body.String())
+	}
+	if gotAcct := srv.GetAccountingCurrency(ctx, admin.ID); gotAcct != "CNY" {
+		t.Fatalf("expected accounting_currency preserved as CNY when display switched to RTB, got %q", gotAcct)
+	}
+	if gotBud := srv.GetMonthlyBudget(ctx, admin.ID); gotBud <= 100 {
+		t.Fatalf("expected 100 USD budget converted into >100 RTB bottles, got %.2f", gotBud)
+	}
+
+	// Pinning accounting_currency on display switch without explicit accounting_currency:
+	// create a bill while display=RTB -> must still lock to CNY (never RTB)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(`{"title":"RTB Test","currency":"CNY","paid_amount":40,"list_amount":40}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var b2 db.Bill
+	_ = json.Unmarshal(w.Body.Bytes(), &b2)
+	if b2.BaseCurrency != "CNY" {
+		t.Fatalf("expected bill locked to CNY even when display_currency=RTB, got %q", b2.BaseCurrency)
+	}
+
+	// Infra overview exposes tariff_currency=CNY and cost_30d_native=51.84 alongside display currency
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var infra struct {
+		Electricity struct {
+			Currency       string  `json:"currency"`
+			TariffCurrency string  `json:"tariff_currency"`
+			Cost30dNative  float64 `json:"cost_30d_native"`
+		} `json:"electricity"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &infra)
+	if infra.Electricity.Currency != "RTB" || infra.Electricity.TariffCurrency != "CNY" || math.Abs(infra.Electricity.Cost30dNative-51.84) > 0.05 {
+		t.Fatalf("unexpected infra electricity currencies: %+v", infra.Electricity)
+	}
+
+	// Per-user /api/v1/metrics must stay strictly in fiat accounting_currency (CNY), never RTB
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tokens", bytes.NewBufferString(`{"name":"metrics-fiat-test"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create api token failed: %d %s", w.Code, w.Body.String())
+	}
+	var tokResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &tokResp)
+	if tokResp.Token == "" {
+		t.Fatalf("expected non-empty token from POST /api/v1/tokens")
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("scrape /api/v1/metrics failed: %d %s", w.Code, w.Body.String())
+	}
+	mBody := w.Body.String()
+	if strings.Contains(mBody, `currency="RTB"`) {
+		t.Fatalf("expected /api/v1/metrics to never emit currency=\"RTB\", got:\n%s", mBody)
+	}
+	var gotBudget, gotElec, gotTotal float64
+	var seenBudget, seenElec, seenTotal bool
+	for _, line := range strings.Split(mBody, "\n") {
+		if strings.HasPrefix(line, `finops_monthly_budget{currency="CNY"} `) {
+			_, _ = fmt.Sscanf(strings.TrimPrefix(line, `finops_monthly_budget{currency="CNY"} `), "%f", &gotBudget)
+			seenBudget = true
+		}
+		if strings.HasPrefix(line, `finops_electricity_cost_30d{currency="CNY"} `) {
+			_, _ = fmt.Sscanf(strings.TrimPrefix(line, `finops_electricity_cost_30d{currency="CNY"} `), "%f", &gotElec)
+			seenElec = true
+		}
+		if strings.HasPrefix(line, `finops_monthly_total_cost{currency="CNY"} `) {
+			_, _ = fmt.Sscanf(strings.TrimPrefix(line, `finops_monthly_total_cost{currency="CNY"} `), "%f", &gotTotal)
+			seenTotal = true
+		}
+	}
+	if !seenBudget || math.Abs(gotBudget-720) > 0.01 || !seenElec || math.Abs(gotElec-51.84) > 0.01 || !seenTotal {
+		t.Fatalf("unexpected CNY metrics in /api/v1/metrics (budget=%v/%v elec=%v/%v total=%v/%v):\n%s",
+			seenBudget, gotBudget, seenElec, gotElec, seenTotal, gotTotal, mBody)
+	}
+}
+
+func TestLLMCostInsightsEndToEnd(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	var seenBody string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		seenBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		content := "```json\n" + `{"summary":"One idle VPS detected.","health_score":74,"potential_monthly_saving":20,"highlights":["Low usage VPS"],"recommendations":[{"severity":"high","category":"low_utilization","title":"Rightsize idle node","summary":"Only 2% traffic used.","evidence":"20/1000 GB","action":"Downgrade or retire.","estimated_monthly_saving":20,"related_targets":["Idle Tokyo"]}]}` + "\n```"
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": content}},
+			},
+		})
+	}))
+	defer llmSrv.Close()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"USD"}`)))
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	// 1. Disabled LLM: GET returns llm_enabled=false & report=null; POST returns 400
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/llm/insights", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var get1 struct {
+		LLMEnabled bool `json:"llm_enabled"`
+		Report     any  `json:"report"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &get1)
+	if get1.LLMEnabled || get1.Report != nil {
+		t.Fatalf("expected disabled/empty insights initially, got %+v", get1)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/insights", bytes.NewBufferString(`{"lang":"en"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when LLM disabled, got %d", w.Code)
+	}
+
+	// 2. Seed sensitive fields that MUST NOT leak to LLM
+	sub := &db.Subscription{
+		UserID: admin.ID, Name: "Idle Tokyo", Category: "vps", Vendor: "greencloud",
+		Currency: "USD", Amount: 20, BillingCycle: "monthly", Status: "active",
+		LinkedEntity: "secret-uuid-999", PrometheusNode: "private-ip-10-0-0-9",
+		Notes: "TOP-SECRET-NOTE", ExternalRef: "source:secret-src:vf:999",
+		TrafficQuotaGB: 1000, TrafficResetDay: 1,
+	}
+	_ = srv.Store.CreateSubscription(ctx, sub)
+	_ = srv.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: admin.ID, SubscriptionID: sub.ID, NodeName: "private-ip-10-0-0-9",
+		UsedGB: 20, QuotaGB: 1000, PercentUsed: 2,
+		PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31",
+		SyncedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+
+	// Enable LLM WITHOUT insights_enabled (defaults to false)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"provider":"openai","base_url":%q,"model":"mock-gpt","api_key":"sk-super-secret-key"}`,
+		llmSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("enable LLM failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// GET reports llm_enabled=true, insights_enabled=false; POST returns 400
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/llm/insights", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var getOff struct {
+		LLMEnabled      bool `json:"llm_enabled"`
+		InsightsEnabled bool `json:"insights_enabled"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &getOff)
+	if !getOff.LLMEnabled || getOff.InsightsEnabled {
+		t.Fatalf("expected llm_enabled=true and insights_enabled=false by default, got %+v", getOff)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/insights", bytes.NewBufferString(`{"lang":"en"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when insights_enabled is false, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Enable insights_enabled=true and keep smart_entry_enabled=true
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"provider":"openai","base_url":%q,"model":"mock-gpt","insights_enabled":true,"smart_entry_enabled":true}`,
+		llmSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("enable insights failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. POST generates and persists report without leaking secrets/notes/internal IDs
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/insights", bytes.NewBufferString(`{"lang":"en"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST insights failed: %d %s", w.Code, w.Body.String())
+	}
+	for _, secret := range []string{"sk-super-secret-key", "TOP-SECRET-NOTE", "secret-uuid-999", "private-ip-10-0-0-9", "source:secret-src", sub.ID} {
+		if strings.Contains(seenBody, secret) {
+			t.Fatalf("LLM insights prompt leaked sensitive value %q", secret)
+		}
+	}
+	if !strings.Contains(seenBody, "Idle Tokyo") {
+		t.Fatalf("expected sanitized prompt to include subscription name Idle Tokyo")
+	}
+
+	// 4. Subsequent GET returns cached report with insights_enabled=true
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/llm/insights", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	var get2 struct {
+		LLMEnabled      bool                    `json:"llm_enabled"`
+		InsightsEnabled bool                    `json:"insights_enabled"`
+		Report          *llm.CostInsightsReport `json:"report"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &get2)
+	if !get2.LLMEnabled || !get2.InsightsEnabled || get2.Report == nil || get2.Report.HealthScore != 74 || len(get2.Report.Recommendations) != 1 || get2.Report.Recommendations[0].ID != "rec-1" {
+		t.Fatalf("unexpected cached insights report: %+v", get2)
+	}
+
+	// 5. Turning smart_entry_enabled=false blocks /api/v1/llm/parse-subscription with 400
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"provider":"openai","base_url":%q,"model":"mock-gpt","insights_enabled":true,"smart_entry_enabled":false}`,
+		llmSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("disable smart_entry failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/parse-subscription", bytes.NewBufferString(`{"text":"VPS 10 USD monthly"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when smart_entry_enabled is false, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestLLMCostInsightsWithPrometheusNodeResources(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer prom-secret-tok-xyz" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		q := r.URL.Query().Get("query")
+		w.Header().Set("Content-Type", "application/json")
+		val := ""
+		switch {
+		case strings.Contains(q, "node-busy-internal") && strings.Contains(q, "node_cpu_seconds_total"):
+			val = "42.0"
+		case strings.Contains(q, "node-busy-internal") && strings.Contains(q, "node_memory_MemAvailable_bytes"):
+			val = "68.0"
+		case strings.Contains(q, "node-busy-internal") && strings.Contains(q, "node_filesystem_avail_bytes"):
+			val = "55.0"
+		case strings.Contains(q, "node-idle-internal") && strings.Contains(q, "node_cpu_seconds_total"):
+			val = "2.5"
+		case strings.Contains(q, "node-idle-internal") && strings.Contains(q, "node_memory_MemAvailable_bytes"):
+			val = "14.0"
+		case strings.Contains(q, "node-idle-internal") && strings.Contains(q, "node_filesystem_avail_bytes"):
+			val = "11.0"
+		}
+		if val == "" {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,%q]}]}}`, val)))
+	}))
+	defer promSrv.Close()
+
+	var seenBody string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		seenBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		content := "```json\n" + `{"summary":"1 idle VPS.","health_score":80,"potential_monthly_saving":15,"recommendations":[]}` + "\n```"
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": content}}},
+		})
+	}))
+	defer llmSrv.Close()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"USD"}`)))
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	busySub := &db.Subscription{
+		UserID: admin.ID, Name: "DB Compute Node", Category: "vps", Vendor: "hetzner",
+		Currency: "USD", Amount: 25, BillingCycle: "monthly", Status: "active",
+		PrometheusNode: "node-busy-internal", TrafficQuotaGB: 1000, TrafficResetDay: 1,
+	}
+	idleSub := &db.Subscription{
+		UserID: admin.ID, Name: "Idle Backup Box", Category: "vps", Vendor: "vultr",
+		Currency: "USD", Amount: 15, BillingCycle: "monthly", Status: "active",
+		PrometheusNode: "node-idle-internal", TrafficQuotaGB: 1000, TrafficResetDay: 1,
+	}
+	_ = srv.Store.CreateSubscription(ctx, busySub)
+	_ = srv.Store.CreateSubscription(ctx, idleSub)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	_ = srv.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: admin.ID, SubscriptionID: busySub.ID, NodeName: "node-busy-internal",
+		UsedGB: 20, QuotaGB: 1000, PercentUsed: 2, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31", SyncedAt: nowStr,
+	})
+	_ = srv.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: admin.ID, SubscriptionID: idleSub.ID, NodeName: "node-idle-internal",
+		UsedGB: 20, QuotaGB: 1000, PercentUsed: 2, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31", SyncedAt: nowStr,
+	})
+
+	// Configure Prometheus with bearer token
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/prometheus", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"url":%q,"auth_type":"bearer","bearer_token":"prom-secret-tok-xyz"}`,
+		promSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save prometheus failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Configure LLM with insights_enabled=true
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"provider":"openai","base_url":%q,"model":"mock-gpt","api_key":"sk-test","insights_enabled":true}`,
+		llmSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("enable LLM insights failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Run insights
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/insights", bytes.NewBufferString(`{"lang":"en"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST insights failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// No secret/node/URL leakage
+	for _, secret := range []string{"node-busy-internal", "node-idle-internal", "prom-secret-tok-xyz", promSrv.URL, "sk-test"} {
+		if strings.Contains(seenBody, secret) {
+			t.Fatalf("insights prompt leaked sensitive value %q", secret)
+		}
+	}
+
+	// Parse user message JSON snapshot from LLM request payload
+	var llmReq struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(seenBody), &llmReq); err != nil {
+		t.Fatalf("unmarshal llm req: %v", err)
+	}
+	var userMsg string
+	for _, m := range llmReq.Messages {
+		if m.Role == "user" {
+			userMsg = m.Content
+		}
+	}
+	idx := strings.Index(userMsg, "{")
+	if idx < 0 {
+		t.Fatalf("no JSON snapshot found in user prompt: %s", userMsg)
+	}
+	var snap llm.InsightsSnapshot
+	if err := json.Unmarshal([]byte(userMsg[idx:]), &snap); err != nil {
+		t.Fatalf("unmarshal insights snapshot: %v", err)
+	}
+	foundBusy, foundIdle := false, false
+	for _, v := range snap.VPSTraffic {
+		switch v.Name {
+		case "DB Compute Node":
+			foundBusy = true
+			if v.LowUtilization {
+				t.Fatalf("busy compute node with low traffic must NOT be flagged low_utilization: %+v", v)
+			}
+			if v.CPUAvg7dPct == nil || *v.CPUAvg7dPct != 42 || v.MemAvg7dPct == nil || *v.MemAvg7dPct != 68 || v.DiskUsedPct == nil || *v.DiskUsedPct != 55 {
+				t.Fatalf("unexpected busy node metrics: %+v", v)
+			}
+		case "Idle Backup Box":
+			foundIdle = true
+			if !v.LowUtilization {
+				t.Fatalf("idle node must be flagged low_utilization: %+v", v)
+			}
+			if v.CPUAvg7dPct == nil || *v.CPUAvg7dPct != 2.5 || v.MemAvg7dPct == nil || *v.MemAvg7dPct != 14 || v.DiskUsedPct == nil || *v.DiskUsedPct != 11 {
+				t.Fatalf("unexpected idle node metrics: %+v", v)
+			}
+		}
+	}
+	if !foundBusy || !foundIdle {
+		t.Fatalf("expected both VPS items in snapshot, got %+v", snap.VPSTraffic)
+	}
+}
+
+func TestVPSViewsDistinguishCollectedVsMissingData(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		w.Header().Set("Content-Type", "application/json")
+		val := ""
+		switch {
+		case strings.Contains(q, "node-full") && strings.Contains(q, "node_cpu_seconds_total"):
+			val = "0"
+		case strings.Contains(q, "node-full") && strings.Contains(q, "node_memory_MemAvailable_bytes"):
+			val = "35.5"
+		case strings.Contains(q, "node-full") && strings.Contains(q, "node_filesystem_avail_bytes"):
+			val = "48.0"
+		case strings.Contains(q, "node-partial") && strings.Contains(q, "node_cpu_seconds_total"):
+			val = "12.3"
+		}
+		if val == "" {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,%q]}]}}`, val)))
+	}))
+	defer promSrv.Close()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"USD"}`)))
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	subFull := &db.Subscription{
+		UserID: admin.ID, Name: "VPS-Full", Category: "vps", Vendor: "hetzner",
+		Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
+		PrometheusNode: "node-full", TrafficQuotaGB: 1000, TrafficResetDay: 1,
+	}
+	subPartial := &db.Subscription{
+		UserID: admin.ID, Name: "VPS-Partial", Category: "vps", Vendor: "vultr",
+		Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
+		PrometheusNode: "node-partial", TrafficQuotaGB: 1000, TrafficResetDay: 1,
+	}
+	subEmpty := &db.Subscription{
+		UserID: admin.ID, Name: "VPS-NoData", Category: "vps", Vendor: "linode",
+		Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
+		PrometheusNode: "node-empty", TrafficQuotaGB: 1000, TrafficResetDay: 1,
+	}
+	subUnlinked := &db.Subscription{
+		UserID: admin.ID, Name: "VPS-Unlinked", Category: "vps", Vendor: "dmit",
+		Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
+		TrafficQuotaGB: 500, TrafficResetDay: 1,
+	}
+	for _, sub := range []*db.Subscription{subFull, subPartial, subEmpty, subUnlinked} {
+		if err := srv.Store.CreateSubscription(ctx, sub); err != nil {
+			t.Fatalf("create sub %s: %v", sub.Name, err)
+		}
+	}
+	// Genuine 0.0 GB synced traffic snapshot on subFull; subPartial/subEmpty/subUnlinked have no snapshot
+	_ = srv.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: admin.ID, SubscriptionID: subFull.ID, NodeName: "node-full",
+		UsedGB: 0, QuotaGB: 1000, PercentUsed: 0, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31",
+		SyncedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+
+	getVPSMap := func() map[string]vpsTrafficView {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/infrastructure/overview", nil)
+		req.AddCookie(cookie)
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("infra overview failed: %d %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			VPSTraffic []vpsTrafficView `json:"vps_traffic"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode infra overview: %v", err)
+		}
+		m := map[string]vpsTrafficView{}
+		for _, v := range resp.VPSTraffic {
+			m[v.Name] = v
+		}
+		return m
+	}
+
+	// 1. Before Prometheus enabled: resources_status == "disabled"
+	before := getVPSMap()
+	if before["VPS-Full"].ResourcesStatus != "disabled" || !before["VPS-Full"].TrafficCollected {
+		t.Fatalf("expected VPS-Full disabled + traffic_collected=true, got %+v", before["VPS-Full"])
+	}
+	if before["VPS-Unlinked"].TrafficCollected {
+		t.Fatalf("expected VPS-Unlinked traffic_collected=false, got %+v", before["VPS-Unlinked"])
+	}
+
+	// 2. Enable Prometheus + set traffic_mode="provider_only", then sync-all?scope=vps
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/prometheus", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"url":%q,"auth_type":"none"}`, promSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save prometheus failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/traffic-source", bytes.NewBufferString(`{"mode":"provider_only"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save traffic-source failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/sources/sync-all?scope=vps", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("sync-all scope=vps failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Switch back to provider_first to inspect all 4 Prometheus-backed VPS cards
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/traffic-source", bytes.NewBufferString(`{"mode":"provider_first"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+
+	after := getVPSMap()
+	full := after["VPS-Full"]
+	if !full.TrafficCollected || full.ResourcesStatus != "ok" || full.CPUAvg7dPct == nil || *full.CPUAvg7dPct != 0 || full.MemAvg7dPct == nil || *full.MemAvg7dPct != 35.5 || full.DiskUsedPct == nil || *full.DiskUsedPct != 48 {
+		t.Fatalf("unexpected VPS-Full view: %+v", full)
+	}
+	partial := after["VPS-Partial"]
+	if partial.TrafficCollected || partial.ResourcesStatus != "partial" || partial.CPUAvg7dPct == nil || *partial.CPUAvg7dPct != 12.3 || partial.MemAvg7dPct != nil || partial.DiskUsedPct != nil {
+		t.Fatalf("unexpected VPS-Partial view: %+v", partial)
+	}
+	empty := after["VPS-NoData"]
+	if empty.TrafficCollected || empty.ResourcesStatus != "no_data" || empty.CPUAvg7dPct != nil || empty.MemAvg7dPct != nil || empty.DiskUsedPct != nil {
+		t.Fatalf("unexpected VPS-NoData view: %+v", empty)
+	}
+	unlinked := after["VPS-Unlinked"]
+	if unlinked.TrafficCollected || unlinked.ResourcesStatus != "unlinked" {
+		t.Fatalf("unexpected VPS-Unlinked view: %+v", unlinked)
+	}
+}
+
+func TestLLMCostInsightsScopeFiltering(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	promQueries := 0
+	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		promQueries++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"25.0"]}]}}`))
+	}))
+	defer promSrv.Close()
+
+	var seenBody string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		seenBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		content := "```json\n" + `{"summary":"Scoped analysis.","health_score":85,"potential_monthly_saving":0,"recommendations":[]}` + "\n```"
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": content}}},
+		})
+	}))
+	defer llmSrv.Close()
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"USD"}`)))
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	// Seed data across all 5 scopes
+	vpsSub := &db.Subscription{
+		UserID: admin.ID, Name: "Scoped-VPS", Category: "vps", Vendor: "hetzner",
+		Currency: "USD", Amount: 12, BillingCycle: "monthly", Status: "active",
+		PrometheusNode: "node-scoped", TrafficQuotaGB: 1000, TrafficResetDay: 1,
+	}
+	_ = srv.Store.CreateSubscription(ctx, vpsSub)
+	_ = srv.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: admin.ID, SubscriptionID: vpsSub.ID, NodeName: "node-scoped",
+		UsedGB: 100, QuotaGB: 1000, PercentUsed: 10, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31",
+		SyncedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
+		UserID: admin.ID, Name: "SecretSaaSPlan", Category: "saas", Vendor: "notion",
+		Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
+	})
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: admin.ID, SourceID: "c1", Provider: "aws", AccountName: "SecretCloudAcct",
+		Balance: 100, MTDSpend: 25, Currency: "USD",
+	})
+	_ = srv.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		UserID: admin.ID, SourceID: "a1", Provider: "openrouter", AccountName: "SecretAIAcct",
+		RemainingBalance: 50, TotalUsage: 15, Currency: "USD",
+	})
+	_ = srv.Store.UpsertMonthlySpend(ctx, &db.MonthlySpendHistory{
+		UserID: admin.ID, Month: "2026-11", Currency: "USD",
+		FixedAmount: 22, CloudAmount: 25, ElectricityAmount: 10, TotalAmount: 57,
+	})
+
+	// Configure Prometheus and static electricity
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/prometheus", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"url":%q,"auth_type":"none"}`, promSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/power-source", bytes.NewBufferString(`{"mode":"static","static_watts":100}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+
+	// 1. Reject insights_enabled=true with all scopes disabled
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"provider":"openai","base_url":%q,"model":"mock-gpt","api_key":"sk-scope","insights_enabled":true,"insights_scopes":{"subscriptions":false,"vps":false,"cloud":false,"ai":false,"electricity":false}}`,
+		llmSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when all scopes disabled, got %d %s", w.Code, w.Body.String())
+	}
+
+	parseSnap := func() llm.InsightsSnapshot {
+		t.Helper()
+		var llmReq struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal([]byte(seenBody), &llmReq); err != nil {
+			t.Fatalf("unmarshal llm req: %v", err)
+		}
+		var userMsg string
+		for _, m := range llmReq.Messages {
+			if m.Role == "user" {
+				userMsg = m.Content
+			}
+		}
+		idx := strings.Index(userMsg, "{")
+		if idx < 0 {
+			t.Fatalf("no snapshot JSON in user msg: %s", userMsg)
+		}
+		var snap llm.InsightsSnapshot
+		if err := json.Unmarshal([]byte(userMsg[idx:]), &snap); err != nil {
+			t.Fatalf("unmarshal snap: %v", err)
+		}
+		return snap
+	}
+
+	// 2. VPS-only scope: NO subscriptions/cloud/ai/electricity/history leaked
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"provider":"openai","base_url":%q,"model":"mock-gpt","api_key":"sk-scope","insights_enabled":true,"insights_scopes":{"subscriptions":false,"vps":true,"cloud":false,"ai":false,"electricity":false}}`,
+		llmSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save vps-only scope failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/insights", bytes.NewBufferString(`{"lang":"en"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST insights (vps-only) failed: %d %s", w.Code, w.Body.String())
+	}
+	for _, excluded := range []string{"SecretSaaSPlan", "SecretCloudAcct", "SecretAIAcct", "homelab_power"} {
+		if strings.Contains(seenBody, excluded) {
+			t.Fatalf("vps-only insights leaked excluded data %q", excluded)
+		}
+	}
+	snap1 := parseSnap()
+	if len(snap1.IncludedScopes) != 1 || snap1.IncludedScopes[0] != "vps" || len(snap1.VPSTraffic) != 1 {
+		t.Fatalf("unexpected vps-only snap: %+v", snap1)
+	}
+	if len(snap1.Subscriptions) != 0 || len(snap1.CloudAccounts) != 0 || len(snap1.AIAccounts) != 0 || snap1.Electricity != nil || len(snap1.MonthlyHistory) != 0 || len(snap1.CategoryShare) != 0 || len(snap1.TopVendors) != 0 {
+		t.Fatalf("expected non-VPS fields empty in vps-only snap: %+v", snap1)
+	}
+
+	// 3. Subscriptions + AI only: NO VPS/cloud/electricity and ZERO Prometheus queries
+	promQueries = 0
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(
+		`{"enabled":true,"provider":"openai","base_url":%q,"model":"mock-gpt","insights_enabled":true,"insights_scopes":{"subscriptions":true,"vps":false,"cloud":false,"ai":true,"electricity":false}}`,
+		llmSrv.URL,
+	)))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save subs+ai scope failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/llm/insights", bytes.NewBufferString(`{"lang":"en"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST insights (subs+ai) failed: %d %s", w.Code, w.Body.String())
+	}
+	if promQueries != 0 {
+		t.Fatalf("expected 0 Prometheus queries when vps scope disabled, got %d", promQueries)
+	}
+	if strings.Contains(seenBody, "SecretCloudAcct") || strings.Contains(seenBody, "cpu_avg_7d_pct") {
+		t.Fatalf("subs+ai insights leaked cloud or Prometheus node metrics")
+	}
+	snap2 := parseSnap()
+	if len(snap2.Subscriptions) != 2 || len(snap2.AIAccounts) != 1 || len(snap2.VPSTraffic) != 0 || len(snap2.CloudAccounts) != 0 || snap2.Electricity != nil {
+		t.Fatalf("unexpected subs+ai snap: %+v", snap2)
+	}
+	if len(snap2.MonthlyHistory) == 0 || snap2.MonthlyHistory[0].CloudAmount != 0 || snap2.MonthlyHistory[0].ElectricityAmount != 0 || snap2.MonthlyHistory[0].TotalAmount != 22 {
+		t.Fatalf("expected history restricted to subscriptions only (22), got %+v", snap2.MonthlyHistory)
+	}
+}
+
+func TestRound1HardeningValidationAndCurrencySeparation(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// 1. Setup writes explicit display_currency, accounting_currency, and base_currency
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	u, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	for _, k := range []string{"display_currency", "accounting_currency", "base_currency"} {
+		st, ok, err := srv.Store.GetUserSetting(ctx, u.ID, k)
+		if err != nil || !ok || st.ValueText != "CNY" {
+			t.Fatalf("expected setup setting %s=CNY, got ok=%v val=%q err=%v", k, ok, st.ValueText, err)
+		}
+	}
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.AddCookie(cookie)
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 2. General settings validation
+	for _, bad := range []string{
+		`{"monthly_budget":-10}`,
+		`{"redtea_unit_price_cny":0}`,
+		`{"redtea_unit_price_cny":-2}`,
+		`{"accounting_currency":"USD;DROP"}`,
+		`{"display_currency":"12"}`,
+		`{"monthly_budget_currency":"US"}`,
+	} {
+		if rr := doReq(http.MethodPut, "/api/v1/settings/general", bad); rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for general %s, got %d %s", bad, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 3. Electricity settings validation
+	for _, bad := range []string{
+		`{"mode":"flat","flat_rate":-0.5,"currency":"CNY"}`,
+		`{"mode":"tiered","flat_rate":0,"currency":"CNY","tiers":[{"up_to_kwh":100,"rate":-0.2}]}`,
+		`{"mode":"tiered","flat_rate":0,"currency":"CNY","tiers":[{"up_to_kwh":-10,"rate":0.5}]}`,
+	} {
+		if rr := doReq(http.MethodPut, "/api/v1/settings/electricity", bad); rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for electricity %s, got %d %s", bad, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 4. Alert rules threshold validation
+	for _, bad := range []string{
+		`{"rules":[{"rule_type":"cloud_low_balance","enabled":true,"threshold_json":"{\"min_balance\":50,\"currency\":\"RTB\"}"}]}`,
+		`{"rules":[{"rule_type":"ai_low_balance","enabled":true,"threshold_json":"{\"min_balance\":10,\"currency\":\"rtb\"}"}]}`,
+		`{"rules":[{"rule_type":"cloud_low_balance","enabled":true,"threshold_json":"{\"min_balance\":-1}"}]}`,
+		`{"rules":[{"rule_type":"vps_traffic_high","enabled":true,"threshold_json":"{\"percent\":-5}"}]}`,
+		`{"rules":[{"rule_type":"expiry_reminder","enabled":true,"threshold_json":"{\"days\":[7,-1]}"}]}`,
+		`{"rules":[{"rule_type":"sync_failure","enabled":true,"threshold_json":"{\"consecutive_failures\":0}"}]}`,
+	} {
+		if rr := doReq(http.MethodPut, "/api/v1/alerts/rules", bad); rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for alerts %s, got %d %s", bad, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 5. Bills & subscriptions reject RTB currency and negative amounts, and normalize bill amounts on PUT
+	for _, bad := range []string{
+		`{"name":"BadRTB","category":"vps","currency":"RTB","amount":10,"billing_cycle":"monthly"}`,
+		`{"name":"NegAmt","category":"vps","currency":"USD","amount":-5,"billing_cycle":"monthly"}`,
+	} {
+		if rr := doReq(http.MethodPost, "/api/v1/subscriptions", bad); rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for subscription %s, got %d %s", bad, rr.Code, rr.Body.String())
+		}
+	}
+	for _, bad := range []string{
+		`{"title":"BadRTB","currency":"RTB","paid_amount":10}`,
+		`{"title":"NegPaid","currency":"USD","paid_amount":-1}`,
+		`{"title":"NegList","currency":"USD","list_amount":-1}`,
+		`{"title":"NegDisc","currency":"USD","discount_amount":-1}`,
+	} {
+		if rr := doReq(http.MethodPost, "/api/v1/bills", bad); rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for bill %s, got %d %s", bad, rr.Code, rr.Body.String())
+		}
+	}
+	createBillRR := doReq(http.MethodPost, "/api/v1/bills", `{"title":"NormalizeMe","currency":"CNY","paid_amount":80,"list_amount":100}`)
+	if createBillRR.Code != http.StatusCreated {
+		t.Fatalf("create bill failed: %d %s", createBillRR.Code, createBillRR.Body.String())
+	}
+	var createdBill db.Bill
+	_ = json.Unmarshal(createBillRR.Body.Bytes(), &createdBill)
+	updBillRR := doReq(http.MethodPut, "/api/v1/bills/"+createdBill.ID, `{"title":"NormalizeMe","currency":"CNY","list_amount":120,"discount_amount":30,"paid_amount":0}`)
+	if updBillRR.Code != http.StatusOK {
+		t.Fatalf("update bill failed: %d %s", updBillRR.Code, updBillRR.Body.String())
+	}
+	var updatedBill db.Bill
+	_ = json.Unmarshal(updBillRR.Body.Bytes(), &updatedBill)
+	if math.Abs(updatedBill.PaidAmount-90) > 1e-6 {
+		t.Fatalf("expected normalized paid_amount=90 on PUT, got %+v", updatedBill)
+	}
+
+	// 6. Renewal ALWAYS rolls up current month even when update_default_amount=false
+	now := time.Now().UTC()
+	subRR := doReq(http.MethodPost, "/api/v1/subscriptions", fmt.Sprintf(`{"name":"RollupSub","category":"vps","currency":"CNY","amount":100,"billing_cycle":"monthly","next_renewal_date":%q,"status":"active"}`, now.Format("2006-01-02")))
+	if subRR.Code != http.StatusCreated {
+		t.Fatalf("create sub failed: %d %s", subRR.Code, subRR.Body.String())
+	}
+	var sub db.Subscription
+	_ = json.Unmarshal(subRR.Body.Bytes(), &sub)
+	renBad := doReq(http.MethodPost, "/api/v1/subscriptions/"+sub.ID+"/renew", `{"paid_amount":-5}`)
+	if renBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for negative renew paid_amount, got %d", renBad.Code)
+	}
+	renRR := doReq(http.MethodPost, "/api/v1/subscriptions/"+sub.ID+"/renew", fmt.Sprintf(`{"paid_amount":40,"paid_date":%q,"update_default_amount":false}`, now.Format("2006-01-02")))
+	if renRR.Code != http.StatusOK {
+		t.Fatalf("renew failed: %d %s", renRR.Code, renRR.Body.String())
+	}
+	hist, _ := srv.Store.ListMonthlySpendHistory(ctx, u.ID, 2)
+	if len(hist) == 0 || math.Abs(hist[len(hist)-1].FixedAmount-40) > 1e-6 {
+		t.Fatalf("expected monthly history rolled up to discounted 40 CNY without update_default_amount, got %+v", hist)
+	}
+
+	// 7. Backup export separates display_currency, accounting_currency, and native monthly_budget, and scrubs secrets
+	if rr := doReq(http.MethodPut, "/api/v1/settings/general", `{"display_currency":"RTB","accounting_currency":"CNY","monthly_budget":200,"monthly_budget_currency":"USD"}`); rr.Code != http.StatusOK {
+		t.Fatalf("update general failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", `{"enabled":true,"provider":"openai","base_url":"","model":"gpt-4o-mini","api_key":"sk-super-secret-backup-check"}`); rr.Code != http.StatusOK {
+		t.Fatalf("save llm failed: %d %s", rr.Code, rr.Body.String())
+	}
+	bakRR := doReq(http.MethodGet, "/api/v1/backup/export", "")
+	if bakRR.Code != http.StatusOK {
+		t.Fatalf("backup export failed: %d %s", bakRR.Code, bakRR.Body.String())
+	}
+	if strings.Contains(bakRR.Body.String(), "sk-super-secret-backup-check") {
+		t.Fatalf("backup export leaked llm api_key!")
+	}
+	var bak map[string]any
+	_ = json.Unmarshal(bakRR.Body.Bytes(), &bak)
+	if bak["display_currency"] != "RTB" || bak["base_currency"] != "RTB" || bak["accounting_currency"] != "CNY" || bak["monthly_budget_currency"] != "USD" || bak["monthly_budget"] != float64(200) {
+		t.Fatalf("unexpected backup currency fields: display=%v base=%v acct=%v budget=%v budget_cur=%v",
+			bak["display_currency"], bak["base_currency"], bak["accounting_currency"], bak["monthly_budget"], bak["monthly_budget_currency"])
+	}
+
+	// 8. handleTestLLMSettings blocks sending stored key when existing.BaseURL is empty and target origin differs,
+	//    and clears masked api_key when switching from source_id reuse to manual.
+	testDiffHost := doReq(http.MethodPost, "/api/v1/settings/llm/test", `{"provider":"openai","base_url":"https://evil.example.com/v1","model":"gpt-4o-mini","api_key":""}`)
+	if testDiffHost.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sending stored key with empty existing BaseURL to different origin, got %d %s", testDiffHost.Code, testDiffHost.Body.String())
+	}
+	var seenAuth string
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"bad key"}`))
+	}))
+	defer mockLLM.Close()
+	encSrc, _ := srv.Cipher.EncryptMap(map[string]string{"api_key": "sk-from-source-123"})
+	ds := &db.DataSource{UserID: u.ID, Provider: "openai", Category: "ai", Name: "OA", Enabled: true, SecretsEnc: encSrc}
+	if err := srv.Store.CreateDataSource(ctx, ds); err != nil {
+		t.Fatalf("create source: %v", err)
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":%q,"model":"gpt-4o-mini","source_id":%q}`, mockLLM.URL, ds.ID)); rr.Code != http.StatusOK {
+		t.Fatalf("save llm source reuse failed: %d %s", rr.Code, rr.Body.String())
+	}
+	testMasked := doReq(http.MethodPost, "/api/v1/settings/llm/test", fmt.Sprintf(`{"provider":"openai","base_url":%q,"model":"gpt-4o-mini","source_id":"","api_key":"****-123"}`, mockLLM.URL))
+	if testMasked.Code != http.StatusOK {
+		t.Fatalf("expected 200 ok=false response, got %d %s", testMasked.Code, testMasked.Body.String())
+	}
+	if strings.Contains(seenAuth, "****") {
+		t.Fatalf("handleTestLLMSettings forwarded literal masked API key upstream: %q", seenAuth)
+	}
+
+	// 9. Dashboard high_traffic_vps ignores uncollected VPS snapshots
+	if rr := doReq(http.MethodPost, "/api/v1/subscriptions", `{"name":"UncollectedVPS","category":"vps","currency":"USD","amount":5,"billing_cycle":"monthly","traffic_quota_gb":1000,"status":"active"}`); rr.Code != http.StatusCreated {
+		t.Fatalf("create uncollected vps failed: %d %s", rr.Code, rr.Body.String())
+	}
+	dashRR := doReq(http.MethodGet, "/api/v1/dashboard/overview", "")
+	if dashRR.Code != http.StatusOK {
+		t.Fatalf("dashboard overview failed: %d %s", dashRR.Code, dashRR.Body.String())
+	}
+	var dash struct {
+		KPIs struct {
+			HighTrafficVPS int `json:"high_traffic_vps"`
+		} `json:"kpis"`
+	}
+	_ = json.Unmarshal(dashRR.Body.Bytes(), &dash)
+	if dash.KPIs.HighTrafficVPS != 0 {
+		t.Fatalf("expected high_traffic_vps=0 for uncollected VPS, got %d", dash.KPIs.HighTrafficVPS)
+	}
+}
+
+func floatPtr(v float64) *float64 { return &v }

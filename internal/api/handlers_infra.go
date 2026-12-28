@@ -17,26 +17,69 @@ import (
 )
 
 type vpsTrafficView struct {
-	SubscriptionID string  `json:"subscription_id"`
-	Name           string  `json:"name"`
-	Vendor         string  `json:"vendor"`
-	NodeName       string  `json:"node_name"`
-	QuotaGB        float64 `json:"quota_gb"`
-	ResetDay       int     `json:"reset_day"`
-	TrafficMode    string  `json:"traffic_mode"`
-	UsedGB         float64 `json:"used_gb"`
-	PercentUsed    float64 `json:"percent_used"`
-	PeriodStart    string  `json:"period_start"`
-	PeriodEnd      string  `json:"period_end"`
-	SyncedAt       string  `json:"synced_at"`
-	Source         string  `json:"source"`             // provider | prometheus
-	Provider       string  `json:"provider,omitempty"` // aliyun | tencent | virtfusion | virtualizor | prometheus
+	SubscriptionID    string   `json:"subscription_id"`
+	Name              string   `json:"name"`
+	Vendor            string   `json:"vendor"`
+	NodeName          string   `json:"node_name"`
+	QuotaGB           float64  `json:"quota_gb"`
+	ResetDay          int      `json:"reset_day"`
+	TrafficMode       string   `json:"traffic_mode"`
+	UsedGB            float64  `json:"used_gb"`
+	PercentUsed       float64  `json:"percent_used"`
+	TrafficCollected  bool     `json:"traffic_collected"`
+	PeriodStart       string   `json:"period_start"`
+	PeriodEnd         string   `json:"period_end"`
+	SyncedAt          string   `json:"synced_at"`
+	Source            string   `json:"source"`             // provider | prometheus
+	Provider          string   `json:"provider,omitempty"` // aliyun | tencent | virtfusion | virtualizor | prometheus
+	CPUAvg7dPct       *float64 `json:"cpu_avg_7d_pct,omitempty"`
+	MemAvg7dPct       *float64 `json:"mem_avg_7d_pct,omitempty"`
+	DiskUsedPct       *float64 `json:"disk_used_pct,omitempty"`
+	ResourcesStatus   string   `json:"resources_status,omitempty"` // ok | partial | no_data | error | unlinked | disabled
+	ResourcesSyncedAt string   `json:"resources_synced_at,omitempty"`
 }
 
 func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now time.Time) ([]vpsTrafficView, promcol.TrafficSourceConfig) {
 	vpsSnaps, _ := s.Store.ListLatestVPSTrafficSnapshots(ctx, userID)
 	subs, _ := s.Store.ListSubscriptions(ctx, userID)
 	trafficCfg := s.GetTrafficSourceConfig(ctx, userID)
+	promCfg := s.GetPrometheusConfig(ctx, userID)
+	promEnabled := promCfg.Enabled && strings.TrimSpace(promCfg.URL) != ""
+	nodeResSnaps := s.loadNodeResourceSnapshots(ctx, userID)
+
+	attachResources := func(item *vpsTrafficView, linkedSub *db.Subscription) {
+		if !promEnabled {
+			item.ResourcesStatus = "disabled"
+			return
+		}
+		var rs NodeResourceSnapshot
+		var hasRS bool
+		if linkedSub != nil {
+			rs, hasRS = nodeResSnaps[linkedSub.ID]
+		}
+		if hasRS && (rs.CPUAvg7dPct != nil || rs.MemAvg7dPct != nil || rs.DiskUsedPct != nil) {
+			item.CPUAvg7dPct = rs.CPUAvg7dPct
+			item.MemAvg7dPct = rs.MemAvg7dPct
+			item.DiskUsedPct = rs.DiskUsedPct
+			item.ResourcesStatus = rs.Status
+			item.ResourcesSyncedAt = rs.SyncedAt
+			return
+		}
+		if linkedSub == nil || strings.TrimSpace(linkedSub.EffectivePrometheusNode()) == "" {
+			item.ResourcesStatus = "unlinked"
+			return
+		}
+		if hasRS {
+			if rs.Status == "error" || rs.Status == "no_data" {
+				item.ResourcesStatus = rs.Status
+			} else {
+				item.ResourcesStatus = "no_data"
+			}
+			item.ResourcesSyncedAt = rs.SyncedAt
+			return
+		}
+		item.ResourcesStatus = "no_data"
+	}
 	sourceTrafficModeByID := map[string]string{}
 	sourceNames := map[string]string{}
 	if sources, err := s.Store.ListDataSources(ctx, userID); err == nil {
@@ -106,22 +149,25 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 						periodEnd = pe.Format("2006-01-02")
 					}
 				}
-				vpsList = append(vpsList, vpsTrafficView{
-					SubscriptionID: "panel:" + pt.ID,
-					Name:           name,
-					Vendor:         vendor,
-					NodeName:       nodeName,
-					QuotaGB:        pt.QuotaGB,
-					ResetDay:       resetDay,
-					UsedGB:         pt.UsedGB,
-					PercentUsed:    pt.PercentUsed,
-					PeriodStart:    periodStart,
-					PeriodEnd:      periodEnd,
-					TrafficMode:    trafficMode,
-					SyncedAt:       pt.SyncedAt,
-					Source:         "provider",
-					Provider:       pt.Provider,
-				})
+				item := vpsTrafficView{
+					SubscriptionID:   "panel:" + pt.ID,
+					Name:             name,
+					Vendor:           vendor,
+					NodeName:         nodeName,
+					QuotaGB:          pt.QuotaGB,
+					ResetDay:         resetDay,
+					UsedGB:           pt.UsedGB,
+					PercentUsed:      pt.PercentUsed,
+					TrafficCollected: pt.QuotaGB > 0 || pt.UsedGB > 0,
+					PeriodStart:      periodStart,
+					PeriodEnd:        periodEnd,
+					TrafficMode:      trafficMode,
+					SyncedAt:         pt.SyncedAt,
+					Source:           "provider",
+					Provider:         pt.Provider,
+				}
+				attachResources(&item, matchedSub)
+				vpsList = append(vpsList, item)
 			}
 		}
 		if cloudSnaps, err := s.Store.ListLatestCloudSnapshots(ctx, userID); err == nil {
@@ -137,27 +183,31 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 					name = nm
 				}
 				vpsList = append(vpsList, vpsTrafficView{
-					SubscriptionID: "cloud:" + cs.SourceID,
-					Name:           name,
-					Vendor:         cs.Provider,
-					QuotaGB:        cs.TrafficTotalGB,
-					UsedGB:         round2(used),
-					PercentUsed:    pct,
-					TrafficMode:    "",
-					SyncedAt:       cs.SyncedAt,
-					Source:         "provider",
-					Provider:       cs.Provider,
+					SubscriptionID:   "cloud:" + cs.SourceID,
+					Name:             name,
+					Vendor:           cs.Provider,
+					QuotaGB:          cs.TrafficTotalGB,
+					UsedGB:           round2(used),
+					PercentUsed:      pct,
+					TrafficCollected: true,
+					TrafficMode:      "",
+					SyncedAt:         cs.SyncedAt,
+					Source:           "provider",
+					Provider:         cs.Provider,
 				})
 			}
 		}
 	}
 	if trafficCfg.Mode == "provider_first" || trafficCfg.Mode == "prometheus_only" {
-		for _, sub := range subs {
+		for i := range subs {
+			sub := subs[i]
 			if sub.Status != "active" || sub.Category != "vps" {
 				continue
 			}
 			snap, hasSnap := snapBySub[sub.ID]
-			if sub.TrafficQuotaGB <= 0 && !hasSnap && strings.TrimSpace(sub.PrometheusNode) == "" {
+			rs, hasRS := nodeResSnaps[sub.ID]
+			hasNodeRes := promEnabled && hasRS && (rs.CPUAvg7dPct != nil || rs.MemAvg7dPct != nil || rs.DiskUsedPct != nil)
+			if sub.TrafficQuotaGB <= 0 && !hasSnap && strings.TrimSpace(sub.PrometheusNode) == "" && !hasNodeRes {
 				continue
 			}
 			if trafficCfg.Mode == "provider_first" {
@@ -186,23 +236,25 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 			}
 			ps, pe := renewal.MonthlyCycleWindow(sub.TrafficResetDay, now)
 			item := vpsTrafficView{
-				SubscriptionID: sub.ID,
-				Name:           sub.Name,
-				Vendor:         sub.Vendor,
-				NodeName:       sub.EffectivePrometheusNode(),
-				QuotaGB:        sub.TrafficQuotaGB,
-				ResetDay:       sub.TrafficResetDay,
-				TrafficMode:    sub.TrafficMode,
-				PeriodStart:    ps.Format("2006-01-02"),
-				PeriodEnd:      pe.Format("2006-01-02"),
-				Source:         "prometheus",
-				Provider:       "prometheus",
+				SubscriptionID:   sub.ID,
+				Name:             sub.Name,
+				Vendor:           sub.Vendor,
+				NodeName:         sub.EffectivePrometheusNode(),
+				QuotaGB:          sub.TrafficQuotaGB,
+				ResetDay:         sub.TrafficResetDay,
+				TrafficMode:      sub.TrafficMode,
+				TrafficCollected: hasSnap,
+				PeriodStart:      ps.Format("2006-01-02"),
+				PeriodEnd:        pe.Format("2006-01-02"),
+				Source:           "prometheus",
+				Provider:         "prometheus",
 			}
 			if hasSnap {
 				item.UsedGB = snap.UsedGB
 				item.PercentUsed = snap.PercentUsed
 				item.SyncedAt = snap.SyncedAt
 			}
+			attachResources(&item, &subs[i])
 			vpsList = append(vpsList, item)
 		}
 	}
@@ -212,6 +264,9 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 		}
 		if vpsList[i].UsedGB != vpsList[j].UsedGB {
 			return vpsList[i].UsedGB > vpsList[j].UsedGB
+		}
+		if vpsList[i].TrafficCollected != vpsList[j].TrafficCollected {
+			return vpsList[i].TrafficCollected
 		}
 		return strings.ToLower(vpsList[i].Name) < strings.ToLower(vpsList[j].Name)
 	})
@@ -224,7 +279,7 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserFromContext(ctx).ID
-	baseCur := s.GetBaseCurrency(ctx, uid)
+	baseCur := s.GetDisplayCurrency(ctx, uid)
 	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
 	doms, _ := s.Store.ListDomainRecords(ctx, uid)
 	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx, uid)
@@ -271,10 +326,17 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 	vpsList, trafficCfg := s.buildVPSTrafficViews(ctx, uid, now)
 
 	tariff := s.GetElectricityTariff(ctx, uid)
-	est := s.ResolveElectricityEstimate(ctx, uid)
+	est := s.ResolveElectricityEstimateIn(ctx, uid, baseCur)
+	costNative := est.Cost
+	if !strings.EqualFold(tariff.Currency, baseCur) && est.Source != "bill" && est.KWh > 0 {
+		costNative, _ = promcol.CalculateElectricityCostWithOffset(est.KWh, est.PriorYTDKWh, tariff)
+	} else if !strings.EqualFold(tariff.Currency, baseCur) && est.Source == "bill" {
+		costNative = s.FX.Convert(est.Cost, baseCur, tariff.Currency)
+	}
 	elecInfo := map[string]any{
 		"kwh_30d":          round2(est.KWh),
 		"cost_30d":         round2(est.Cost),
+		"cost_30d_native":  round2(costNative),
 		"source":           est.Source,
 		"prior_ytd_kwh":    round2(est.PriorYTDKWh),
 		"prior_ytd_source": est.PriorYTDSource,
@@ -283,6 +345,7 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 		"last_error":       est.LastError,
 		"breakdown":        est.Breakdown,
 		"currency":         baseCur,
+		"tariff_currency":  tariff.Currency,
 		"tariff":           tariff,
 		"power_source":     powerCfg,
 	}

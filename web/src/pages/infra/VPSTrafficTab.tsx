@@ -94,11 +94,14 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {vpsList.map((v: any) => {
             const unlimited = Number(v.quota_gb) <= 0
-            const high = !unlimited && v.percent_used >= 85
-            const mid = !unlimited && !high && v.percent_used >= 60
+            const trafficCollected = v.traffic_collected !== false
+            const high = trafficCollected && !unlimited && v.percent_used >= 85
+            const mid = trafficCollected && !unlimited && !high && v.percent_used >= 60
             const isProm = v.source === 'prometheus'
             const isPanel = !isProm && isMultiVendorPanel(v.provider, providerMap)
             const isSharedPack = String(v.subscription_id || '').startsWith('cloud:')
+            const resStatus = String(v.resources_status || '')
+            const showResources = !isSharedPack && resStatus !== '' && resStatus !== 'disabled'
 
             const badgeKey = isProm ? 'prometheus' : v.provider
             const sourceBadgeLabel =
@@ -119,10 +122,16 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
               ? [distinctVendorLabel, t('infra.vps.sharedPack')].filter(Boolean).join(' · ')
               : distinctVendorLabel
 
+            const resMetrics: { key: string; label: string; value: number | null | undefined }[] = [
+              { key: 'cpu', label: t('infra.vps.resCpu'), value: v.cpu_avg_7d_pct },
+              { key: 'mem', label: t('infra.vps.resMem'), value: v.mem_avg_7d_pct },
+              { key: 'disk', label: t('infra.vps.resDisk'), value: v.disk_used_pct },
+            ]
+
             return (
               <div
                 key={v.subscription_id}
-                className={`rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4 space-y-3 min-w-0 ${
+                className={`h-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 ${
                   high ? 'border-red-500/50 shadow-sm shadow-red-500/10' : ''
                 }`}
               >
@@ -153,7 +162,11 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                       {subtitleText || '\u00A0'}
                     </div>
                   </div>
-                  {unlimited ? (
+                  {!trafficCollected ? (
+                    <span className="text-xs font-medium text-[var(--text-muted)] shrink-0 pt-0.5 whitespace-nowrap">
+                      {t('infra.vps.notCollected')}
+                    </span>
+                  ) : unlimited ? (
                     <span className="text-xs font-medium text-[var(--text-muted)] shrink-0 pt-0.5 whitespace-nowrap">
                       {t('infra.vps.unlimited')}
                     </span>
@@ -171,27 +184,37 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="h-2.5 rounded-full bg-[var(--surface-2)] overflow-hidden p-[1px] border border-[var(--border)]">
-                  {unlimited ? (
-                    <div className="h-full w-full rounded-full bg-[var(--border-strong)]/35" />
-                  ) : (
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        high
-                          ? 'bg-gradient-to-r from-red-500 to-rose-400'
-                          : mid
-                            ? 'bg-gradient-to-r from-amber-500 to-yellow-400'
-                            : 'bg-gradient-to-r from-emerald-500 to-teal-400'
-                      }`}
-                      style={{ width: `${Math.min(v.percent_used, 100)}%` }}
-                    />
-                  )}
-                </div>
+                {!trafficCollected ? (
+                  <div className="h-2.5 rounded-full bg-[var(--surface-2)]/60 border border-dashed border-[var(--border-strong)]/60" />
+                ) : (
+                  <div className="h-2.5 rounded-full bg-[var(--surface-2)] overflow-hidden p-[1px] border border-[var(--border)]">
+                    {unlimited ? (
+                      <div className="h-full w-full rounded-full bg-[var(--border-strong)]/35" />
+                    ) : (
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${
+                          high
+                            ? 'bg-gradient-to-r from-red-500 to-rose-400'
+                            : mid
+                              ? 'bg-gradient-to-r from-amber-500 to-yellow-400'
+                              : 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                        }`}
+                        style={{ width: `${Math.min(v.percent_used, 100)}%` }}
+                      />
+                    )}
+                  </div>
+                )}
                 <div className="flex flex-wrap justify-between gap-x-2 gap-y-1 text-[11px] sm:text-xs text-[var(--text-muted)] tabular-nums">
                   <span>
-                    {unlimited
-                      ? `${t('infra.vps.usedUnlimited', { used: used.toFixed(1) })}${dir ? ` · ${dir}` : ''}`
-                      : `${used.toFixed(1)} / ${v.quota_gb} GB${dir ? ` · ${dir}` : ''}`}
+                    {!trafficCollected
+                      ? `${
+                          unlimited
+                            ? t('infra.vps.trafficNotCollected')
+                            : t('infra.vps.quotaNotCollected', { quota: v.quota_gb })
+                        }${dir ? ` · ${dir}` : ''}`
+                      : unlimited
+                        ? `${t('infra.vps.usedUnlimited', { used: used.toFixed(1) })}${dir ? ` · ${dir}` : ''}`
+                        : `${used.toFixed(1)} / ${v.quota_gb} GB${dir ? ` · ${dir}` : ''}`}
                   </span>
                   <span
                     title={
@@ -210,6 +233,82 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                         })}
                   </span>
                 </div>
+
+                {showResources && (
+                  <div className="pt-2.5 mt-auto border-t border-[var(--border)]/70">
+                    {resStatus === 'unlinked' ? (
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                        <span>{t('infra.vps.resTitle')}</span>
+                        <span className="truncate">{t('infra.vps.resUnlinked')}</span>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {(resStatus === 'no_data' || resStatus === 'error') && (
+                          <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                            <span className="text-[var(--text-muted)]">{t('infra.vps.resTitle')}</span>
+                            <span
+                              className={
+                                resStatus === 'error'
+                                  ? 'text-red-500 font-medium'
+                                  : 'text-[var(--text-muted)]'
+                              }
+                            >
+                              {resStatus === 'error'
+                                ? t('infra.vps.resError')
+                                : t('infra.vps.notCollected')}
+                            </span>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-3 gap-2.5">
+                          {resMetrics.map((m) => {
+                            const hasVal = typeof m.value === 'number' && Number.isFinite(m.value)
+                            const val = hasVal ? Number(m.value) : 0
+                            const rHigh = hasVal && val >= 85
+                            const rMid = hasVal && !rHigh && val >= 65
+                            return (
+                              <div key={m.key} className="space-y-1 min-w-0">
+                                <div className="flex items-center justify-between gap-1 text-[10.5px] tabular-nums">
+                                  <span className="text-[var(--text-muted)] truncate">
+                                    {m.label}
+                                  </span>
+                                  <span
+                                    className={
+                                      !hasVal
+                                        ? 'text-[var(--text-muted)]'
+                                        : rHigh
+                                          ? 'text-red-500 font-semibold'
+                                          : rMid
+                                            ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                                            : 'text-[var(--text-secondary)] font-medium'
+                                    }
+                                  >
+                                    {hasVal ? `${val.toFixed(1)}%` : '--'}
+                                  </span>
+                                </div>
+                                {hasVal ? (
+                                  <div className="h-1.5 rounded-full bg-[var(--surface-2)] overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full transition-all duration-300 ${
+                                        rHigh
+                                          ? 'bg-red-500'
+                                          : rMid
+                                            ? 'bg-amber-500'
+                                            : 'bg-emerald-500'
+                                      }`}
+                                      style={{ width: `${Math.min(Math.max(val, 0), 100)}%` }}
+                                    />
+                                  </div>
+                                ) : (
+                                  <div className="h-1.5 rounded-full bg-[var(--surface-2)]/60 border border-dashed border-[var(--border-strong)]/50" />
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )
           })}

@@ -66,7 +66,7 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
 
   // Subscriptions Shared
   addSub: 'Add Asset / Sub',
-  llmEntry: 'AI Smart Entry',
+  llmEntry: 'Smart Entry',
   importBtn: 'Import',
   backupBtn: 'Backup',
   quickTemplates: 'Templates',
@@ -80,7 +80,7 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
   tabDomains: 'Domains & RDAP',
   tabAI: 'Model Credits',
   tabPower: 'Electricity',
-  tabVPS: 'VPS Traffic',
+  tabVPS: 'VPS Usage',
 
   // Auth Existing Keys
   setupTitle: 'Set up RedTeaBill',
@@ -160,7 +160,7 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
   'image.readFileFailed': 'Failed to read image file',
   'image.invalidDataUrl': 'Invalid image data URL',
   'image.decodeFailed': 'Failed to decode image',
-  'image.unsupportedType': 'Unsupported image type ({mime}). Allowed: PNG, JPEG, WebP, GIF.',
+  'image.unsupportedType': 'Unsupported image type {mime}. Allowed: PNG, JPEG, WebP, GIF.',
   'image.unknownType': 'unknown',
   'image.canvasUnavailable': 'Canvas 2D context unavailable',
   'image.emptyPayload': 'Empty image payload',

@@ -27,6 +27,8 @@ interface AuthStatus {
   sso_name?: string
   sso_error?: string
   base_currency?: string
+  display_currency?: string
+  accounting_currency?: string
 }
 
 type ToastVariant = 'info' | 'success' | 'warning' | 'error'
@@ -184,6 +186,22 @@ export const App: React.FC = () => {
     }
   }
 
+  const handleChangeDisplayCurrency = async (nextCur: string) => {
+    const cur = nextCur.toUpperCase()
+    try {
+      await api('/api/v1/settings/general', {
+        method: 'PUT',
+        body: JSON.stringify({ display_currency: cur }),
+      })
+      setAuth((prev) =>
+        prev ? { ...prev, base_currency: cur, display_currency: cur } : prev,
+      )
+      setRefreshTick((n) => n + 1)
+    } catch (e: any) {
+      showToast(e.message || t('settings.general.saveFailed'), 'error')
+    }
+  }
+
   const handleLogout = async () => {
     try {
       await api('/api/v1/auth/logout', { method: 'POST' })
@@ -228,7 +246,8 @@ export const App: React.FC = () => {
         onToggleLang={() => setLang((l) => getNextLang(l))}
         dark={dark}
         onToggleDark={() => setDark((d) => !d)}
-        baseCurrency={auth.base_currency || 'CNY'}
+        baseCurrency={auth.display_currency || auth.base_currency || 'CNY'}
+        onChangeDisplayCurrency={handleChangeDisplayCurrency}
         username={auth.user?.username || 'admin'}
         onSyncAll={handleSyncAll}
         syncing={syncing}

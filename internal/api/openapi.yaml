@@ -49,7 +49,7 @@ paths:
   /api/v1/metrics:
     get:
       summary: Per-user Prometheus billing & quota metrics exposition
-      description: Low-cardinality FinOps metrics strictly isolated to the authenticated user (finops_*, cloud_account_balance, cloud_credit_balance, cloud_mtd_spend, domain_*, ai_credit_*). Strictly requires a Personal API Token (Authorization Bearer rtb_... or X-API-Key). Session cookies and Trusted-Proxy SSO headers are rejected with 401.
+      description: Low-cardinality FinOps metrics strictly isolated to the authenticated user (finops_*, cloud_account_balance, cloud_credit_balance, cloud_mtd_spend, domain_*, ai_credit_*). Currency-denominated metrics are always reported in the user's fiat accounting_currency (never RTB, unaffected by UI display_currency switches). Strictly requires a Personal API Token (Authorization Bearer rtb_... or X-API-Key). Session cookies and Trusted-Proxy SSO headers are rejected with 401.
       security:
         - bearerToken: []
         - apiKeyHeader: []
@@ -286,12 +286,16 @@ paths:
       responses:
         "201":
           description: Created bill
+        "400":
+          description: Invalid bill fields (negative/NaN amounts or RTB currency)
   /api/v1/bills/{id}:
     put:
       summary: Update an actual bill record (preserves locked fx_rate/base_amount when omitted)
       responses:
         "200":
           description: Updated bill
+        "400":
+          description: Invalid bill fields (negative/NaN amounts or RTB currency)
     delete:
       summary: Delete an actual bill record
       responses:
@@ -398,20 +402,22 @@ paths:
       responses:
         "200":
           description: Updated tariff
+        "400":
+          description: Invalid tariff currency (RTB is display-only) or negative/NaN rate/threshold
   /api/v1/settings/llm:
     get:
-      summary: Get LLM smart entry settings (including optional source_id & supports_vision flag; API key masked)
+      summary: Get AI assistant settings (including optional source_id, smart_entry_enabled, supports_vision, insights_enabled, and insights_scopes; API key masked)
       responses:
         "200":
           description: LLM configuration
     put:
-      summary: Update LLM smart entry settings (enabled, provider, base_url, model, api_key, optional AI source_id reuse, supports_vision)
+      summary: Update AI assistant settings (enabled, provider, base_url, model, api_key, optional AI source_id reuse, smart_entry_enabled, supports_vision, insights_enabled, insights_scopes)
       responses:
         "200":
           description: Updated LLM configuration
   /api/v1/settings/llm/test:
     post:
-      summary: Test LLM smart entry connectivity with a sample prompt
+      summary: Test AI assistant connectivity with a sample prompt
       responses:
         "200":
           description: Test result
@@ -527,6 +533,8 @@ paths:
       responses:
         "200":
           description: Updated rules
+        "400":
+          description: Unsupported rule_type or invalid threshold_json (e.g. RTB currency, negative threshold, consecutive_failures < 1)
   /api/v1/alerts/evaluate:
     post:
       summary: Evaluate all alert rules immediately with daily deduplication
@@ -541,17 +549,34 @@ paths:
           description: Alert logs
   /api/v1/settings/general:
     get:
-      summary: Get base currency (including RTB), monthly budget, and redtea_unit_price_cny
+      summary: Get display currency (including RTB), fiat accounting currency, monthly budget (with independent currency), and redtea_unit_price_cny
       responses:
         "200":
-          description: General settings including redtea_rate_to_usd and redtea_unit_price_base
+          description: General settings including display_currency, accounting_currency, monthly_budget, monthly_budget_currency, and redtea_unit_price_base
     put:
-      summary: Update base currency, monthly budget, and redtea_unit_price_cny
+      summary: Update display currency, accounting currency, monthly budget/currency, and redtea_unit_price_cny
       responses:
         "200":
           description: Updated general settings
+        "400":
+          description: Invalid currency code, accounting_currency=RTB, negative monthly_budget, or non-positive redtea_unit_price_cny
         "403":
           description: Admin access required to modify redtea_unit_price_cny
+  /api/v1/llm/insights:
+    get:
+      summary: Get cached LLM low-utilization and cost optimization insights report
+      responses:
+        "200":
+          description: Cached report (or null) plus llm_enabled and insights_enabled flags
+    post:
+      summary: Generate a fresh LLM low-utilization and cost optimization report from sanitized FinOps metrics
+      responses:
+        "200":
+          description: Newly generated report persisted for the user
+        "400":
+          description: LLM is disabled, API key not configured, or insights_enabled is false
+        "409":
+          description: Insights analysis already in progress
   /api/v1/currency/rates:
     get:
       summary: List FX rates and manual overrides
@@ -572,7 +597,7 @@ paths:
           description: Updated rates
   /api/v1/backup/export:
     get:
-      summary: Download JSON backup (secrets masked)
+      summary: Download JSON backup (secrets masked, separated display_currency/accounting_currency and native monthly_budget)
       responses:
         "200":
           description: Backup file

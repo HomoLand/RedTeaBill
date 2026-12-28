@@ -157,11 +157,12 @@ func (c *SystemCollector) Collect(ch chan<- prometheus.Metric) {
 
 // UserProvider supplies per-user FinOps dependencies for GET /api/v1/metrics.
 type UserProvider struct {
-	Store       *db.DB
-	FX          *currency.Service
-	BaseCur     func(context.Context, string) string
-	MonthlyBudg func(context.Context, string) float64
-	ElecStats   func(context.Context, string) (float64, float64)
+	Store             *db.DB
+	FX                *currency.Service
+	BaseCur           func(context.Context, string) string
+	MonthlyBudg       func(context.Context, string) float64
+	ElecStats         func(context.Context, string) (float64, float64)
+	ProviderMTDDedups func(provider string) bool
 }
 
 // UserCollector implements prometheus.Collector exposing strictly low-cardinality
@@ -199,9 +200,9 @@ func NewUserCollector(ctx context.Context, p *UserProvider, userID string) *User
 		p:      p,
 		userID: userID,
 		monthlyTotalCost: prometheus.NewDesc(
-			"finops_monthly_total_cost", "Total all-in monthly spend in base currency.", []string{"currency"}, nil),
+			"finops_monthly_total_cost", "Total all-in monthly spend in fiat accounting currency.", []string{"currency"}, nil),
 		monthlyBudget: prometheus.NewDesc(
-			"finops_monthly_budget", "Configured monthly budget in base currency.", []string{"currency"}, nil),
+			"finops_monthly_budget", "Configured monthly budget in fiat accounting currency.", []string{"currency"}, nil),
 		subMonthlyCost: prometheus.NewDesc(
 			"finops_subscription_monthly_cost", "Normalized monthly amortized subscription cost by category.", []string{"category", "currency"}, nil),
 		subCount: prometheus.NewDesc(
@@ -211,7 +212,7 @@ func NewUserCollector(ctx context.Context, p *UserProvider, userID string) *User
 		elecKWh30d: prometheus.NewDesc(
 			"finops_electricity_kwh_30d", "Homelab 30-day energy consumption in kWh.", nil, nil),
 		elecCost30d: prometheus.NewDesc(
-			"finops_electricity_cost_30d", "Homelab 30-day electricity cost in base currency.", []string{"currency"}, nil),
+			"finops_electricity_cost_30d", "Homelab 30-day electricity cost in fiat accounting currency.", []string{"currency"}, nil),
 		vpsTrafficUsed: prometheus.NewDesc(
 			"finops_vps_traffic_used_bytes", "VPS billing cycle traffic used in bytes.", []string{"node"}, nil),
 		vpsTrafficQuota: prometheus.NewDesc(
@@ -255,6 +256,18 @@ func (c *UserCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.aiCreditBalance
 }
 
+func normalizeFiatCurrency(cur, fallback string) string {
+	c := strings.ToUpper(strings.TrimSpace(cur))
+	if c != "" && c != "RTB" {
+		return c
+	}
+	fb := strings.ToUpper(strings.TrimSpace(fallback))
+	if fb != "" && fb != "RTB" {
+		return fb
+	}
+	return "CNY"
+}
+
 func emitUniqueMetric(ch chan<- prometheus.Metric, seen map[string]bool, desc *prometheus.Desc, val float64, labels ...string) {
 	key := strings.Join(labels, "\x00")
 	if seen[key] {
@@ -267,14 +280,14 @@ func emitUniqueMetric(ch chan<- prometheus.Metric, seen map[string]bool, desc *p
 }
 
 func (c *UserCollector) effectiveSubBaseAmount(sub db.Subscription, activeBills map[string]db.Bill, baseCur string) float64 {
-	if b, ok := activeBills[sub.ID]; ok {
+	if b, ok := activeBills[sub.ID]; ok && (b.PaidAmount > 0 || b.DiscountAmount > 0 || b.ListAmount > 0 || b.BaseAmount > 0) {
 		var paidBase float64
 		if strings.EqualFold(b.BaseCurrency, baseCur) {
 			paidBase = b.BaseAmount
 		} else if c.p.FX != nil {
 			paidBase = c.p.FX.Convert(b.BaseAmount, b.BaseCurrency, baseCur)
 		}
-		if paidBase > 0 {
+		if paidBase >= 0 {
 			return paidBase
 		}
 	}
@@ -298,11 +311,10 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 	now := time.Now().UTC()
-	today := now.Format("2006-01-02")
 
 	baseCur := "CNY"
 	if c.p.BaseCur != nil {
-		baseCur = c.p.BaseCur(ctx, uid)
+		baseCur = normalizeFiatCurrency(c.p.BaseCur(ctx, uid), "CNY")
 	}
 	budget := 0.0
 	if c.p.MonthlyBudg != nil {
@@ -313,43 +325,38 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	emitUniqueMetric(ch, map[string]bool{}, c.monthlyBudget, budget, baseCur)
 
-	activeBills := map[string]db.Bill{}
-	if bills, err := c.p.Store.ListBills(ctx, uid, ""); err == nil {
-		for _, b := range bills {
-			if b.SubscriptionID == "" || b.PeriodStart == "" || b.PeriodEnd == "" {
-				continue
-			}
-			if _, exists := activeBills[b.SubscriptionID]; exists {
-				continue
-			}
-			if b.PeriodStart <= today && today < b.PeriodEnd {
-				activeBills[b.SubscriptionID] = b
-			}
-		}
-	}
+	subs, _ := c.p.Store.ListSubscriptions(ctx, uid)
 	if ctx.Err() != nil {
 		return
 	}
+	bills, _ := c.p.Store.ListBills(ctx, uid, "")
+	if ctx.Err() != nil {
+		return
+	}
+	activeBills := renewal.ResolveActiveBillsBySub(subs, bills, now)
 
 	// Subscriptions
 	fixedTotal := 0.0
+	syncedBySource := map[string]float64{}
 	byCatCost := map[string]float64{}
 	byCatCount := map[string]float64{}
 	seenSubDays := map[string]bool{}
-	var subs []db.Subscription
-	if list, err := c.p.Store.ListSubscriptions(ctx, uid); err == nil {
-		subs = list
-		for _, s := range subs {
-			if s.Status != "active" {
-				continue
+	for _, s := range subs {
+		if s.Status != "active" {
+			continue
+		}
+		mCost := renewal.MonthlyAmortized(c.effectiveSubBaseAmount(s, activeBills, baseCur), s.BillingCycle, s.CustomCycleMonths)
+		fixedTotal += mCost
+		byCatCost[s.Category] += mCost
+		byCatCount[s.Category]++
+		if ref := strings.TrimSpace(s.ExternalRef); strings.HasPrefix(ref, "source:") {
+			parts := strings.SplitN(ref, ":", 3)
+			if len(parts) >= 3 && parts[1] != "" {
+				syncedBySource[parts[1]] += mCost
 			}
-			mCost := renewal.MonthlyAmortized(c.effectiveSubBaseAmount(s, activeBills, baseCur), s.BillingCycle, s.CustomCycleMonths)
-			fixedTotal += mCost
-			byCatCost[s.Category] += mCost
-			byCatCount[s.Category]++
-			if days, ok := renewal.DaysUntil(s.NextRenewalDate, now); ok {
-				emitUniqueMetric(ch, seenSubDays, c.subDaysUntil, float64(days), s.Name, s.Category, s.Vendor)
-			}
+		}
+		if days, ok := renewal.DaysUntil(s.NextRenewalDate, now); ok {
+			emitUniqueMetric(ch, seenSubDays, c.subDaysUntil, float64(days), s.Name, s.Category, s.Vendor)
 		}
 	}
 	if ctx.Err() != nil {
@@ -362,6 +369,20 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 		emitUniqueMetric(ch, map[string]bool{}, c.subCount, n, cat)
 	}
 
+	// Data sources (fetched before cloud/AI snapshots so renamed display names apply consistently)
+	sources, sourcesErr := c.p.Store.ListDataSources(ctx, uid)
+	if ctx.Err() != nil {
+		return
+	}
+	sourceNames := map[string]string{}
+	if sourcesErr == nil {
+		for _, ds := range sources {
+			if nm := strings.TrimSpace(ds.Name); nm != "" {
+				sourceNames[ds.ID] = nm
+			}
+		}
+	}
+
 	// Cloud snapshots
 	cloudMTDTotal := 0.0
 	seenCloudBal := map[string]bool{}
@@ -369,14 +390,34 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	seenCloudMTD := map[string]bool{}
 	if snaps, err := c.p.Store.ListLatestCloudSnapshots(ctx, uid); err == nil {
 		for _, s := range snaps {
-			emitUniqueMetric(ch, seenCloudBal, c.cloudBalance, s.Balance, s.Provider, s.AccountName, s.Currency)
-			emitUniqueMetric(ch, seenCloudCred, c.cloudCreditBalance, s.CreditBalance, s.Provider, s.AccountName, s.Currency)
-			emitUniqueMetric(ch, seenCloudMTD, c.cloudMTDSpend, s.MTDSpend, s.Provider, s.AccountName, s.Currency)
-			if strings.EqualFold(s.Currency, baseCur) {
-				cloudMTDTotal += s.MTDSpend
-			} else if c.p.FX != nil {
-				cloudMTDTotal += c.p.FX.Convert(s.MTDSpend, s.Currency, baseCur)
+			cur := normalizeFiatCurrency(s.Currency, baseCur)
+			acctName := s.AccountName
+			if nm := sourceNames[s.SourceID]; nm != "" {
+				acctName = nm
 			}
+			bal, cred, mtd := s.Balance, s.CreditBalance, s.MTDSpend
+			if strings.EqualFold(strings.TrimSpace(s.Currency), "RTB") {
+				if c.p.FX != nil {
+					bal = c.p.FX.Convert(bal, "RTB", baseCur)
+					cred = c.p.FX.Convert(cred, "RTB", baseCur)
+					mtd = c.p.FX.Convert(mtd, "RTB", baseCur)
+				} else {
+					bal, cred, mtd = 0, 0, 0
+				}
+			}
+			emitUniqueMetric(ch, seenCloudBal, c.cloudBalance, bal, s.Provider, acctName, cur)
+			emitUniqueMetric(ch, seenCloudCred, c.cloudCreditBalance, cred, s.Provider, acctName, cur)
+			emitUniqueMetric(ch, seenCloudMTD, c.cloudMTDSpend, mtd, s.Provider, acctName, cur)
+			mBase := 0.0
+			if strings.EqualFold(cur, baseCur) {
+				mBase = mtd
+			} else if c.p.FX != nil {
+				mBase = c.p.FX.Convert(mtd, cur, baseCur)
+			}
+			if c.p.ProviderMTDDedups != nil && c.p.ProviderMTDDedups(s.Provider) {
+				mBase = math.Max(0, mBase-syncedBySource[s.SourceID])
+			}
+			cloudMTDTotal += mBase
 		}
 	}
 	if ctx.Err() != nil {
@@ -386,7 +427,7 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	// Data source sync health
 	seenSyncOK := map[string]bool{}
 	seenSyncTS := map[string]bool{}
-	if sources, err := c.p.Store.ListDataSources(ctx, uid); err == nil {
+	if sourcesErr == nil {
 		for _, ds := range sources {
 			okVal := 0.0
 			if ds.LastStatus == "ok" {
@@ -422,6 +463,9 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	seenPanelSubIDs := map[string]bool{}
 	if panelSnaps, err := c.p.Store.ListPanelTrafficSnapshots(ctx, uid); err == nil {
 		for _, pt := range panelSnaps {
+			if pt.QuotaGB <= 0 && pt.UsedGB <= 0 {
+				continue
+			}
 			matchedSub := db.MatchPanelSubscription(pt, subs)
 			if matchedSub != nil {
 				seenPanelSubIDs[matchedSub.ID] = true
@@ -499,7 +543,20 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	seenAI := map[string]bool{}
 	if aiSnaps, err := c.p.Store.ListLatestAICreditSnapshots(ctx, uid); err == nil {
 		for _, s := range aiSnaps {
-			emitUniqueMetric(ch, seenAI, c.aiCreditBalance, s.RemainingBalance, s.Provider, s.AccountName, s.Currency)
+			cur := normalizeFiatCurrency(s.Currency, baseCur)
+			acctName := s.AccountName
+			if nm := sourceNames[s.SourceID]; nm != "" {
+				acctName = nm
+			}
+			bal := s.RemainingBalance
+			if strings.EqualFold(strings.TrimSpace(s.Currency), "RTB") {
+				if c.p.FX != nil {
+					bal = c.p.FX.Convert(bal, "RTB", baseCur)
+				} else {
+					bal = 0
+				}
+			}
+			emitUniqueMetric(ch, seenAI, c.aiCreditBalance, bal, s.Provider, acctName, cur)
 		}
 	}
 }

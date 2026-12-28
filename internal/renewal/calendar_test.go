@@ -140,3 +140,90 @@ func TestMonthlyCycleWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveActiveBillsBySubAndPaidCheck(t *testing.T) {
+	now := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	subs := []db.Subscription{
+		{ID: "s-inferred", BillingCycle: "monthly", NextRenewalDate: "2027-01-10"},
+		{ID: "s-early", BillingCycle: "annual", NextRenewalDate: "2028-01-15"},
+		{ID: "s-free", BillingCycle: "monthly", NextRenewalDate: "2027-01-05"},
+		{ID: "s-far", BillingCycle: "annual", NextRenewalDate: "2028-06-01"},
+	}
+	bills := []db.Bill{
+		// Inferred window from PaidDate (2026-12-10 -> 2027-01-10)
+		{ID: "b-inferred", SubscriptionID: "s-inferred", PaidDate: "2026-12-10", PaidAmount: 15, ListAmount: 25, DiscountAmount: 10},
+		// Early renewal paid <= today, starts 18 days later and ends on NextRenewalDate
+		{ID: "b-early", SubscriptionID: "s-early", PaidDate: "2026-12-28", PeriodStart: "2027-01-15", PeriodEnd: "2028-01-15", PaidAmount: 80, ListAmount: 120, DiscountAmount: 40},
+		// 100% discounted bill covering today
+		{ID: "b-free", SubscriptionID: "s-free", PaidDate: "2026-12-05", PeriodStart: "2026-12-05", PeriodEnd: "2027-01-05", PaidAmount: 0, ListAmount: 20, DiscountAmount: 20},
+		// Far-future bill (> 45 days after PaidDate and doesn't end on NextRenewalDate)
+		{ID: "b-far", SubscriptionID: "s-far", PaidDate: "2026-12-01", PeriodStart: "2027-04-01", PeriodEnd: "2028-04-01", PaidAmount: 50},
+	}
+
+	active := ResolveActiveBillsBySub(subs, bills, now)
+	if active["s-inferred"].ID != "b-inferred" {
+		t.Fatalf("expected inferred bill b-inferred active, got %+v", active["s-inferred"])
+	}
+	if active["s-early"].ID != "b-early" {
+		t.Fatalf("expected early renewal bill b-early active, got %+v", active["s-early"])
+	}
+	if active["s-free"].ID != "b-free" || active["s-free"].PaidAmount != 0 {
+		t.Fatalf("expected 100%% discounted bill b-free active, got %+v", active["s-free"])
+	}
+	if _, ok := active["s-far"]; ok {
+		t.Fatalf("expected far-future bill s-far NOT active")
+	}
+
+	if !IsSubPaidForDueDate("s-inferred", "2026-12-29", bills) {
+		t.Fatalf("expected s-inferred marked paid for Dec 2026 due date")
+	}
+	if IsSubPaidForDueDate("s-inferred", "2027-01-10", bills) {
+		t.Fatalf("expected s-inferred NOT marked paid for Jan 2027 due date")
+	}
+	if !IsSubPaidForDueDate("s-early", "2027-01-20", bills) {
+		t.Fatalf("expected s-early marked paid for due date covered by PeriodStart..PeriodEnd")
+	}
+	if IsSubPaidForDueDate("s-early", "2028-01-15", bills) {
+		t.Fatalf("expected s-early NOT marked paid at exclusive PeriodEnd")
+	}
+
+	// Explicit PeriodStart..PeriodEnd ending on dueDate must NOT match even if PaidDate is in the same YYYY-MM
+	explicitBills := []db.Bill{
+		{ID: "b-prev", SubscriptionID: "s-exp", PaidDate: "2026-12-01", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-29", PaidAmount: 10},
+	}
+	if IsSubPaidForDueDate("s-exp", "2026-12-29", explicitBills) {
+		t.Fatalf("expected explicit prior-cycle bill ending on dueDate NOT to mark dueDate paid")
+	}
+	if !IsSubPaidForDueDate("s-exp", "2026-12-15", explicitBills) {
+		t.Fatalf("expected explicit bill to mark mid-cycle dueDate paid")
+	}
+
+	// Late same-month manual payment with auto-populated [paidToday, nextMonth) must still mark same-month dueDate paid
+	lateBills := []db.Bill{
+		{ID: "b-late", SubscriptionID: "s-late", PaidDate: "2026-12-28", PeriodStart: "2026-12-28", PeriodEnd: "2027-01-28", PaidAmount: 30},
+	}
+	if !IsSubPaidForDueDate("s-late", "2026-12-15", lateBills) {
+		t.Fatalf("expected late same-month payment to mark dueDate 2026-12-15 paid")
+	}
+
+	// ShiftDateString negative clamping across leap-year / month-end boundaries
+	if got, err := ShiftDateString("2024-03-31", -1); err != nil || got != "2024-02-29" {
+		t.Fatalf("ShiftDateString(2024-03-31, -1) = %q err=%v, want 2024-02-29", got, err)
+	}
+	if got, err := ShiftDateString("2025-01-31", -11); err != nil || got != "2024-02-29" {
+		t.Fatalf("ShiftDateString(2025-01-31, -11) = %q err=%v, want 2024-02-29", got, err)
+	}
+
+	// Overlapping bills: newest-first wins; custom cycle infers window
+	ovSubs := []db.Subscription{
+		{ID: "s-ov", BillingCycle: "custom", CustomCycleMonths: 3},
+	}
+	ovBills := []db.Bill{
+		{ID: "b-newest", SubscriptionID: "s-ov", PaidDate: "2026-12-20", PaidAmount: 18},
+		{ID: "b-older", SubscriptionID: "s-ov", PaidDate: "2026-11-20", PaidAmount: 30},
+	}
+	ovActive := ResolveActiveBillsBySub(ovSubs, ovBills, now)
+	if ovActive["s-ov"].ID != "b-newest" {
+		t.Fatalf("expected newest overlapping custom-cycle bill b-newest, got %+v", ovActive["s-ov"])
+	}
+}

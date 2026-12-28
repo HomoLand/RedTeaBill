@@ -93,6 +93,171 @@ func AdvanceRenewalDate(current time.Time, cycle string, customMonths int) time.
 	return time.Date(ny, nm, day, 0, 0, 0, 0, time.UTC)
 }
 
+// ShiftDateString parses YYYY-MM-DD (or RFC3339), shifts it by months (positive or negative)
+// with end-of-month/leap-year clamping, and returns YYYY-MM-DD.
+func ShiftDateString(dateStr string, months int) (string, error) {
+	t, err := ParseDate(dateStr)
+	if err != nil {
+		return "", err
+	}
+	y := t.Year()
+	m := int(t.Month()) - 1 + months
+	ny := y + m/12
+	rem := m % 12
+	if rem < 0 {
+		ny--
+		rem += 12
+	}
+	nm := time.Month(rem + 1)
+	day := t.Day()
+	maxDay := DaysInMonth(ny, nm)
+	if day > maxDay {
+		day = maxDay
+	}
+	return time.Date(ny, nm, day, 0, 0, 0, 0, time.UTC).Format("2006-01-02"), nil
+}
+
+// ResolveActiveBillsBySub returns the most recent bill representing the active billing cycle
+// for each subscription. Bills should be ordered newest-first (paid_date DESC, created_at DESC).
+// When period_start/period_end are omitted on a linked bill, the window is inferred from
+// paid_date (or period_start/period_end) plus the subscription's billing cycle.
+// A second pass accepts early renewals paid on or before today whose cycle starts within 45 days
+// (or ends on the subscription's next_renewal_date).
+func ResolveActiveBillsBySub(subs []db.Subscription, bills []db.Bill, now time.Time) map[string]db.Bill {
+	todayT := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
+	today := todayT.Format("2006-01-02")
+
+	subByID := make(map[string]db.Subscription, len(subs))
+	for _, s := range subs {
+		subByID[s.ID] = s
+	}
+
+	type billWindow struct {
+		bill  db.Bill
+		start string
+		end   string
+	}
+	windows := make([]billWindow, 0, len(bills))
+	for _, b := range bills {
+		if b.SubscriptionID == "" {
+			continue
+		}
+		ps := strings.TrimSpace(b.PeriodStart)
+		pe := strings.TrimSpace(b.PeriodEnd)
+		if len(ps) > 10 {
+			ps = ps[:10]
+		}
+		if len(pe) > 10 {
+			pe = pe[:10]
+		}
+		sub, hasSub := subByID[b.SubscriptionID]
+		switch {
+		case ps != "" && pe != "":
+			// explicit window
+		case ps != "" && hasSub:
+			if adv, err := AdvanceDateString(ps, sub.BillingCycle, sub.CustomCycleMonths); err == nil {
+				pe = adv
+			}
+		case pe != "" && hasSub:
+			if shift, err := ShiftDateString(pe, -CycleMonths(sub.BillingCycle, sub.CustomCycleMonths)); err == nil {
+				ps = shift
+			}
+		case strings.TrimSpace(b.PaidDate) != "" && hasSub:
+			pd := strings.TrimSpace(b.PaidDate)
+			if len(pd) > 10 {
+				pd = pd[:10]
+			}
+			ps = pd
+			if adv, err := AdvanceDateString(pd, sub.BillingCycle, sub.CustomCycleMonths); err == nil {
+				pe = adv
+			}
+		}
+		if ps == "" || pe == "" {
+			continue
+		}
+		windows = append(windows, billWindow{bill: b, start: ps, end: pe})
+	}
+
+	out := map[string]db.Bill{}
+	// Pass 1: bill directly covering today's date [start, end)
+	for _, w := range windows {
+		if _, exists := out[w.bill.SubscriptionID]; exists {
+			continue
+		}
+		if w.start <= today && today < w.end {
+			out[w.bill.SubscriptionID] = w.bill
+		}
+	}
+	// Pass 2: early renewal paid <= today for the upcoming active cycle
+	for _, w := range windows {
+		if _, exists := out[w.bill.SubscriptionID]; exists {
+			continue
+		}
+		pd := strings.TrimSpace(w.bill.PaidDate)
+		if len(pd) > 10 {
+			pd = pd[:10]
+		}
+		if pd == "" || pd > today || w.start <= today {
+			continue
+		}
+		sub, hasSub := subByID[w.bill.SubscriptionID]
+		if hasSub && sub.NextRenewalDate != "" && w.end == sub.NextRenewalDate {
+			out[w.bill.SubscriptionID] = w.bill
+			continue
+		}
+		if pdT, err := ParseDate(pd); err == nil {
+			if stT, err := ParseDate(w.start); err == nil {
+				if diffDays := stT.Sub(pdT).Hours() / 24; diffDays >= 0 && diffDays <= 45 {
+					out[w.bill.SubscriptionID] = w.bill
+				}
+			}
+		}
+	}
+	return out
+}
+
+// IsSubPaidForDueDate reports whether a subscription already has a recorded bill paying for
+// the given dueDate (either paid in the same YYYY-MM month or explicitly covering dueDate).
+func IsSubPaidForDueDate(subID, dueDate string, bills []db.Bill) bool {
+	if subID == "" || strings.TrimSpace(dueDate) == "" {
+		return false
+	}
+	due := strings.TrimSpace(dueDate)
+	if len(due) > 10 {
+		due = due[:10]
+	}
+	dueYM := ""
+	if len(due) >= 7 {
+		dueYM = due[:7]
+	}
+	for _, b := range bills {
+		if b.SubscriptionID != subID {
+			continue
+		}
+		ps := strings.TrimSpace(b.PeriodStart)
+		pe := strings.TrimSpace(b.PeriodEnd)
+		if len(ps) > 10 {
+			ps = ps[:10]
+		}
+		if len(pe) > 10 {
+			pe = pe[:10]
+		}
+		if ps != "" && pe != "" {
+			if ps <= due && due < pe {
+				return true
+			}
+			if pe <= due {
+				continue
+			}
+		}
+		pd := strings.TrimSpace(b.PaidDate)
+		if dueYM != "" && strings.HasPrefix(pd, dueYM) {
+			return true
+		}
+	}
+	return false
+}
+
 // AdvanceDateString parses YYYY-MM-DD, advances it by cycle, and returns YYYY-MM-DD.
 func AdvanceDateString(dateStr, cycle string, customMonths int) (string, error) {
 	t, err := ParseDate(dateStr)

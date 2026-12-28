@@ -325,3 +325,92 @@ func TestDomainExpiryAlertDeduplication(t *testing.T) {
 		t.Fatalf("unexpected domain alert payload: %s", payloads[0])
 	}
 }
+
+func TestAlertRenameRTBFallbackAndWebhookRedaction(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "notify_r1.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	k, _ := crypto.LoadOrCreateMasterKey("notify-r1-key", t.TempDir())
+	cipher, _ := crypto.NewCipher(k)
+	fx := currency.NewService(store)
+
+	var payloads []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fail" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("bad Bearer WH_SECRET_999"))
+			return
+		}
+		var buf [4096]byte
+		n, _ := r.Body.Read(buf[:])
+		payloads = append(payloads, string(buf[:n]))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Webhook error redacts secret header value
+	wh := &WebhookNotifier{
+		Client:  srv.Client(),
+		URL:     srv.URL + "/fail",
+		Headers: map[string]string{"Authorization": "Bearer WH_SECRET_999"},
+	}
+	if err := wh.Send(ctx, AlertPayload{Title: "t"}); err == nil || strings.Contains(err.Error(), "WH_SECRET_999") {
+		t.Fatalf("expected redacted webhook error, got %v", err)
+	}
+
+	u := &db.User{Username: "owner", Role: "admin", Enabled: true}
+	_ = store.CreateUser(ctx, u)
+	_ = store.CreateNotificationChannel(ctx, &db.NotificationChannel{
+		UserID: u.ID, Name: "WH", Type: "webhook", Enabled: true, ConfigJSON: `{"url":"` + srv.URL + `"}`,
+	})
+	// RTB threshold currency must fall back to accounting currency (CNY)
+	_ = store.UpsertAlertRule(ctx, u.ID, "cloud_low_balance", true, `{"min_balance":100,"currency":"RTB"}`)
+	_ = store.UpsertAlertRule(ctx, u.ID, "ai_low_balance", true, `{"min_balance":50,"currency":"RTB"}`)
+
+	cloudDS := &db.DataSource{UserID: u.ID, Name: "Ali-Renamed", Provider: "aliyun", Category: "cloud", Enabled: true}
+	aiDS := &db.DataSource{UserID: u.ID, Name: "DS-Renamed", Provider: "deepseek", Category: "ai", Enabled: true}
+	_ = store.CreateDataSource(ctx, cloudDS)
+	_ = store.CreateDataSource(ctx, aiDS)
+	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: u.ID, SourceID: cloudDS.ID, Provider: "aliyun", AccountName: "Ali-Old",
+		Balance: 50, Currency: "CNY",
+	})
+	_ = store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		UserID: u.ID, SourceID: aiDS.ID, Provider: "deepseek", AccountName: "DS-Old",
+		RemainingBalance: 20, Currency: "CNY",
+	})
+
+	// Uncollected panel row (0/0) must not suppress Prometheus alert for same sub
+	sub := &db.Subscription{
+		UserID: u.ID, Name: "Hot-VPS", Category: "vps", Vendor: "virtfusion",
+		Currency: "USD", Amount: 10, Status: "active", ExternalRef: "source:vf-0:vf:s1",
+	}
+	_ = store.CreateSubscription(ctx, sub)
+	_ = store.ReplacePanelTrafficSnapshots(ctx, u.ID, "vf-0", []db.PanelTrafficSnapshot{
+		{UserID: u.ID, SourceID: "vf-0", Provider: "virtfusion", AccountName: "VF", ServerID: "s1", ServerName: "zero", UsedGB: 0, QuotaGB: 0, PercentUsed: 0},
+	})
+	_ = store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: u.ID, SubscriptionID: sub.ID, NodeName: "hot-prom-node",
+		UsedGB: 90, QuotaGB: 100, PercentUsed: 90, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31",
+	})
+
+	eval := &Evaluator{
+		Store: store, Cipher: cipher, FX: fx, HTTPClient: srv.Client(),
+		BaseCurrency:       func(context.Context, string) string { return "RTB" },
+		AccountingCurrency: func(context.Context, string) string { return "CNY" },
+	}
+	sent, err := eval.Evaluate(ctx, u.ID, time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("evaluate: %v", err)
+	}
+	joined := strings.Join(payloads, "\n")
+	if sent != 3 || !strings.Contains(joined, "Ali-Renamed") || !strings.Contains(joined, "DS-Renamed") || !strings.Contains(joined, "hot-prom-node") {
+		t.Fatalf("expected 3 alerts with renamed names and prom fallback, sent=%d payloads=%s", sent, joined)
+	}
+	if strings.Contains(joined, "Ali-Old") || strings.Contains(joined, "DS-Old") || strings.Contains(joined, " RTB") {
+		t.Fatalf("unexpected stale name or RTB currency in alert payloads: %s", joined)
+	}
+}

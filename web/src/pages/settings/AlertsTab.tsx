@@ -4,20 +4,23 @@ import {
   Send,
   Trash2,
   Pencil,
-  CheckCircle2,
-  XCircle,
+  Webhook,
+  ChevronDown,
+  ChevronUp,
   Play,
   BellRing,
   History,
   SlidersHorizontal,
 } from 'lucide-react'
-import { api, safeJsonParse } from '../../lib/api'
+import { api, fmtDateTime, safeJsonParse } from '../../lib/api'
+import { getCurrencyOptions } from '../../lib/currencies'
 import { Lang, createTranslator, type I18nKey } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import {
   FluentToggle,
   FluentBadge,
   FluentInfoBar,
+  FluentSelect,
   ConfirmDialog,
   EmptyState,
   type ToastFn,
@@ -60,7 +63,26 @@ function parseDaysText(raw: string): number[] {
   return Array.from(new Set(nums)).sort((a, b) => b - a)
 }
 
-export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, onToast }) => {
+function formatChannelTarget(ch: any): string {
+  const cfg = safeJsonParse<Record<string, any>>(ch?.config_json, {})
+  if (String(ch?.type || '').toLowerCase() === 'telegram') {
+    const chatId = String(cfg.chat_id || '').trim()
+    return chatId ? `Chat ${chatId}` : ''
+  }
+  const rawUrl = String(cfg.url || '').trim()
+  if (!rawUrl) return ''
+  try {
+    return new URL(rawUrl).host
+  } catch {
+    return ''
+  }
+}
+
+export const AlertsTab: React.FC<{
+  lang: Lang
+  accountingCurrency?: string
+  onToast?: ToastFn
+}> = ({ lang, accountingCurrency = 'CNY', onToast }) => {
   const { t } = createTranslator(lang)
   const [channels, setChannels] = useState<any[]>([])
   const [rules, setRules] = useState<any[]>([])
@@ -69,6 +91,8 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
   const [savingRules, setSavingRules] = useState(false)
   const [evaluating, setEvaluating] = useState(false)
   const [testingId, setTestingId] = useState<string | null>(null)
+  const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({})
+  const [expandedErr, setExpandedErr] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null)
   const [deleting, setDeleting] = useState(false)
 
@@ -81,6 +105,8 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
   const [tgChatID, setTgChatID] = useState('')
   const [tgToken, setTgToken] = useState('')
   const [whURL, setWhURL] = useState('')
+  const [whMethod, setWhMethod] = useState('POST')
+  const [whAuthHdrName, setWhAuthHdrName] = useState('')
   const [whAuthHdr, setWhAuthHdr] = useState('')
   const [whHeaders, setWhHeaders] = useState('')
   const [whTemplate, setWhTemplate] = useState('')
@@ -88,6 +114,24 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
 
   const notify = (text: string, variant: 'info' | 'success' | 'warning' | 'error' = 'info') => {
     onToast?.(text, variant)
+  }
+
+  const loadChannels = async () => {
+    try {
+      const cRes = await api('/api/v1/notifications/channels')
+      setChannels(cRes.items || [])
+    } catch (e: any) {
+      notify(e.message || t('settings.alerts.loadFailed'), 'error')
+    }
+  }
+
+  const loadLogs = async () => {
+    try {
+      const lRes = await api('/api/v1/alerts/logs')
+      setLogs(lRes.items || [])
+    } catch (e: any) {
+      notify(e.message || t('settings.alerts.loadFailed'), 'error')
+    }
   }
 
   const load = async () => {
@@ -126,6 +170,8 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
     setTgToken('')
     setTgChatID('')
     setWhURL('')
+    setWhMethod('POST')
+    setWhAuthHdrName('')
     setWhAuthHdr('')
     setWhHeaders('')
     setWhTemplate('')
@@ -142,6 +188,8 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
       setTgChatID(cfg.chat_id || '')
       setTgToken('')
       setWhURL('')
+      setWhMethod('POST')
+      setWhAuthHdrName('')
       setWhAuthHdr('')
       setWhHeaders('')
       setWhTemplate('')
@@ -149,6 +197,8 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
       setTgChatID('')
       setTgToken('')
       setWhURL(cfg.url || '')
+      setWhMethod(String(cfg.method || 'POST'))
+      setWhAuthHdrName(String(cfg.auth_header_name || ''))
       setWhAuthHdr('')
       setWhHeaders(cfg.headers ? JSON.stringify(cfg.headers, null, 2) : '')
       setWhTemplate(cfg.template || '')
@@ -194,7 +244,8 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
             enabled: chEnabled,
             config: {
               url: whURL.trim(),
-              method: 'POST',
+              method: whMethod.trim() || 'POST',
+              ...(whAuthHdrName.trim() ? { auth_header_name: whAuthHdrName.trim() } : {}),
               ...(parsedHeaders ? { headers: parsedHeaders } : {}),
               ...(whTemplate.trim() ? { template: whTemplate.trim() } : {}),
             },
@@ -217,7 +268,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         notify(t('settings.alerts.chCreated', { name: payload.name }), 'success')
       }
       setModalOpen(false)
-      await load()
+      await loadChannels()
     } catch (err: any) {
       notify(err.message || t('settings.alerts.chSaveFailed'), 'error')
     } finally {
@@ -226,20 +277,39 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
   }
 
   const toggleChannelEnabled = async (ch: any, enabled: boolean) => {
+    if (togglingIds[ch.id]) return
+    const prevEnabled = !!ch.enabled
+    setTogglingIds((prev) => ({ ...prev, [ch.id]: true }))
+    setChannels((prev) =>
+      prev.map((item) => (item.id === ch.id ? { ...item, enabled } : item))
+    )
     try {
-      await api(`/api/v1/notifications/channels/${ch.id}`, {
+      const updated = await api(`/api/v1/notifications/channels/${ch.id}`, {
         method: 'PUT',
         body: JSON.stringify({ enabled }),
       })
+      if (updated && updated.id) {
+        setChannels((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item))
+        )
+      }
       notify(
         enabled
           ? t('settings.alerts.chEnabledToast', { name: ch.name })
           : t('settings.alerts.chDisabledToast', { name: ch.name }),
         enabled ? 'success' : 'info'
       )
-      await load()
     } catch (e: any) {
+      setChannels((prev) =>
+        prev.map((item) => (item.id === ch.id ? { ...item, enabled: prevEnabled } : item))
+      )
       notify(e.message || t('settings.alerts.chToggleFailed'), 'error')
+    } finally {
+      setTogglingIds((prev) => {
+        const next = { ...prev }
+        delete next[ch.id]
+        return next
+      })
     }
   }
 
@@ -255,7 +325,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
           'error'
         )
       }
-      await load()
+      await loadChannels()
     } catch (e: any) {
       notify(e.message || t('settings.alerts.testReqFailed'), 'error')
     } finally {
@@ -270,7 +340,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
       await api(`/api/v1/notifications/channels/${deleteTarget.id}`, { method: 'DELETE' })
       notify(t('settings.alerts.chDeleted', { name: deleteTarget.name }), 'success')
       setDeleteTarget(null)
-      await load()
+      await loadChannels()
     } catch (e: any) {
       notify(e.message || t('settings.alerts.deleteFailed'), 'error')
     } finally {
@@ -326,7 +396,7 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         }),
         res.sent > 0 ? 'warning' : 'success'
       )
-      await load()
+      await loadLogs()
     } catch (e: any) {
       notify(e.message || t('settings.alerts.evalFailed'), 'error')
     } finally {
@@ -363,25 +433,45 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
           </>
         )
       case 'cloud_low_balance':
-      case 'ai_low_balance':
+      case 'ai_low_balance': {
+        const rawCur = String(parsed.currency || accountingCurrency || 'CNY').toUpperCase()
+        const threshCur = rawCur === 'RTB' ? 'CNY' : rawCur
         return (
           <>
             <span className="text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
               {t('settings.alerts.minBal')}
             </span>
             <input
-              className="input !w-28 !h-8 !min-h-0 !py-0 px-2.5 text-xs tabular-nums text-right"
+              className="input !w-24 !h-8 !min-h-0 !py-0 px-2.5 text-xs tabular-nums text-right"
               type="number"
-              step="1"
+              step="any"
               min="0"
               value={parsed.min_balance ?? ''}
-              onChange={(e) => updateRuleThreshold(idx, { min_balance: Number(e.target.value) })}
+              onChange={(e) =>
+                updateRuleThreshold(idx, {
+                  min_balance: Number(e.target.value),
+                  currency: threshCur,
+                })
+              }
             />
-            <span className="w-11 text-left text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
-              {t('settings.alerts.unitBase')}
-            </span>
+            <FluentSelect
+              size="sm"
+              className="!w-24 shrink-0"
+              value={threshCur}
+              onChange={(val) =>
+                updateRuleThreshold(idx, {
+                  min_balance: Number(parsed.min_balance) || 0,
+                  currency: val,
+                })
+              }
+              options={getCurrencyOptions(lang, false, threshCur).map((o) => ({
+                value: o.value,
+                label: o.value,
+              }))}
+            />
           </>
         )
+      }
       case 'monthly_budget_exceeded':
       case 'vps_traffic_high':
         return (
@@ -471,95 +561,154 @@ export const AlertsTab: React.FC<{ lang: Lang; onToast?: ToastFn }> = ({ lang, o
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {channels.map((ch) => {
-              const maskedList = Object.entries(ch.masked_secrets || {})
+              const isTelegram = String(ch.type || '').toLowerCase() === 'telegram'
+              const isEnabled = !!ch.enabled
+              const isErr = ch.last_test_status === 'error'
+              const isOk = ch.last_test_status === 'ok'
+              const ChannelIcon = isTelegram ? Send : Webhook
+              const iconClass = isTelegram
+                ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
+                : 'bg-violet-500/12 text-violet-600 dark:text-violet-400'
+              const target = formatChannelTarget(ch)
+              const statusDotClass = !isEnabled
+                ? 'bg-[var(--text-muted)]/60'
+                : isErr
+                  ? 'bg-red-500'
+                  : isOk
+                    ? 'bg-emerald-500'
+                    : 'bg-[var(--text-muted)]/70'
+              const statusTextClass = !isEnabled
+                ? 'text-[var(--text-muted)]'
+                : isErr
+                  ? 'text-red-600 dark:text-red-400'
+                  : isOk
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-[var(--text-muted)]'
+              const statusLabel = !isEnabled
+                ? t('settings.alerts.statusPaused')
+                : isErr
+                  ? t('settings.alerts.testErrorFallback')
+                  : isOk
+                    ? t('settings.alerts.testOk')
+                    : t('settings.alerts.notTested')
+
               return (
                 <div
                   key={ch.id}
-                  className="border border-[var(--border)] rounded-xl p-3.5 sm:p-4 h-full flex flex-col gap-3 bg-[var(--surface-2)]/30 min-w-0"
+                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/30 p-3.5 xl:p-4 h-full flex flex-col gap-3 transition-shadow hover:shadow-sm"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-sm truncate">{ch.name}</span>
-                        <FluentBadge
-                          appearance="tint"
-                          color={ch.type === 'telegram' ? 'info' : 'violet'}
-                          className="uppercase text-[10px]"
-                        >
-                          {ch.type}
-                        </FluentBadge>
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div
+                      className={`flex items-start gap-2.5 min-w-0 transition-opacity ${
+                        isEnabled ? '' : 'opacity-65'
+                      }`}
+                    >
+                      <div
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${iconClass}`}
+                      >
+                        <ChannelIcon className="w-4 h-4" />
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap items-center gap-2">
-                        {ch.last_test_status === 'ok' && (
-                          <FluentBadge appearance="tint" color="success">
-                            <span className="inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" /> {t('settings.alerts.testOk')}
-                            </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                          <span className="font-semibold text-sm truncate max-w-full" title={ch.name}>
+                            {ch.name}
+                          </span>
+                          <FluentBadge
+                            appearance="tint"
+                            color={isTelegram ? 'info' : 'violet'}
+                            className="text-[10px] shrink-0"
+                          >
+                            {isTelegram ? 'Telegram' : 'Webhook'}
                           </FluentBadge>
-                        )}
-                        {ch.last_test_status === 'error' && (
-                          <FluentBadge appearance="tint" color="danger">
-                            <span className="inline-flex items-center gap-1">
-                              <XCircle className="w-3 h-3" />{' '}
-                              {ch.last_test_error || t('settings.alerts.testErrorFallback')}
-                            </span>
-                          </FluentBadge>
-                        )}
-                        {!ch.last_test_status && (
-                          <span>{t('settings.alerts.notTested')}</span>
+                        </div>
+                        {(target || ch.last_test_at) && (
+                          <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                            {target && <span className="truncate max-w-full">{target}</span>}
+                            {ch.last_test_at && (
+                              <span>
+                                {target ? '· ' : ''}
+                                {fmtDateTime(ch.last_test_at)}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
-                    <FluentToggle
-                      id={`ch-en-${ch.id}`}
-                      checked={!!ch.enabled}
-                      onChange={(checked) => toggleChannelEnabled(ch, checked)}
-                    />
+                    <div className="shrink-0 pt-0.5">
+                      <FluentToggle
+                        id={`ch-en-${ch.id}`}
+                        checked={isEnabled}
+                        disabled={!!togglingIds[ch.id]}
+                        onChange={(checked) => toggleChannelEnabled(ch, checked)}
+                      />
+                    </div>
                   </div>
 
-                  {maskedList.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {maskedList.map(([k, v]) => (
-                        <span
-                          key={k}
-                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text-muted)] break-all max-w-full"
-                        >
-                          {k}: {String(v)}
-                        </span>
-                      ))}
+                  {ch.last_test_error && expandedErr === ch.id && (
+                    <div className="text-[11px] font-mono bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-300 rounded-lg p-2.5 break-all">
+                      {ch.last_test_error}
                     </div>
                   )}
 
-                  <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 pt-2.5 border-t border-[var(--border)]">
-                    <button
-                      type="button"
-                      onClick={() => testChannel(ch)}
-                      disabled={testingId === ch.id}
-                      className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-xs"
-                    >
-                      <Send className={`w-3 h-3 ${testingId === ch.id ? 'animate-pulse' : ''}`} />
-                      <span>
-                        {testingId === ch.id ? t('testing') : t('settings.alerts.sendTest')}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(ch)}
-                      className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center"
-                      title={t('edit')}
-                      aria-label={t('edit')}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(ch)}
-                      className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10"
-                      title={t('delete')}
-                      aria-label={t('delete')}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="mt-auto pt-2.5 border-t border-[var(--border)]/70 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 shrink-0 sm:shrink sm:min-w-0">
+                      {isErr && ch.last_test_error ? (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedErr(expandedErr === ch.id ? null : ch.id)}
+                          className={`inline-flex items-center gap-1.5 min-w-0 max-w-full text-xs font-medium cursor-pointer hover:underline ${statusTextClass}`}
+                          title={t('settings.alerts.viewLastErr')}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
+                          <span className="truncate">{statusLabel}</span>
+                          {expandedErr === ch.id ? (
+                            <ChevronUp className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 shrink-0" />
+                          )}
+                        </button>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center gap-1.5 min-w-0 max-w-full text-xs font-medium ${statusTextClass}`}
+                          title={statusLabel}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
+                          <span className="truncate">{statusLabel}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 xl:gap-1.5 shrink-0 ml-auto">
+                      <button
+                        type="button"
+                        onClick={() => testChannel(ch)}
+                        disabled={testingId === ch.id}
+                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-1.5 sm:!px-2 xl:!px-2.5 !gap-1 text-[11px] sm:text-xs whitespace-nowrap"
+                      >
+                        <Send className={`w-3 h-3 ${testingId === ch.id ? 'animate-pulse' : ''}`} />
+                        <span>
+                          {testingId === ch.id ? t('testing') : t('settings.alerts.sendTest')}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(ch)}
+                        className="btn-secondary !h-7 !w-7 !min-h-0 !p-0 justify-center"
+                        title={t('edit')}
+                        aria-label={t('edit')}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(ch)}
+                        className="btn-secondary !h-7 !w-7 !min-h-0 !p-0 justify-center text-red-600 dark:text-red-400 hover:!bg-red-500/10"
+                        title={t('delete')}
+                        aria-label={t('delete')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               )

@@ -17,6 +17,7 @@ import { AttentionBanner, type ExpiringItem } from './dashboard/AttentionBanner'
 import { AnalyticsRow } from './dashboard/AnalyticsRow'
 import { UsageSnapshotCard } from './dashboard/UsageSnapshotCard'
 import { AccountsSnapshotCard } from './dashboard/AccountsSnapshotCard'
+import { CostInsightsCard } from './dashboard/CostInsightsCard'
 
 interface DashboardPageProps {
   lang: Lang
@@ -309,6 +310,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         aiAccounts={data.ai_accounts || []}
         domainsCount={Number(k.domains_count) || 0}
         onNavigate={onNavigate}
+      />
+
+      <CostInsightsCard
+        lang={lang}
+        refreshTick={refreshTick}
+        onToast={onToast}
       />
     </div>
   )

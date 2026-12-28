@@ -39,12 +39,14 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
       .replace(/^Overflow\s*/, () => t('infra.power.overflow'))
   }
 
+  const tariffCur = String(elec?.tariff_currency || elec?.tariff?.currency || cur)
+
   const summarizeTariff = (tariff: any): string => {
     if (!tariff) return ''
     const mode = String(tariff.mode || 'tiered').toLowerCase()
     if (mode === 'flat') {
       const rate = Number(tariff.flat_rate) || 0
-      return t('infra.power.tariffFlat', { rate: rate.toFixed(2), cur })
+      return t('infra.power.tariffFlat', { rate: rate.toFixed(2), cur: tariffCur })
     }
     const tierCount = Array.isArray(tariff.tiers) ? tariff.tiers.length : 0
     if (String(tariff.tier_cycle || 'monthly').toLowerCase() === 'annual') {
@@ -243,6 +245,11 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
               <div className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-0.5 truncate">
                 {fmtMoney(elec.cost_30d || 0, cur, lang)}
               </div>
+              {tariffCur !== cur && Number(elec.cost_30d_native || 0) > 0 && (
+                <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                  ≈ {fmtMoney(elec.cost_30d_native, tariffCur, lang)}
+                </div>
+              )}
             </div>
           </div>
           {Array.isArray(elec.breakdown) && elec.breakdown.length > 0 && (
@@ -254,7 +261,7 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
                 >
                   <span>{localizeBreakdownLabel(b.label)}</span>
                   <span className="text-[var(--text-secondary)]">
-                    {b.kwh.toFixed(1)} kWh × {Number(b.rate).toFixed(2)} = {fmtMoney(b.amount, cur, lang)}
+                    {b.kwh.toFixed(1)} kWh × {Number(b.rate).toFixed(2)} = {fmtMoney(b.amount, tariffCur, lang)}
                   </span>
                 </div>
               ))}

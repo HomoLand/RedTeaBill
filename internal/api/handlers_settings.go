@@ -19,14 +19,47 @@ import (
 func (s *Server) handleGetGeneralSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserFromContext(ctx).ID
-	baseCur := s.GetBaseCurrency(ctx, uid)
+	displayCur := s.GetDisplayCurrency(ctx, uid)
+	acctCur := s.GetAccountingCurrency(ctx, uid)
+	budNative, budCur := s.GetMonthlyBudgetNative(ctx, uid)
+	budDisplay := 0.0
+	if budNative > 0 {
+		budDisplay = round2(s.FX.Convert(budNative, budCur, displayCur))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"base_currency":          baseCur,
-		"monthly_budget":         s.GetMonthlyBudget(ctx, uid),
-		"redtea_unit_price_cny":  round2(s.FX.RedTeaPriceCNY()),
-		"redtea_rate_to_usd":     round4(s.FX.EffectiveRateToUSD("RTB")),
-		"redtea_unit_price_base": round4(s.FX.Convert(1, "RTB", baseCur)),
+		"base_currency":           displayCur,
+		"display_currency":        displayCur,
+		"accounting_currency":     acctCur,
+		"monthly_budget":          round2(budNative),
+		"monthly_budget_currency": budCur,
+		"monthly_budget_display":  budDisplay,
+		"redtea_unit_price_cny":   round2(s.FX.RedTeaPriceCNY()),
+		"redtea_rate_to_usd":      round4(s.FX.EffectiveRateToUSD("RTB")),
+		"redtea_unit_price_base":  round4(s.FX.Convert(1, "RTB", displayCur)),
 	})
+}
+
+func isValidCurrencyCode(code string) bool {
+	if len(code) < 3 || len(code) > 6 {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		if code[i] < 'A' || code[i] > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
+func isFiniteNonNeg(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+func defaultLLMBaseURL(provider string) string {
+	if strings.EqualFold(strings.TrimSpace(provider), "gemini") {
+		return "https://generativelanguage.googleapis.com"
+	}
+	return "https://api.openai.com/v1"
 }
 
 func (s *Server) handleUpdateGeneralSettings(w http.ResponseWriter, r *http.Request) {
@@ -34,37 +67,94 @@ func (s *Server) handleUpdateGeneralSettings(w http.ResponseWriter, r *http.Requ
 	u := auth.UserFromContext(ctx)
 	uid := u.ID
 	var req struct {
-		BaseCurrency       string   `json:"base_currency"`
-		MonthlyBudget      *float64 `json:"monthly_budget"`
-		RedTeaUnitPriceCNY *float64 `json:"redtea_unit_price_cny"`
+		BaseCurrency          string   `json:"base_currency"`
+		DisplayCurrency       string   `json:"display_currency"`
+		AccountingCurrency    string   `json:"accounting_currency"`
+		MonthlyBudget         *float64 `json:"monthly_budget"`
+		MonthlyBudgetCurrency string   `json:"monthly_budget_currency"`
+		RedTeaUnitPriceCNY    *float64 `json:"redtea_unit_price_cny"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
 		return
 	}
-	if cur := strings.ToUpper(strings.TrimSpace(req.BaseCurrency)); cur != "" {
-		if err := s.Store.SetUserSetting(ctx, uid, "base_currency", cur, false); err != nil {
+	acctCur := strings.ToUpper(strings.TrimSpace(req.AccountingCurrency))
+	if acctCur != "" {
+		if acctCur == "RTB" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "accounting_currency must be a fiat currency (RTB is display-only)"})
+			return
+		}
+		if !isValidCurrencyCode(acctCur) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid accounting_currency"})
+			return
+		}
+	}
+	dispCur := strings.ToUpper(strings.TrimSpace(req.DisplayCurrency))
+	if dispCur == "" {
+		dispCur = strings.ToUpper(strings.TrimSpace(req.BaseCurrency))
+	}
+	if dispCur != "" && !isValidCurrencyCode(dispCur) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid display_currency"})
+		return
+	}
+	if req.MonthlyBudget != nil && !isFiniteNonNeg(*req.MonthlyBudget) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "monthly_budget must be a non-negative finite number"})
+		return
+	}
+	budCur := strings.ToUpper(strings.TrimSpace(req.MonthlyBudgetCurrency))
+	if budCur != "" && !isValidCurrencyCode(budCur) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid monthly_budget_currency"})
+		return
+	}
+	if req.RedTeaUnitPriceCNY != nil {
+		v := *req.RedTeaUnitPriceCNY
+		if u.Role != "admin" {
+			if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v-s.FX.RedTeaPriceCNY()) > 1e-6 {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin access required to update redtea_unit_price_cny"})
+				return
+			}
+		} else if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "redtea_unit_price_cny must be a positive finite number"})
+			return
+		}
+	}
+
+	if acctCur != "" {
+		if err := s.Store.SetUserSetting(ctx, uid, "accounting_currency", acctCur, false); err != nil {
+			writeInternalError(w, "save accounting_currency failed", err)
+			return
+		}
+	}
+	if dispCur != "" {
+		if _, ok, _ := s.Store.GetUserSetting(ctx, uid, "accounting_currency"); !ok {
+			prevAcct := s.GetAccountingCurrency(ctx, uid)
+			_ = s.Store.SetUserSetting(ctx, uid, "accounting_currency", prevAcct, false)
+		}
+		if err := s.Store.SetUserSetting(ctx, uid, "display_currency", dispCur, false); err != nil {
+			writeInternalError(w, "save display_currency failed", err)
+			return
+		}
+		if err := s.Store.SetUserSetting(ctx, uid, "base_currency", dispCur, false); err != nil {
 			writeInternalError(w, "save base_currency failed", err)
 			return
 		}
 	}
-	if req.MonthlyBudget != nil && *req.MonthlyBudget >= 0 {
+	if req.MonthlyBudget != nil {
 		if err := s.Store.SetUserSetting(ctx, uid, "monthly_budget", fmt.Sprintf("%.2f", *req.MonthlyBudget), false); err != nil {
 			writeInternalError(w, "save monthly_budget failed", err)
 			return
 		}
 	}
-	if req.RedTeaUnitPriceCNY != nil {
-		if u.Role != "admin" {
-			if math.Abs(*req.RedTeaUnitPriceCNY-s.FX.RedTeaPriceCNY()) > 1e-6 {
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin access required to update redtea_unit_price_cny"})
-				return
-			}
-		} else if *req.RedTeaUnitPriceCNY > 0 {
-			if err := s.FX.SetRedTeaPriceCNY(ctx, *req.RedTeaUnitPriceCNY); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-				return
-			}
+	if budCur != "" {
+		if err := s.Store.SetUserSetting(ctx, uid, "monthly_budget_currency", budCur, false); err != nil {
+			writeInternalError(w, "save monthly_budget_currency failed", err)
+			return
+		}
+	}
+	if req.RedTeaUnitPriceCNY != nil && u.Role == "admin" {
+		if err := s.FX.SetRedTeaPriceCNY(ctx, *req.RedTeaUnitPriceCNY); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
 		}
 	}
 	s.RollupCurrentMonth(ctx, uid)
@@ -140,6 +230,18 @@ func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.R
 	})
 	req.Password = ""
 	req.BearerToken = ""
+	req.NodeCPUExpr = strings.TrimSpace(req.NodeCPUExpr)
+	if req.NodeCPUExpr == "" {
+		req.NodeCPUExpr = promcol.DefaultNodeCPUExpr
+	}
+	req.NodeMemExpr = strings.TrimSpace(req.NodeMemExpr)
+	if req.NodeMemExpr == "" {
+		req.NodeMemExpr = promcol.DefaultNodeMemExpr
+	}
+	req.NodeDiskExpr = strings.TrimSpace(req.NodeDiskExpr)
+	if req.NodeDiskExpr == "" {
+		req.NodeDiskExpr = promcol.DefaultNodeDiskExpr
+	}
 	b, err := json.Marshal(req)
 	if err != nil {
 		writeInternalError(w, "marshal prometheus_config failed", err)
@@ -265,7 +367,7 @@ func (s *Server) handleTestPowerSourceSettings(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "latency_ms": latency, "error": err.Error()})
 		return
 	}
-	baseCur := s.GetBaseCurrency(ctx, uid)
+	baseCur := s.GetDisplayCurrency(ctx, uid)
 	estCost := 0.0
 	if found && val > 0 {
 		tariff := s.GetElectricityTariff(ctx, uid)
@@ -363,8 +465,31 @@ func (s *Server) handleUpdateElectricitySettings(w http.ResponseWriter, r *http.
 			t.YTDBaseKWh = 0
 		}
 	}
+	if !isFiniteNonNeg(t.FlatRate) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "flat_rate must be a non-negative finite number"})
+		return
+	}
+	for i, tier := range t.Tiers {
+		if !isFiniteNonNeg(tier.Rate) || !isFiniteNonNeg(tier.UpToKWh) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("tier %d rate and up_to_kwh must be non-negative finite numbers", i+1)})
+			return
+		}
+	}
+	if math.IsNaN(t.YTDBaseKWh) || math.IsInf(t.YTDBaseKWh, 0) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ytd_base_kwh must be a finite number"})
+		return
+	}
+	t.Currency = strings.ToUpper(strings.TrimSpace(t.Currency))
+	if t.Currency == "RTB" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "electricity tariff currency must be a fiat currency (RTB is display-only)"})
+		return
+	}
+	if t.Currency != "" && !isValidCurrencyCode(t.Currency) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid electricity tariff currency"})
+		return
+	}
 	if t.Currency == "" {
-		t.Currency = s.GetBaseCurrency(ctx, uid)
+		t.Currency = s.GetAccountingCurrency(ctx, uid)
 	}
 	b, err := json.Marshal(t)
 	if err != nil {
@@ -390,7 +515,7 @@ func (s *Server) handleGetLLMSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserFromContext(ctx).ID
-	var req llm.Config
+	req := llm.DefaultConfig()
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
 		return
@@ -407,6 +532,14 @@ func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+	}
+	if req.InsightsScopes == nil {
+		def := llm.DefaultInsightsScopes()
+		req.InsightsScopes = &def
+	}
+	if req.InsightsEnabled && !req.EffectiveInsightsScopes().Any() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "select at least one analysis scope for AI cost insights"})
+		return
 	}
 	apiKey := strings.TrimSpace(req.APIKey)
 	req.APIKey = ""
@@ -458,11 +591,21 @@ func (s *Server) handleTestLLMSettings(w http.ResponseWriter, r *http.Request) {
 	} else if req.APIKey == "" || crypto.IsMasked(req.APIKey) {
 		existing := s.GetLLMConfig(ctx, uid)
 		if strings.TrimSpace(existing.SourceID) == "" {
-			if existing.APIKey != "" && strings.TrimSpace(req.BaseURL) != "" && !sameURLOrigin(existing.BaseURL, req.BaseURL) {
+			effExistingBase := strings.TrimSpace(existing.BaseURL)
+			if effExistingBase == "" {
+				effExistingBase = defaultLLMBaseURL(existing.Provider)
+			}
+			effReqBase := strings.TrimSpace(req.BaseURL)
+			if effReqBase == "" {
+				effReqBase = defaultLLMBaseURL(req.Provider)
+			}
+			if existing.APIKey != "" && !sameURLOrigin(effExistingBase, effReqBase) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot send stored secrets to a different host"})
 				return
 			}
 			req.APIKey = existing.APIKey
+		} else if crypto.IsMasked(req.APIKey) {
+			req.APIKey = ""
 		}
 	}
 	parsed, err := llm.ParseSmartEntry(ctx, nil, req, "Test VPS 10 USD monthly renew 2027-01-15", nil, nil, time.Now().UTC())

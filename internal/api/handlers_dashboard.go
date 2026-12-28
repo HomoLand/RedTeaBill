@@ -16,11 +16,14 @@ import (
 func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserFromContext(ctx).ID
-	baseCur := s.GetBaseCurrency(ctx, uid)
+	baseCur := s.GetDisplayCurrency(ctx, uid)
+	acctCur := s.GetAccountingCurrency(ctx, uid)
+	budNative, budCur := s.GetMonthlyBudgetNative(ctx, uid)
 	budget := s.GetMonthlyBudget(ctx, uid)
 	now := time.Now().UTC()
 
 	subs, _ := s.Store.ListSubscriptions(ctx, uid)
+	allBills, _ := s.Store.ListBills(ctx, uid, "")
 	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
 	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx, uid)
 	doms, _ := s.Store.ListDomainRecords(ctx, uid)
@@ -50,7 +53,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		CanQuickRenew bool    `json:"can_quick_renew"`
 	}
 
-	activeBills := s.activeBillsBySub(ctx, uid, now)
+	activeBills := renewal.ResolveActiveBillsBySub(subs, allBills, now)
 	var fixedMonthly float64
 	var activeSubsCount int
 	byCategory := map[string]float64{}
@@ -170,6 +173,15 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 
 	s.RollupCurrentMonth(ctx, uid)
 	hist, _ := s.Store.ListMonthlySpendHistory(ctx, uid, 12)
+	for i := range hist {
+		if !strings.EqualFold(hist[i].Currency, baseCur) {
+			hist[i].FixedAmount = round2(s.FX.Convert(hist[i].FixedAmount, hist[i].Currency, baseCur))
+			hist[i].CloudAmount = round2(s.FX.Convert(hist[i].CloudAmount, hist[i].Currency, baseCur))
+			hist[i].ElectricityAmount = round2(s.FX.Convert(hist[i].ElectricityAmount, hist[i].Currency, baseCur))
+			hist[i].TotalAmount = round2(s.FX.Convert(hist[i].TotalAmount, hist[i].Currency, baseCur))
+			hist[i].Currency = baseCur
+		}
+	}
 	momPct := 0.0
 	if len(hist) >= 2 && hist[len(hist)-2].TotalAmount > 0 {
 		prev := hist[len(hist)-2].TotalAmount
@@ -180,7 +192,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	vpsList, _ := s.buildVPSTrafficViews(ctx, uid, now)
 	highTrafficVPS := 0
 	for _, v := range vpsList {
-		if v.QuotaGB > 0 && v.PercentUsed >= 85 {
+		if v.TrafficCollected && v.QuotaGB > 0 && v.PercentUsed >= 85 {
 			highTrafficVPS++
 		}
 	}
@@ -193,18 +205,19 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 
 	curMonth := now.Format("2006-01")
 	var monthActualPaid float64
-	if allBills, err := s.Store.ListBills(ctx, uid, ""); err == nil {
-		for _, b := range allBills {
-			if !strings.HasPrefix(b.PaidDate, curMonth) {
-				continue
-			}
-			paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
-			monthActualPaid += paidBase
+	for _, b := range allBills {
+		if !strings.HasPrefix(b.PaidDate, curMonth) {
+			continue
 		}
+		paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
+		monthActualPaid += paidBase
 	}
 	var monthPendingEstimate float64
 	for _, sub := range subs {
 		if sub.Status != "active" || !strings.HasPrefix(sub.NextRenewalDate, curMonth) {
+			continue
+		}
+		if renewal.IsSubPaidForDueDate(sub.ID, sub.NextRenewalDate, allBills) {
 			continue
 		}
 		monthPendingEstimate += s.FX.Convert(sub.Amount, sub.Currency, baseCur)
@@ -214,9 +227,13 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	monthCashProjected := round2(monthActualPaid + monthPendingEstimate)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"base_currency":     baseCur,
-		"redtea_unit_price": round4(s.FX.Convert(1, "RTB", baseCur)),
-		"monthly_budget":    round2(budget),
+		"base_currency":           baseCur,
+		"display_currency":        baseCur,
+		"accounting_currency":     acctCur,
+		"monthly_budget_native":   round2(budNative),
+		"monthly_budget_currency": budCur,
+		"redtea_unit_price":       round4(s.FX.Convert(1, "RTB", baseCur)),
+		"monthly_budget":          round2(budget),
 		"budget_used_pct": func() float64 {
 			if budget <= 0 {
 				return 0
@@ -264,18 +281,21 @@ func (s *Server) handleDashboardCalendar(w http.ResponseWriter, r *http.Request)
 	if m, err := strconv.Atoi(r.URL.Query().Get("month")); err == nil && m >= 1 && m <= 12 {
 		month = time.Month(m)
 	}
-	baseCur := s.GetBaseCurrency(ctx, uid)
+	baseCur := s.GetDisplayCurrency(ctx, uid)
 	subs, _ := s.Store.ListSubscriptions(ctx, uid)
 	doms, _ := s.Store.ListDomainRecords(ctx, uid)
+	allBills, _ := s.Store.ListBills(ctx, uid, "")
 
-	events := renewal.CalendarEventsForMonth(subs, doms, year, month, func(amt float64, from string) float64 {
+	rawEvents := renewal.CalendarEventsForMonth(subs, doms, year, month, func(amt float64, from string) float64 {
 		return round2(s.FX.Convert(amt, from, baseCur))
 	}, now)
-	if events == nil {
-		events = []renewal.CalendarEvent{}
-	}
+	events := make([]renewal.CalendarEvent, 0, len(rawEvents))
 	pendingTotal := 0.0
-	for _, ev := range events {
+	for _, ev := range rawEvents {
+		if ev.Kind == "subscription" && renewal.IsSubPaidForDueDate(ev.ID, ev.Date, allBills) {
+			continue
+		}
+		events = append(events, ev)
 		pendingTotal += ev.BaseAmount
 	}
 
@@ -298,30 +318,28 @@ func (s *Server) handleDashboardCalendar(w http.ResponseWriter, r *http.Request)
 	}
 	paidEvents := []paidEvent{}
 	paidTotal := 0.0
-	if allBills, err := s.Store.ListBills(ctx, uid, ""); err == nil {
-		for _, b := range allBills {
-			if !strings.HasPrefix(b.PaidDate, ym) {
-				continue
-			}
-			paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
-			paidTotal += paidBase
-			paidEvents = append(paidEvents, paidEvent{
-				ID:             b.ID,
-				SubscriptionID: b.SubscriptionID,
-				Title:          b.Title,
-				Vendor:         b.Vendor,
-				Category:       b.Category,
-				Date:           b.PaidDate,
-				PaidAmount:     b.PaidAmount,
-				Currency:       b.Currency,
-				BaseAmount:     paidBase,
-				BaseCurrency:   b.BaseCurrency,
-				FXRate:         b.FXRate,
-				FXSource:       b.FXSource,
-				DiscountAmount: b.DiscountAmount,
-				PromoNote:      b.PromoNote,
-			})
+	for _, b := range allBills {
+		if !strings.HasPrefix(b.PaidDate, ym) {
+			continue
 		}
+		paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
+		paidTotal += paidBase
+		paidEvents = append(paidEvents, paidEvent{
+			ID:             b.ID,
+			SubscriptionID: b.SubscriptionID,
+			Title:          b.Title,
+			Vendor:         b.Vendor,
+			Category:       b.Category,
+			Date:           b.PaidDate,
+			PaidAmount:     b.PaidAmount,
+			Currency:       b.Currency,
+			BaseAmount:     paidBase,
+			BaseCurrency:   b.BaseCurrency,
+			FXRate:         b.FXRate,
+			FXSource:       b.FXSource,
+			DiscountAmount: b.DiscountAmount,
+			PromoNote:      b.PromoNote,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"year":          year,

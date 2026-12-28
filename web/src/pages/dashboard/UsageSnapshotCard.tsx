@@ -27,7 +27,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
 }) => {
   const { t } = createTranslator(lang)
   const urgentCount = vpsTraffic.filter(
-    (v) => Number(v?.quota_gb) > 0 && Number(v?.percent_used) >= 85,
+    (v) => v?.traffic_collected !== false && Number(v?.quota_gb) > 0 && Number(v?.percent_used) >= 85,
   ).length
   const visible = vpsTraffic.slice(0, 4)
 
@@ -122,8 +122,9 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             const used = Number(v.used_gb) || 0
             const pct = Number(v.percent_used) || 0
             const unlimited = quota <= 0
-            const high = !unlimited && pct >= 85
-            const mid = !unlimited && !high && pct >= 60
+            const trafficCollected = v.traffic_collected !== false
+            const high = trafficCollected && !unlimited && pct >= 85
+            const mid = trafficCollected && !unlimited && !high && pct >= 60
             const badge = getSourceBadge(v)
             const isSharedPack = String(v?.subscription_id || '').startsWith('cloud:')
             const formattedVendor = formatVendor(v?.vendor, lang)
@@ -134,6 +135,15 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             const subText = isSharedPack
               ? [distinctVendor, t('dashboard.usage.sharedPack')].filter(Boolean).join(' · ')
               : distinctVendor
+            const hasAnyRes =
+              typeof v.cpu_avg_7d_pct === 'number' ||
+              typeof v.mem_avg_7d_pct === 'number' ||
+              typeof v.disk_used_pct === 'number'
+            const resItems: { key: string; label: string; value: number | null | undefined }[] = [
+              { key: 'cpu', label: t('dashboard.usage.resCpu'), value: v.cpu_avg_7d_pct },
+              { key: 'mem', label: t('dashboard.usage.resMem'), value: v.mem_avg_7d_pct },
+              { key: 'disk', label: t('dashboard.usage.resDisk'), value: v.disk_used_pct },
+            ]
 
             return (
               <div
@@ -166,11 +176,19 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
                 <div className="pt-2.5 border-t border-[var(--border)]/70 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
                     <span className="text-[var(--text-secondary)] truncate">
-                      {unlimited
-                        ? `${used.toFixed(1)} GB`
-                        : `${used.toFixed(1)} / ${quota.toFixed(0)} GB`}
+                      {!trafficCollected
+                        ? quota > 0
+                          ? t('dashboard.usage.quotaOnly', { quota: quota.toFixed(0) })
+                          : t('dashboard.usage.unlimited')
+                        : unlimited
+                          ? `${used.toFixed(1)} GB`
+                          : `${used.toFixed(1)} / ${quota.toFixed(0)} GB`}
                     </span>
-                    {unlimited ? (
+                    {!trafficCollected ? (
+                      <span className="text-[10.5px] font-medium text-[var(--text-muted)] shrink-0">
+                        {t('dashboard.usage.notCollected')}
+                      </span>
+                    ) : unlimited ? (
                       <span className="text-[10.5px] font-medium text-[var(--text-muted)] shrink-0">
                         {t('dashboard.usage.unlimited')}
                       </span>
@@ -189,22 +207,49 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
                     )}
                   </div>
 
-                  <div className="h-1.5 rounded-full bg-[var(--surface)] overflow-hidden">
-                    {unlimited ? (
-                      <div className="h-full w-full rounded-full bg-[var(--border-strong)]/40" />
-                    ) : (
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          high
-                            ? 'bg-gradient-to-r from-red-500 to-rose-400'
-                            : mid
-                              ? 'bg-gradient-to-r from-amber-500 to-yellow-400'
-                              : 'bg-gradient-to-r from-emerald-500 to-teal-400'
-                        }`}
-                        style={{ width: `${Math.min(Math.max(pct, 0), 100)}%` }}
-                      />
-                    )}
-                  </div>
+                  {!trafficCollected ? (
+                    <div className="h-1.5 rounded-full bg-[var(--surface)]/60 border border-dashed border-[var(--border-strong)]/50" />
+                  ) : (
+                    <div className="h-1.5 rounded-full bg-[var(--surface)] overflow-hidden">
+                      {unlimited ? (
+                        <div className="h-full w-full rounded-full bg-[var(--border-strong)]/40" />
+                      ) : (
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            high
+                              ? 'bg-gradient-to-r from-red-500 to-rose-400'
+                              : mid
+                                ? 'bg-gradient-to-r from-amber-500 to-yellow-400'
+                                : 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                          }`}
+                          style={{ width: `${Math.min(Math.max(pct, 0), 100)}%` }}
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {hasAnyRes && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-2 mt-auto border-t border-[var(--border)]/50 text-[10px] tabular-nums text-[var(--text-muted)]">
+                      {resItems.map((r, rIdx) => {
+                        const hasVal = typeof r.value === 'number' && Number.isFinite(r.value)
+                        const val = hasVal ? Number(r.value) : 0
+                        const cls = !hasVal
+                          ? 'text-[var(--text-muted)]'
+                          : val >= 85
+                            ? 'text-red-500 font-semibold'
+                            : val >= 65
+                              ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                              : 'text-[var(--text-secondary)] font-medium'
+                        return (
+                          <span key={r.key} className="inline-flex items-center gap-0.5">
+                            {rIdx > 0 && <span className="mr-1.5 opacity-40">·</span>}
+                            <span>{r.label}</span>
+                            <span className={cls}>{hasVal ? `${Math.round(val)}%` : '--'}</span>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             )

@@ -22,7 +22,20 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
-const maxCachedElectricityAge = 7 * 24 * time.Hour
+const (
+	maxCachedElectricityAge = 7 * 24 * time.Hour
+	nodeResourcesSettingKey = "prometheus_node_resources"
+)
+
+// NodeResourceSnapshot caches Prometheus-sampled CPU/Mem/Disk percentages for one subscription.
+type NodeResourceSnapshot struct {
+	Node        string   `json:"node"`
+	CPUAvg7dPct *float64 `json:"cpu_avg_7d_pct,omitempty"`
+	MemAvg7dPct *float64 `json:"mem_avg_7d_pct,omitempty"`
+	DiskUsedPct *float64 `json:"disk_used_pct,omitempty"`
+	Status      string   `json:"status"` // ok | partial | no_data | error
+	SyncedAt    string   `json:"synced_at,omitempty"`
+}
 
 // ElectricityEstimate describes the resolved 30-day electricity usage & cost along with provenance.
 type ElectricityEstimate struct {
@@ -58,10 +71,11 @@ type Server struct {
 	BaseCurDefault string
 	StartedAt      time.Time
 
-	syncMu      sync.Mutex
-	running     map[string]bool
-	promRunning map[string]bool
-	evalRunning map[string]bool
+	syncMu          sync.Mutex
+	running         map[string]bool
+	promRunning     map[string]bool
+	evalRunning     map[string]bool
+	insightsRunning map[string]bool
 
 	elecMu    sync.RWMutex
 	elecState map[string]*userElecState
@@ -77,18 +91,20 @@ func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSv
 		RDAP:           rdap,
 		BaseCurDefault: baseCur,
 		StartedAt:      time.Now().UTC(),
-		running:        map[string]bool{},
-		promRunning:    map[string]bool{},
-		evalRunning:    map[string]bool{},
-		elecState:      map[string]*userElecState{},
+		running:         map[string]bool{},
+		promRunning:     map[string]bool{},
+		evalRunning:     map[string]bool{},
+		insightsRunning: map[string]bool{},
+		elecState:       map[string]*userElecState{},
 	}
 	s.Notifier = &notify.Evaluator{
-		Store:        store,
-		Cipher:       cipher,
-		FX:           fx,
-		BaseCurrency: s.GetBaseCurrency,
-		Budget:       s.GetMonthlyBudget,
-		TotalSpend:   s.ComputeCurrentMonthlyTotal,
+		Store:              store,
+		Cipher:             cipher,
+		FX:                 fx,
+		BaseCurrency:       s.GetDisplayCurrency,
+		AccountingCurrency: s.GetAccountingCurrency,
+		Budget:             s.GetMonthlyBudget,
+		TotalSpend:         s.ComputeCurrentMonthlyTotal,
 	}
 	return s
 }
@@ -121,24 +137,63 @@ func (s *Server) setUserElecState(userID string, fn func(*userElecState)) {
 	s.elecMu.Unlock()
 }
 
-func (s *Server) GetBaseCurrency(ctx context.Context, userID string) string {
+// GetDisplayCurrency returns the user's preferred currency for dashboards, charts, and summaries (may include RTB).
+func (s *Server) GetDisplayCurrency(ctx context.Context, userID string) string {
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "display_currency"); err == nil && ok && strings.TrimSpace(st.ValueText) != "" {
+		return strings.ToUpper(strings.TrimSpace(st.ValueText))
+	}
 	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "base_currency"); err == nil && ok && strings.TrimSpace(st.ValueText) != "" {
 		return strings.ToUpper(strings.TrimSpace(st.ValueText))
 	}
 	if s.BaseCurDefault != "" {
-		return s.BaseCurDefault
+		return strings.ToUpper(strings.TrimSpace(s.BaseCurDefault))
 	}
 	return "CNY"
 }
 
-func (s *Server) GetMonthlyBudget(ctx context.Context, userID string) float64 {
+// GetAccountingCurrency returns the user's fiat settlement/accounting currency (never RTB).
+func (s *Server) GetAccountingCurrency(ctx context.Context, userID string) string {
+	for _, key := range []string{"accounting_currency", "base_currency"} {
+		if st, ok, err := s.Store.GetUserSetting(ctx, userID, key); err == nil && ok {
+			if cur := strings.ToUpper(strings.TrimSpace(st.ValueText)); cur != "" && cur != "RTB" {
+				return cur
+			}
+		}
+	}
+	if def := strings.ToUpper(strings.TrimSpace(s.BaseCurDefault)); def != "" && def != "RTB" {
+		return def
+	}
+	return "CNY"
+}
+
+// GetMonthlyBudgetNative returns the configured monthly budget amount and its native currency.
+func (s *Server) GetMonthlyBudgetNative(ctx context.Context, userID string) (float64, string) {
+	amt := 0.0
 	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "monthly_budget"); err == nil && ok && st.ValueText != "" {
 		var v float64
 		if _, err := fmt.Sscanf(st.ValueText, "%f", &v); err == nil && v >= 0 {
-			return v
+			amt = v
 		}
 	}
-	return 0
+	cur := s.GetAccountingCurrency(ctx, userID)
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "monthly_budget_currency"); err == nil && ok && strings.TrimSpace(st.ValueText) != "" {
+		cur = strings.ToUpper(strings.TrimSpace(st.ValueText))
+	}
+	return amt, cur
+}
+
+// GetMonthlyBudgetIn returns the monthly budget converted into targetCur.
+func (s *Server) GetMonthlyBudgetIn(ctx context.Context, userID, targetCur string) float64 {
+	amt, cur := s.GetMonthlyBudgetNative(ctx, userID)
+	if amt <= 0 {
+		return 0
+	}
+	return s.FX.Convert(amt, cur, targetCur)
+}
+
+// GetMonthlyBudget returns the monthly budget converted into the user's display currency.
+func (s *Server) GetMonthlyBudget(ctx context.Context, userID string) float64 {
+	return s.GetMonthlyBudgetIn(ctx, userID, s.GetDisplayCurrency(ctx, userID))
 }
 
 func (s *Server) GetPrometheusConfig(ctx context.Context, userID string) promcol.Config {
@@ -155,6 +210,15 @@ func (s *Server) GetPrometheusConfig(ctx context.Context, userID string) promcol
 				cfg.BearerToken = b
 			}
 		}
+	}
+	if strings.TrimSpace(cfg.NodeCPUExpr) == "" {
+		cfg.NodeCPUExpr = promcol.DefaultNodeCPUExpr
+	}
+	if strings.TrimSpace(cfg.NodeMemExpr) == "" {
+		cfg.NodeMemExpr = promcol.DefaultNodeMemExpr
+	}
+	if strings.TrimSpace(cfg.NodeDiskExpr) == "" {
+		cfg.NodeDiskExpr = promcol.DefaultNodeDiskExpr
 	}
 	return cfg
 }
@@ -204,8 +268,10 @@ func (s *Server) GetElectricityTariff(ctx context.Context, userID string) promco
 	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "electricity_tariff"); err == nil && ok && st.ValueText != "" {
 		_ = json.Unmarshal([]byte(st.ValueText), &t)
 	}
-	if t.Currency == "" {
-		t.Currency = s.GetBaseCurrency(ctx, userID)
+	if cur := strings.ToUpper(strings.TrimSpace(t.Currency)); cur == "" || cur == "RTB" {
+		t.Currency = s.GetAccountingCurrency(ctx, userID)
+	} else {
+		t.Currency = cur
 	}
 	if !strings.EqualFold(t.TierCycle, "annual") {
 		t.TierCycle = "monthly"
@@ -246,6 +312,10 @@ func (s *Server) GetLLMConfig(ctx context.Context, userID string) llm.Config {
 	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "llm_config"); err == nil && ok && st.ValueText != "" {
 		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
 	}
+	if cfg.InsightsScopes == nil {
+		def := llm.DefaultInsightsScopes()
+		cfg.InsightsScopes = &def
+	}
 	if strings.TrimSpace(cfg.SourceID) != "" {
 		if key, err := s.resolveLLMSourceKey(ctx, userID, cfg.SourceID); err == nil {
 			cfg.APIKey = key
@@ -277,6 +347,111 @@ func (s *Server) loadLastGoodElectricityPayload(ctx context.Context, userID stri
 		return 0, "", 0, ""
 	}
 	return payload.KWh, payload.SyncedAt, payload.YTDKWh, payload.YTDAt
+}
+
+func (s *Server) loadNodeResourceSnapshots(ctx context.Context, userID string) map[string]NodeResourceSnapshot {
+	st, ok, err := s.Store.GetUserSetting(ctx, userID, nodeResourcesSettingKey)
+	if err != nil || !ok || strings.TrimSpace(st.ValueText) == "" {
+		return map[string]NodeResourceSnapshot{}
+	}
+	var out map[string]NodeResourceSnapshot
+	if err := json.Unmarshal([]byte(st.ValueText), &out); err != nil || out == nil {
+		return map[string]NodeResourceSnapshot{}
+	}
+	return out
+}
+
+func (s *Server) saveNodeResourceSnapshots(ctx context.Context, userID string, snaps map[string]NodeResourceSnapshot) {
+	if snaps == nil {
+		snaps = map[string]NodeResourceSnapshot{}
+	}
+	b, err := json.Marshal(snaps)
+	if err != nil {
+		return
+	}
+	_ = s.Store.SetUserSetting(ctx, userID, nodeResourcesSettingKey, string(b), false)
+}
+
+// SyncPrometheusNodeResources queries Prometheus on demand for 7d avg CPU, 7d avg Memory, and Disk
+// usage across active VPS/cloud_fixed/hardware subscriptions that have a node label, persists
+// the sanitized snapshot map, and returns it keyed by subscription ID.
+func (s *Server) SyncPrometheusNodeResources(ctx context.Context, userID string, subs []db.Subscription) map[string]NodeResourceSnapshot {
+	promCfg := s.GetPrometheusConfig(ctx, userID)
+	if !promCfg.Enabled || strings.TrimSpace(promCfg.URL) == "" {
+		return nil
+	}
+	if subs == nil {
+		subs, _ = s.Store.ListSubscriptions(ctx, userID)
+	}
+	subToNode := make(map[string]string)
+	uniqueNodes := make([]string, 0)
+	seenNode := make(map[string]bool)
+	for _, sub := range subs {
+		if sub.Status != "active" {
+			continue
+		}
+		cat := strings.ToLower(strings.TrimSpace(sub.Category))
+		if cat != "vps" && cat != "cloud_fixed" && cat != "hardware" {
+			continue
+		}
+		node := strings.TrimSpace(sub.EffectivePrometheusNode())
+		if node == "" {
+			continue
+		}
+		if len(subToNode) >= 30 {
+			break
+		}
+		subToNode[sub.ID] = node
+		if !seenNode[node] {
+			seenNode[node] = true
+			uniqueNodes = append(uniqueNodes, node)
+		}
+	}
+	if len(uniqueNodes) == 0 {
+		s.saveNodeResourceSnapshots(ctx, userID, map[string]NodeResourceSnapshot{})
+		return map[string]NodeResourceSnapshot{}
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cli := promcol.NewClient(promCfg)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	byNode := make(map[string]NodeResourceSnapshot, len(uniqueNodes))
+	var mu sync.Mutex
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for _, node := range uniqueNodes {
+		n := node
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-qCtx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			res := cli.QueryNodeResources(qCtx, n, promCfg.NodeCPUExpr, promCfg.NodeMemExpr, promCfg.NodeDiskExpr)
+			mu.Lock()
+			byNode[n] = NodeResourceSnapshot{
+				Node:        n,
+				CPUAvg7dPct: res.CPUAvg7dPct,
+				MemAvg7dPct: res.MemAvg7dPct,
+				DiskUsedPct: res.DiskUsedPct,
+				Status:      res.Status(),
+				SyncedAt:    nowStr,
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	out := make(map[string]NodeResourceSnapshot, len(subToNode))
+	for subID, node := range subToNode {
+		if snap, ok := byNode[node]; ok {
+			out[subID] = snap
+		}
+	}
+	s.saveNodeResourceSnapshots(ctx, userID, out)
+	return out
 }
 
 func (s *Server) loadLastGoodElectricity(ctx context.Context, userID string) (float64, string) {
@@ -400,8 +575,15 @@ func (s *Server) sumCurrentMonthElectricityBills(ctx context.Context, userID str
 }
 
 func (s *Server) ResolveElectricityEstimate(ctx context.Context, userID string) ElectricityEstimate {
+	return s.ResolveElectricityEstimateIn(ctx, userID, s.GetDisplayCurrency(ctx, userID))
+}
+
+func (s *Server) ResolveElectricityEstimateIn(ctx context.Context, userID, targetCur string) ElectricityEstimate {
 	tariff := s.GetElectricityTariff(ctx, userID)
-	baseCur := s.GetBaseCurrency(ctx, userID)
+	baseCur := strings.ToUpper(strings.TrimSpace(targetCur))
+	if baseCur == "" {
+		baseCur = s.GetDisplayCurrency(ctx, userID)
+	}
 	promCfg := s.GetPrometheusConfig(ctx, userID)
 	powerCfg := s.GetPowerSourceConfig(ctx, userID)
 	now := time.Now().UTC()
@@ -532,9 +714,13 @@ func (s *Server) ResolveElectricityEstimate(ctx context.Context, userID string) 
 	}
 }
 
-func (s *Server) GetElectricityStats(ctx context.Context, userID string) (float64, float64) {
-	est := s.ResolveElectricityEstimate(ctx, userID)
+func (s *Server) GetElectricityStatsIn(ctx context.Context, userID, targetCur string) (float64, float64) {
+	est := s.ResolveElectricityEstimateIn(ctx, userID, targetCur)
 	return est.KWh, est.Cost
+}
+
+func (s *Server) GetElectricityStats(ctx context.Context, userID string) (float64, float64) {
+	return s.GetElectricityStatsIn(ctx, userID, s.GetDisplayCurrency(ctx, userID))
 }
 
 func (s *Server) ComputeCurrentMonthlyTotal(ctx context.Context, userID string) float64 {
@@ -543,9 +729,16 @@ func (s *Server) ComputeCurrentMonthlyTotal(ctx context.Context, userID string) 
 }
 
 func (s *Server) computeBreakdown(ctx context.Context, userID string) (fixed, cloud, elec float64) {
-	baseCur := s.GetBaseCurrency(ctx, userID)
-	activeBills := s.activeBillsBySub(ctx, userID, time.Now().UTC())
+	return s.computeBreakdownIn(ctx, userID, s.GetDisplayCurrency(ctx, userID))
+}
+
+func (s *Server) computeBreakdownIn(ctx context.Context, userID, targetCur string) (fixed, cloud, elec float64) {
+	baseCur := strings.ToUpper(strings.TrimSpace(targetCur))
+	if baseCur == "" {
+		baseCur = s.GetDisplayCurrency(ctx, userID)
+	}
 	subs, _ := s.Store.ListSubscriptions(ctx, userID)
+	activeBills := s.activeBillsBySub(ctx, userID, subs, time.Now().UTC())
 	for _, sub := range subs {
 		if sub.Status != "active" {
 			continue
@@ -560,8 +753,8 @@ func (s *Server) computeBreakdown(ctx context.Context, userID string) (fixed, cl
 			cloud += s.effectiveCloudSnapshotMTD(cs, mBase, syncedBySource)
 		}
 	}
-	_, elec = s.GetElectricityStats(ctx, userID)
-	return fixed, cloud, elec
+	elecEst := s.ResolveElectricityEstimateIn(ctx, userID, baseCur)
+	return fixed, cloud, elecEst.Cost
 }
 
 func (s *Server) syncedCloudMonthlyBySource(ctx context.Context, subs []db.Subscription, activeBills map[string]db.Bill, baseCur string) map[string]float64 {
@@ -650,15 +843,15 @@ func normalizeDomainExpiryDate(raw string) string {
 	return dt.Format("2006-01-02")
 }
 
-// resolveBillFX locks settlement exchange rate and base-currency amount for a bill.
+// resolveBillFX locks settlement exchange rate and accounting-currency amount for a bill.
 func (s *Server) resolveBillFX(ctx context.Context, userID string, paidAmt float64, cur, reqBaseCur string, reqFXRate, reqBaseAmt *float64, existing *db.Bill) (baseCur string, fxRate, baseAmt float64, fxSource string) {
 	cur = strings.ToUpper(strings.TrimSpace(cur))
 	baseCur = strings.ToUpper(strings.TrimSpace(reqBaseCur))
-	if baseCur == "" {
-		if existing != nil && strings.TrimSpace(existing.BaseCurrency) != "" && strings.EqualFold(existing.Currency, cur) {
+	if baseCur == "" || baseCur == "RTB" {
+		if existing != nil && strings.TrimSpace(existing.BaseCurrency) != "" && strings.ToUpper(strings.TrimSpace(existing.BaseCurrency)) != "RTB" && strings.EqualFold(existing.Currency, cur) {
 			baseCur = strings.ToUpper(strings.TrimSpace(existing.BaseCurrency))
 		} else {
-			baseCur = s.GetBaseCurrency(ctx, userID)
+			baseCur = s.GetAccountingCurrency(ctx, userID)
 		}
 	}
 	if strings.EqualFold(cur, baseCur) {
@@ -710,31 +903,22 @@ func (s *Server) billBaseAmounts(_ context.Context, b db.Bill, targetBaseCur str
 	return paidBase, discBase
 }
 
-// activeBillsBySub returns the most recent bill covering today's service period per subscription.
-func (s *Server) activeBillsBySub(ctx context.Context, userID string, now time.Time) map[string]db.Bill {
-	today := now.UTC().Format("2006-01-02")
-	out := map[string]db.Bill{}
+// activeBillsBySub returns the most recent bill representing the active billing cycle per subscription.
+func (s *Server) activeBillsBySub(ctx context.Context, userID string, subs []db.Subscription, now time.Time) map[string]db.Bill {
+	if subs == nil {
+		subs, _ = s.Store.ListSubscriptions(ctx, userID)
+	}
 	bills, err := s.Store.ListBills(ctx, userID, "")
 	if err != nil {
-		return out
+		return map[string]db.Bill{}
 	}
-	for _, b := range bills {
-		if b.SubscriptionID == "" || b.PeriodStart == "" || b.PeriodEnd == "" {
-			continue
-		}
-		if _, exists := out[b.SubscriptionID]; exists {
-			continue
-		}
-		if b.PeriodStart <= today && today < b.PeriodEnd {
-			out[b.SubscriptionID] = b
-		}
-	}
-	return out
+	return renewal.ResolveActiveBillsBySub(subs, bills, now)
 }
 
 func (s *Server) effectiveSubBaseAmount(ctx context.Context, sub db.Subscription, activeBills map[string]db.Bill, baseCur string) (float64, bool) {
-	if b, ok := activeBills[sub.ID]; ok {
-		if paidBase, _ := s.billBaseAmounts(ctx, b, baseCur); paidBase > 0 {
+	if b, ok := activeBills[sub.ID]; ok && (b.PaidAmount > 0 || b.DiscountAmount > 0 || b.ListAmount > 0 || b.BaseAmount > 0) {
+		paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
+		if paidBase >= 0 {
 			return paidBase, true
 		}
 	}
@@ -742,13 +926,13 @@ func (s *Server) effectiveSubBaseAmount(ctx context.Context, sub db.Subscription
 }
 
 func (s *Server) RollupCurrentMonth(ctx context.Context, userID string) {
-	fixed, cloud, elec := s.computeBreakdown(ctx, userID)
-	baseCur := s.GetBaseCurrency(ctx, userID)
+	acctCur := s.GetAccountingCurrency(ctx, userID)
+	fixed, cloud, elec := s.computeBreakdownIn(ctx, userID, acctCur)
 	month := time.Now().UTC().Format("2006-01")
 	_ = s.Store.UpsertMonthlySpend(ctx, &db.MonthlySpendHistory{
 		UserID:            userID,
 		Month:             month,
-		Currency:          baseCur,
+		Currency:          acctCur,
 		FixedAmount:       round2(fixed),
 		CloudAmount:       round2(cloud),
 		ElectricityAmount: round2(elec),
@@ -905,7 +1089,7 @@ func (s *Server) SyncDataSource(ctx context.Context, userID, sourceID string) (*
 		isRDAP := strings.EqualFold(ds.Category, "rdap")
 		baseCur := ""
 		if syncSubs {
-			baseCur = s.GetBaseCurrency(ctx, userID)
+			baseCur = s.GetAccountingCurrency(ctx, userID)
 		}
 		for _, dom := range res.Domains {
 			domName := strings.ToLower(strings.TrimSpace(dom.Domain))
@@ -1098,6 +1282,9 @@ func (s *Server) SyncPrometheus(ctx context.Context, userID string) error {
 			}
 		}
 	}
+	// 3. Node CPU / Memory / Disk snapshots (always refreshed when Prometheus is enabled)
+	s.SyncPrometheusNodeResources(ctx, userID, nil)
+
 	s.RollupCurrentMonth(ctx, userID)
 	return nil
 }

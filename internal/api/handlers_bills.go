@@ -11,6 +11,7 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/auth"
 	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
 func (s *Server) handleListBills(w http.ResponseWriter, r *http.Request) {
@@ -26,7 +27,8 @@ func (s *Server) handleListBills(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "list bills failed", err)
 		return
 	}
-	baseCur := s.GetBaseCurrency(ctx, uid)
+	baseCur := s.GetDisplayCurrency(ctx, uid)
+	acctCur := s.GetAccountingCurrency(ctx, uid)
 	curMonth := time.Now().UTC().Format("2006-01")
 
 	out := make([]db.Bill, 0, len(raw))
@@ -63,14 +65,19 @@ func (s *Server) handleListBills(w http.ResponseWriter, r *http.Request) {
 			if sub.Status != "active" || !strings.HasPrefix(sub.NextRenewalDate, curMonth) {
 				continue
 			}
+			if renewal.IsSubPaidForDueDate(sub.ID, sub.NextRenewalDate, raw) {
+				continue
+			}
 			monthPendingEstimate += s.FX.Convert(sub.Amount, sub.Currency, baseCur)
 		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":             out,
-		"base_currency":     baseCur,
-		"redtea_unit_price": round4(s.FX.Convert(1, "RTB", baseCur)),
+		"items":               out,
+		"base_currency":       baseCur,
+		"display_currency":    baseCur,
+		"accounting_currency": acctCur,
+		"redtea_unit_price":   round4(s.FX.Convert(1, "RTB", baseCur)),
 		"summary": map[string]any{
 			"count":                  len(out),
 			"total_paid":             round2(totalPaid),
@@ -99,6 +106,7 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 	b.ID = ""
 	b.UserID = uid
 	b.SubscriptionID = strings.TrimSpace(b.SubscriptionID)
+	var linkedSub *db.Subscription
 	if b.SubscriptionID != "" {
 		sub, err := s.Store.GetSubscription(ctx, uid, b.SubscriptionID)
 		if err != nil {
@@ -109,6 +117,7 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "referenced subscription not found"})
 			return
 		}
+		linkedSub = sub
 		if strings.TrimSpace(b.Title) == "" {
 			b.Title = sub.Name
 		}
@@ -126,11 +135,19 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title is required"})
 		return
 	}
-	baseCur := s.GetBaseCurrency(ctx, uid)
+	acctCur := s.GetAccountingCurrency(ctx, uid)
 	b.Vendor = collector.NormalizeVendor(b.Vendor)
 	b.Currency = strings.ToUpper(strings.TrimSpace(b.Currency))
 	if b.Currency == "" {
-		b.Currency = baseCur
+		b.Currency = acctCur
+	}
+	if b.Currency == "RTB" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bill currency must be a fiat currency (RTB is display-only)"})
+		return
+	}
+	if !isFiniteNonNeg(b.PaidAmount) || !isFiniteNonNeg(b.ListAmount) || !isFiniteNonNeg(b.DiscountAmount) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bill amounts must be non-negative finite numbers"})
+		return
 	}
 	if strings.TrimSpace(b.Category) == "" {
 		b.Category = "other"
@@ -138,14 +155,16 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(b.PaidDate) == "" {
 		b.PaidDate = time.Now().UTC().Format("2006-01-02")
 	}
-	if b.ListAmount <= 0 && b.PaidAmount > 0 {
-		b.ListAmount = round2(b.PaidAmount + math.Max(0, b.DiscountAmount))
+	if linkedSub != nil && strings.TrimSpace(b.PeriodStart) == "" && strings.TrimSpace(b.PeriodEnd) == "" {
+		if adv, err := renewal.AdvanceDateString(b.PaidDate, linkedSub.BillingCycle, linkedSub.CustomCycleMonths); err == nil {
+			b.PeriodStart = b.PaidDate
+			b.PeriodEnd = adv
+		}
 	}
-	if b.PaidAmount == 0 && b.ListAmount > 0 && b.DiscountAmount > 0 {
-		b.PaidAmount = math.Max(0, round2(b.ListAmount-b.DiscountAmount))
-	}
-	if b.DiscountAmount == 0 && b.ListAmount > b.PaidAmount {
-		b.DiscountAmount = round2(b.ListAmount - b.PaidAmount)
+	normalizeBillAmounts(&b)
+	if math.IsNaN(b.UsageKWh) || math.IsInf(b.UsageKWh, 0) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "usage_kwh must be a finite number"})
+		return
 	}
 	if b.UsageKWh < 0 {
 		b.UsageKWh = 0
@@ -159,7 +178,7 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "create bill failed", err)
 		return
 	}
-	if strings.EqualFold(b.Category, "electricity") {
+	if strings.EqualFold(b.Category, "electricity") || b.SubscriptionID != "" {
 		s.RollupCurrentMonth(ctx, uid)
 	}
 	writeJSON(w, http.StatusCreated, b)
@@ -207,6 +226,14 @@ func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 	if b.Currency == "" {
 		b.Currency = existing.Currency
 	}
+	if b.Currency == "RTB" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bill currency must be a fiat currency (RTB is display-only)"})
+		return
+	}
+	if !isFiniteNonNeg(b.PaidAmount) || !isFiniteNonNeg(b.ListAmount) || !isFiniteNonNeg(b.DiscountAmount) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bill amounts must be non-negative finite numbers"})
+		return
+	}
 	if strings.TrimSpace(b.Category) == "" {
 		b.Category = existing.Category
 	}
@@ -215,6 +242,11 @@ func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(b.Title) == "" {
 		b.Title = existing.Title
+	}
+	normalizeBillAmounts(&b)
+	if math.IsNaN(b.UsageKWh) || math.IsInf(b.UsageKWh, 0) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "usage_kwh must be a finite number"})
+		return
 	}
 	if b.UsageKWh < 0 {
 		b.UsageKWh = 0
@@ -228,10 +260,22 @@ func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "update bill failed", err)
 		return
 	}
-	if strings.EqualFold(existing.Category, "electricity") || strings.EqualFold(b.Category, "electricity") {
+	if strings.EqualFold(existing.Category, "electricity") || strings.EqualFold(b.Category, "electricity") || existing.SubscriptionID != "" || b.SubscriptionID != "" {
 		s.RollupCurrentMonth(ctx, uid)
 	}
 	writeJSON(w, http.StatusOK, b)
+}
+
+func normalizeBillAmounts(b *db.Bill) {
+	if b.ListAmount <= 0 && b.PaidAmount > 0 {
+		b.ListAmount = round2(b.PaidAmount + math.Max(0, b.DiscountAmount))
+	}
+	if b.PaidAmount == 0 && b.ListAmount > 0 && b.DiscountAmount > 0 {
+		b.PaidAmount = math.Max(0, round2(b.ListAmount-b.DiscountAmount))
+	}
+	if b.DiscountAmount == 0 && b.ListAmount > b.PaidAmount {
+		b.DiscountAmount = round2(b.ListAmount - b.PaidAmount)
+	}
 }
 
 func (s *Server) handleDeleteBill(w http.ResponseWriter, r *http.Request) {
@@ -251,7 +295,7 @@ func (s *Server) handleDeleteBill(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "delete bill failed", err)
 		return
 	}
-	if strings.EqualFold(existing.Category, "electricity") {
+	if strings.EqualFold(existing.Category, "electricity") || existing.SubscriptionID != "" {
 		s.RollupCurrentMonth(ctx, uid)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})

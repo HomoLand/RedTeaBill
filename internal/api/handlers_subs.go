@@ -43,7 +43,8 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 		writeInternalError(w, "list subscriptions failed", err)
 		return
 	}
-	baseCur := s.GetBaseCurrency(ctx, uid)
+	baseCur := s.GetDisplayCurrency(ctx, uid)
+	acctCur := s.GetAccountingCurrency(ctx, uid)
 	now := time.Now().UTC()
 	catFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))
 	statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
@@ -57,7 +58,7 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 		DaysUntil       *int    `json:"days_until"`
 		FXLocked        bool    `json:"fx_locked"`
 	}
-	activeBills := s.activeBillsBySub(ctx, uid, now)
+	activeBills := s.activeBillsBySub(ctx, uid, items, now)
 	out := make([]enrichedSub, 0, len(items))
 	for _, it := range items {
 		if catFilter != "" && catFilter != "all" && strings.ToLower(it.Category) != catFilter {
@@ -86,7 +87,12 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 			FXLocked:        fxLocked,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "base_currency": baseCur})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":               out,
+		"base_currency":       baseCur,
+		"display_currency":    baseCur,
+		"accounting_currency": acctCur,
+	})
 }
 
 func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +126,14 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 	}
 	sub.Vendor = collector.NormalizeVendor(sub.Vendor)
 	sub.Currency = strings.ToUpper(strings.TrimSpace(sub.Currency))
+	if sub.Currency == "RTB" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "subscription currency must be a fiat currency (RTB is display-only)"})
+		return
+	}
+	if !isFiniteNonNeg(sub.Amount) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "amount must be a non-negative finite number"})
+		return
+	}
 	if err := s.Store.CreateSubscription(ctx, &sub); err != nil {
 		writeInternalError(w, "create subscription failed", err)
 		return
@@ -153,6 +167,14 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 	}
 	sub.Vendor = collector.NormalizeVendor(sub.Vendor)
 	sub.Currency = strings.ToUpper(strings.TrimSpace(sub.Currency))
+	if sub.Currency == "RTB" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "subscription currency must be a fiat currency (RTB is display-only)"})
+		return
+	}
+	if !isFiniteNonNeg(sub.Amount) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "amount must be a non-negative finite number"})
+		return
+	}
 	if err := s.Store.UpdateSubscription(ctx, &sub); err != nil {
 		writeInternalError(w, "update subscription failed", err)
 		return
@@ -217,19 +239,25 @@ func (s *Server) handleRenewSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if (req.ListAmount != nil && !isFiniteNonNeg(*req.ListAmount)) ||
+		(req.PaidAmount != nil && !isFiniteNonNeg(*req.PaidAmount)) ||
+		(req.DiscountAmount != nil && !isFiniteNonNeg(*req.DiscountAmount)) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "renewal amounts must be non-negative finite numbers"})
+		return
+	}
 	listAmt := sub.Amount
-	if req.ListAmount != nil && *req.ListAmount >= 0 {
+	if req.ListAmount != nil {
 		listAmt = *req.ListAmount
 	}
 	paidAmt := sub.Amount
 	switch {
-	case req.PaidAmount != nil && *req.PaidAmount >= 0:
+	case req.PaidAmount != nil:
 		paidAmt = *req.PaidAmount
-	case req.DiscountAmount != nil && *req.DiscountAmount >= 0:
+	case req.DiscountAmount != nil:
 		paidAmt = math.Max(0, listAmt-*req.DiscountAmount)
 	}
 	discAmt := math.Max(0, round2(listAmt-paidAmt))
-	if req.DiscountAmount != nil && *req.DiscountAmount >= 0 {
+	if req.DiscountAmount != nil {
 		discAmt = *req.DiscountAmount
 	}
 	paidDate := strings.TrimSpace(req.PaidDate)
@@ -271,9 +299,7 @@ func (s *Server) handleRenewSubscription(w http.ResponseWriter, r *http.Request)
 		writeInternalError(w, "create renewal bill failed", err)
 		return
 	}
-	if req.UpdateDefaultAmount {
-		s.RollupCurrentMonth(ctx, uid)
-	}
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]any{"subscription": sub, "bill": bill})
 }
 
@@ -438,11 +464,15 @@ func (s *Server) handleLLMParseSubscription(w http.ResponseWriter, r *http.Reque
 	}
 	cfg := s.GetLLMConfig(ctx, uid)
 	if !cfg.Enabled || cfg.APIKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "LLM smart entry is not configured. Enable it in Settings -> AI Smart Entry."})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "AI assistant is not configured. Enable it in Settings -> AI Assistant."})
+		return
+	}
+	if !cfg.SmartEntryEnabled {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Smart entry is disabled. Enable it in Settings -> AI Assistant."})
 		return
 	}
 	if len(req.Images) > 0 && !cfg.SupportsVision {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Vision (multimodal) is disabled for the configured LLM. Enable it in Settings -> AI Smart Entry."})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Screenshot vision is disabled. Enable it in Settings -> AI Assistant."})
 		return
 	}
 	var existing []llm.ExistingSubscription
@@ -495,13 +525,20 @@ func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {
 	llmCfg := s.GetLLMConfig(ctx, uid)
 	llmCfg.APIKey = ""
 
+	dispCur := s.GetDisplayCurrency(ctx, uid)
+	acctCur := s.GetAccountingCurrency(ctx, uid)
+	budNative, budCur := s.GetMonthlyBudgetNative(ctx, uid)
+
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="redteabill-backup-%s.json"`, time.Now().UTC().Format("20060102")))
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"exported_at":           db.NowRFC3339(),
-		"base_currency":         s.GetBaseCurrency(ctx, uid),
-		"monthly_budget":        s.GetMonthlyBudget(ctx, uid),
-		"redtea_unit_price_cny": round2(s.FX.RedTeaPriceCNY()),
+		"exported_at":             db.NowRFC3339(),
+		"base_currency":           dispCur,
+		"display_currency":        dispCur,
+		"accounting_currency":     acctCur,
+		"monthly_budget":          round2(budNative),
+		"monthly_budget_currency": budCur,
+		"redtea_unit_price_cny":   round2(s.FX.RedTeaPriceCNY()),
 		"power_source_config":   s.GetPowerSourceConfig(ctx, uid),
 		"traffic_source_config": s.GetTrafficSourceConfig(ctx, uid),
 		"prometheus_config":     promCfg,

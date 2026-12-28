@@ -47,10 +47,20 @@ func ValidateHTTPURL(raw string) error {
 }
 
 func redactToken(err error, token string) error {
-	if err == nil || token == "" {
+	if err == nil || len(token) < 4 {
 		return err
 	}
 	return fmt.Errorf("%s", strings.ReplaceAll(err.Error(), token, "***"))
+}
+
+func redactHeaderValues(msg string, headers map[string]string) string {
+	out := msg
+	for _, v := range headers {
+		if len(v) >= 4 {
+			out = strings.ReplaceAll(out, v, "***")
+		}
+	}
+	return out
 }
 
 // Channel defines the extensible notification backend interface (Telegram, Webhook, Feishu, Bark, Email).
@@ -73,6 +83,9 @@ func (t *TelegramNotifier) Type() string { return "telegram" }
 func (t *TelegramNotifier) Send(ctx context.Context, p AlertPayload) error {
 	if strings.TrimSpace(t.BotToken) == "" || strings.TrimSpace(t.ChatID) == "" {
 		return fmt.Errorf("telegram bot_token and chat_id are required")
+	}
+	if strings.ContainsAny(t.BotToken, "/?#\\\r\n") {
+		return fmt.Errorf("invalid telegram bot_token")
 	}
 	base := strings.TrimRight(t.APIBase, "/")
 	if base == "" {
@@ -180,7 +193,7 @@ func (w *WebhookNotifier) Send(ctx context.Context, p AlertPayload) error {
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("webhook HTTP %d: %s", resp.StatusCode, string(raw))
+		return fmt.Errorf("webhook HTTP %d: %s", resp.StatusCode, redactHeaderValues(string(raw), w.Headers))
 	}
 	return nil
 }
@@ -234,13 +247,14 @@ func BuildNotifier(ch db.NotificationChannel, secrets map[string]string, client 
 
 // Evaluator evaluates all alert rules against DB state with per-day deduplication.
 type Evaluator struct {
-	Store        *db.DB
-	Cipher       *crypto.Cipher
-	FX           *currency.Service
-	HTTPClient   *http.Client
-	BaseCurrency func(ctx context.Context, userID string) string
-	Budget       func(ctx context.Context, userID string) float64
-	TotalSpend   func(ctx context.Context, userID string) float64
+	Store              *db.DB
+	Cipher             *crypto.Cipher
+	FX                 *currency.Service
+	HTTPClient         *http.Client
+	BaseCurrency       func(ctx context.Context, userID string) string
+	AccountingCurrency func(ctx context.Context, userID string) string
+	Budget             func(ctx context.Context, userID string) float64
+	TotalSpend         func(ctx context.Context, userID string) float64
 }
 
 func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) (int, error) {
@@ -256,6 +270,24 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 	baseCur := "CNY"
 	if e.BaseCurrency != nil {
 		baseCur = e.BaseCurrency(ctx, userID)
+	}
+	acctCur := baseCur
+	if e.AccountingCurrency != nil {
+		if ac := strings.ToUpper(strings.TrimSpace(e.AccountingCurrency(ctx, userID))); ac != "" {
+			acctCur = ac
+		}
+	}
+	if strings.EqualFold(acctCur, "RTB") {
+		acctCur = "CNY"
+	}
+	sources, sourcesErr := e.Store.ListDataSources(ctx, userID)
+	sourceNames := map[string]string{}
+	if sourcesErr == nil {
+		for _, ds := range sources {
+			if nm := strings.TrimSpace(ds.Name); nm != "" {
+				sourceNames[ds.ID] = nm
+			}
+		}
 	}
 	var alerts []AlertPayload
 	ts := now.UTC().Format(time.RFC3339)
@@ -333,16 +365,30 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 	// 2. Cloud low balance
 	if r, ok := ruleMap["cloud_low_balance"]; ok && r.Enabled {
 		minBal := parseFloatField(r.ThresholdJSON, "min_balance", 100)
+		threshCur := strings.ToUpper(strings.TrimSpace(parseStringField(r.ThresholdJSON, "currency", acctCur)))
+		if threshCur == "" || threshCur == "RTB" {
+			threshCur = acctCur
+		}
 		if snaps, err := e.Store.ListLatestCloudSnapshots(ctx, userID); err == nil {
 			for _, s := range snaps {
-				balBase := e.FX.Convert(s.Balance, s.Currency, baseCur)
-				if s.Balance > 0 && balBase < minBal {
+				if e.FX == nil && !strings.EqualFold(s.Currency, threshCur) {
+					continue
+				}
+				balThresh := s.Balance
+				if e.FX != nil {
+					balThresh = e.FX.Convert(s.Balance, s.Currency, threshCur)
+				}
+				if s.Balance > 0 && balThresh < minBal {
+					acctName := s.AccountName
+					if nm := sourceNames[s.SourceID]; nm != "" {
+						acctName = nm
+					}
 					alerts = append(alerts, AlertPayload{
 						RuleType:  "cloud_low_balance",
 						EntityKey: "cloud:" + s.SourceID,
 						Severity:  "warning",
-						Title:     fmt.Sprintf("Low cloud balance: %s", s.AccountName),
-						Message:   fmt.Sprintf("%s (%s) balance is %.2f %s (≈ %.2f %s < %.2f %s)", s.AccountName, s.Provider, s.Balance, s.Currency, balBase, baseCur, minBal, baseCur),
+						Title:     fmt.Sprintf("Low cloud balance: %s", acctName),
+						Message:   fmt.Sprintf("%s (%s) balance is %.2f %s (≈ %.2f %s < %.2f %s)", acctName, s.Provider, s.Balance, s.Currency, balThresh, threshCur, minBal, threshCur),
 						Timestamp: ts,
 					})
 				}
@@ -353,19 +399,33 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 	// 3. AI low balance (skip usage_only post-paid accounts such as OpenAI org costs without prepaid budget)
 	if r, ok := ruleMap["ai_low_balance"]; ok && r.Enabled {
 		minBal := parseFloatField(r.ThresholdJSON, "min_balance", 30)
+		threshCur := strings.ToUpper(strings.TrimSpace(parseStringField(r.ThresholdJSON, "currency", acctCur)))
+		if threshCur == "" || threshCur == "RTB" {
+			threshCur = acctCur
+		}
 		if snaps, err := e.Store.ListLatestAICreditSnapshots(ctx, userID); err == nil {
 			for _, s := range snaps {
 				if isUsageOnlyExtra(s.ExtraJSON) {
 					continue
 				}
-				balBase := e.FX.Convert(s.RemainingBalance, s.Currency, baseCur)
-				if balBase < minBal {
+				if e.FX == nil && !strings.EqualFold(s.Currency, threshCur) {
+					continue
+				}
+				balThresh := s.RemainingBalance
+				if e.FX != nil {
+					balThresh = e.FX.Convert(s.RemainingBalance, s.Currency, threshCur)
+				}
+				if balThresh < minBal {
+					acctName := s.AccountName
+					if nm := sourceNames[s.SourceID]; nm != "" {
+						acctName = nm
+					}
 					alerts = append(alerts, AlertPayload{
 						RuleType:  "ai_low_balance",
 						EntityKey: "ai:" + s.SourceID,
 						Severity:  "warning",
-						Title:     fmt.Sprintf("Low AI credit balance: %s", s.AccountName),
-						Message:   fmt.Sprintf("%s (%s) balance is %.2f %s (≈ %.2f %s < %.2f %s)", s.AccountName, s.Provider, s.RemainingBalance, s.Currency, balBase, baseCur, minBal, baseCur),
+						Title:     fmt.Sprintf("Low AI credit balance: %s", acctName),
+						Message:   fmt.Sprintf("%s (%s) balance is %.2f %s (≈ %.2f %s < %.2f %s)", acctName, s.Provider, s.RemainingBalance, s.Currency, balThresh, threshCur, minBal, threshCur),
 						Timestamp: ts,
 					})
 				}
@@ -393,7 +453,10 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 	// 5. Data source consecutive sync failures
 	if r, ok := ruleMap["sync_failure"]; ok && r.Enabled {
 		limit := int(parseFloatField(r.ThresholdJSON, "consecutive_failures", 3))
-		if sources, err := e.Store.ListDataSources(ctx, userID); err == nil {
+		if limit < 1 {
+			limit = 1
+		}
+		if sourcesErr == nil {
 			for _, ds := range sources {
 				if ds.Enabled && ds.ConsecutiveFailures >= limit {
 					alerts = append(alerts, AlertPayload{
@@ -416,6 +479,9 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 		if panelSnaps, err := e.Store.ListPanelTrafficSnapshots(ctx, userID); err == nil {
 			subs, _ := e.Store.ListSubscriptions(ctx, userID)
 			for _, pt := range panelSnaps {
+				if pt.QuotaGB <= 0 && pt.UsedGB <= 0 {
+					continue
+				}
 				matchedSub := db.MatchPanelSubscription(pt, subs)
 				if matchedSub != nil {
 					seenPanelSubIDs[matchedSub.ID] = true
@@ -535,6 +601,16 @@ func parseFloatField(raw, key string, def float64) float64 {
 	if json.Unmarshal([]byte(raw), &m) == nil {
 		if v, ok := m[key].(float64); ok {
 			return v
+		}
+	}
+	return def
+}
+
+func parseStringField(raw, key, def string) string {
+	m := map[string]any{}
+	if json.Unmarshal([]byte(raw), &m) == nil {
+		if v, ok := m[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
 		}
 	}
 	return def

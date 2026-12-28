@@ -26,6 +26,8 @@ interface BillsTabProps {
   baseCur: string
   redTeaPrice: number
   loading: boolean
+  showSmartEntry?: boolean
+  getLiveRate?: (fromCur: string, toCur: string) => number
   subFilter: string
   onSubFilterChange: (v: string) => void
   onCreateBill: (presetSubId?: string) => void
@@ -42,6 +44,8 @@ export const BillsTab: React.FC<BillsTabProps> = ({
   baseCur,
   redTeaPrice,
   loading,
+  showSmartEntry = false,
+  getLiveRate,
   subFilter,
   onSubFilterChange,
   onCreateBill,
@@ -104,9 +108,18 @@ export const BillsTab: React.FC<BillsTabProps> = ({
 
   const filteredSubtotal = useMemo(
     () =>
-      Math.round(filteredBills.reduce((acc, b) => acc + (Number(b.base_amount) || 0), 0) * 100) /
-      100,
-    [filteredBills],
+      Math.round(
+        filteredBills.reduce((acc, b) => {
+          const base = Number(b.base_amount) || 0
+          if (base <= 0) return acc
+          const rowBaseCur = String(b.base_currency || baseCur).toUpperCase()
+          const targetCur = baseCur.toUpperCase()
+          if (rowBaseCur === targetCur) return acc + base
+          const rate = getLiveRate ? getLiveRate(rowBaseCur, targetCur) : 0
+          return acc + (rate > 0 ? base * rate : base)
+        }, 0) * 100,
+      ) / 100,
+    [filteredBills, baseCur, getLiveRate],
   )
 
   const filteredDiscount = useMemo(
@@ -115,16 +128,18 @@ export const BillsTab: React.FC<BillsTabProps> = ({
         filteredBills.reduce((acc, b) => {
           const disc = Number(b.discount_amount) || 0
           if (disc <= 0) return acc
+          const rowBaseCur = String(b.base_currency || baseCur).toUpperCase()
+          const targetCur = baseCur.toUpperCase()
           const fx = Number(b.fx_rate) || 0
-          if (fx > 0 && String(b.base_currency || '').toUpperCase() === baseCur.toUpperCase()) {
-            return acc + disc * fx
-          }
           const paid = Number(b.paid_amount) || 0
           const base = Number(b.base_amount) || 0
-          return acc + (paid > 0 && base > 0 ? disc * (base / paid) : disc)
+          const discInRowBase = fx > 0 ? disc * fx : paid > 0 && base > 0 ? disc * (base / paid) : disc
+          if (rowBaseCur === targetCur) return acc + discInRowBase
+          const rate = getLiveRate ? getLiveRate(rowBaseCur, targetCur) : 0
+          return acc + (rate > 0 ? discInRowBase * rate : discInRowBase)
         }, 0) * 100,
       ) / 100,
-    [filteredBills, baseCur],
+    [filteredBills, baseCur, getLiveRate],
   )
 
   const filteredSubName = useMemo(() => {
@@ -210,14 +225,16 @@ export const BillsTab: React.FC<BillsTabProps> = ({
             <Plus className="w-4 h-4" />
             <span>{t('bills.addBtn')}</span>
           </button>
-          <button
-            type="button"
-            onClick={onOpenLLM}
-            className="btn-secondary h-9 text-xs !border-violet-500/40 !text-violet-600 dark:!text-violet-400 hover:!bg-violet-500/10"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>{t('llmEntry')}</span>
-          </button>
+          {showSmartEntry && (
+            <button
+              type="button"
+              onClick={onOpenLLM}
+              className="btn-secondary h-9 text-xs !border-violet-500/40 !text-violet-600 dark:!text-violet-400 hover:!bg-violet-500/10"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>{t('llmEntry')}</span>
+            </button>
+          )}
         </div>
         <span className="text-xs text-[var(--text-muted)]">{t('bills.toolbarHint')}</span>
       </div>
@@ -386,11 +403,13 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                           -{fmtMoney(b.discount_amount, b.currency, lang)}
                         </div>
                       )}
-                      {b.currency && b.currency !== baseCur && Number(b.base_amount) > 0 && (
-                        <div className="text-[10px] text-[var(--text-muted)]">
-                          ≈ {fmtMoney(b.base_amount, baseCur, lang)}
-                        </div>
-                      )}
+                      {b.currency &&
+                        b.currency.toUpperCase() !== (b.base_currency || baseCur).toUpperCase() &&
+                        Number(b.base_amount) > 0 && (
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            ≈ {fmtMoney(b.base_amount, b.base_currency || baseCur, lang)}
+                          </div>
+                        )}
                     </div>
                   </div>
 
@@ -546,16 +565,18 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                       </td>
                       <td className="px-3 py-2.5 text-right text-xs tabular-nums whitespace-nowrap">
                         <div className="font-bold text-[13px]">{fmtMoney(b.paid_amount, b.currency, lang)}</div>
-                        {b.currency && b.currency !== baseCur && Number(b.base_amount) > 0 && (
-                          <div
-                            className="text-[10px] text-[var(--text-muted)] mt-0.5"
-                            title={
-                              b.fx_source === 'manual'
-                                ? t('bills.fxManualHint')
-                                : t('bills.fxAutoHint')
-                            }
-                          >
-                            ≈ {fmtMoney(b.base_amount, baseCur, lang)}
+                        {b.currency &&
+                          b.currency.toUpperCase() !== (b.base_currency || baseCur).toUpperCase() &&
+                          Number(b.base_amount) > 0 && (
+                            <div
+                              className="text-[10px] text-[var(--text-muted)] mt-0.5"
+                              title={
+                                b.fx_source === 'manual'
+                                  ? t('bills.fxManualHint')
+                                  : t('bills.fxAutoHint')
+                              }
+                            >
+                              ≈ {fmtMoney(b.base_amount, b.base_currency || baseCur, lang)}
                             {Number(b.fx_rate) > 0 ? ` @${fmtFXRate(b.fx_rate)}` : ''}
                           </div>
                         )}

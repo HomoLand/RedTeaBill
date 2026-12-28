@@ -366,3 +366,136 @@ func TestUserCollectorDefensiveGuardsAndElecStats(t *testing.T) {
 		t.Fatalf("expected Prometheus duplicate suppressed by seenPanelSubIDs, got:\n%s", dedupBody)
 	}
 }
+
+func TestUserMetricsFiatOnlyNoRTB(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "fiat_only.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	fx := currency.NewService(store)
+	_ = store.UpsertExchangeRate(ctx, "CNY", 7.2)
+
+	u := &db.User{Username: "fiat-user", Role: "user", Enabled: true}
+	_ = store.CreateUser(ctx, u)
+	_ = store.CreateSubscription(ctx, &db.Subscription{
+		UserID: u.ID, Name: "Sub-USD", Category: "vps", Currency: "USD", Amount: 10, BillingCycle: "monthly", Status: "active",
+	})
+	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: u.ID, SourceID: "cs-rtb", Provider: "aws", AccountName: "RTB-Cloud",
+		Balance: 10, CreditBalance: 5, MTDSpend: 2, Currency: "RTB",
+	})
+	_ = store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		UserID: u.ID, SourceID: "ai-rtb", Provider: "openrouter", AccountName: "RTB-AI",
+		RemainingBalance: 3, Currency: "RTB",
+	})
+
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(NewUserCollector(ctx, &UserProvider{
+		Store:       store,
+		FX:          fx,
+		BaseCur:     func(context.Context, string) string { return "RTB" },
+		MonthlyBudg: func(context.Context, string) float64 { return 500 },
+		ElecStats:   func(context.Context, string) (float64, float64) { return 100, 60 },
+	}, u.ID))
+	w := httptest.NewRecorder()
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	body := w.Body.String()
+	if strings.Contains(body, `currency="RTB"`) {
+		t.Fatalf("metrics must never emit currency=\"RTB\", got:\n%s", body)
+	}
+	// Default RTB rate = 4 CNY/bottle: cloud balance 10->40, credit 5->20, mtd 2->8, ai 3->12
+	// Sub 10 USD -> 72 CNY, cloud MTD 8 CNY, elec 60 CNY -> total 140 CNY
+	for _, want := range []string{
+		`finops_monthly_budget{currency="CNY"} 500`,
+		`finops_electricity_cost_30d{currency="CNY"} 60`,
+		`finops_monthly_total_cost{currency="CNY"} 140`,
+		`cloud_account_balance{account="RTB-Cloud",currency="CNY",provider="aws"} 40`,
+		`cloud_credit_balance{account="RTB-Cloud",currency="CNY",provider="aws"} 20`,
+		`cloud_mtd_spend{account="RTB-Cloud",currency="CNY",provider="aws"} 8`,
+		`ai_credit_balance{account="RTB-AI",currency="CNY",provider="openrouter"} 12`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing expected fiat metric %q in output:\n%s", want, body)
+		}
+	}
+}
+
+func TestUserMetricsSourceRenameDedupAndUncollectedPanel(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "rename_dedup.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	u := &db.User{Username: "ops", Role: "user", Enabled: true}
+	_ = store.CreateUser(ctx, u)
+
+	cfDS := &db.DataSource{UserID: u.ID, Name: "CF-Renamed", Provider: "cloudflare", Category: "cloud", Enabled: true}
+	aiDS := &db.DataSource{UserID: u.ID, Name: "OR-Renamed", Provider: "openrouter", Category: "ai", Enabled: true}
+	_ = store.CreateDataSource(ctx, cfDS)
+	_ = store.CreateDataSource(ctx, aiDS)
+
+	// Stale snapshot account_name must be overridden by live DataSource.Name
+	_ = store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: u.ID, SourceID: cfDS.ID, Provider: "cloudflare", AccountName: "Old-CF",
+		Balance: 0, CreditBalance: 0, MTDSpend: 25, Currency: "USD",
+	})
+	_ = store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		UserID: u.ID, SourceID: aiDS.ID, Provider: "openrouter", AccountName: "Old-OR",
+		RemainingBalance: 42, Currency: "USD",
+	})
+	// Synced Cloudflare plan ($20/mo) dedups against cloud snapshot MTD ($25) -> effective cloud MTD = $5, total = $25
+	_ = store.CreateSubscription(ctx, &db.Subscription{
+		UserID: u.ID, Name: "CF Pro", Category: "cloud_fixed", Vendor: "cloudflare",
+		Currency: "USD", Amount: 20, BillingCycle: "monthly", Status: "active",
+		ExternalRef: "source:" + cfDS.ID + ":sub:cf-pro",
+	})
+	// Uncollected panel row (0/0) must be skipped and must NOT suppress valid Prometheus snapshot for same sub
+	vpsSub := &db.Subscription{
+		UserID: u.ID, Name: "Uncollected-Panel-VPS", Category: "vps", Vendor: "virtfusion",
+		Currency: "USD", Amount: 0, BillingCycle: "monthly", Status: "active",
+		ExternalRef: "source:vf-empty:vf:srv-1",
+	}
+	_ = store.CreateSubscription(ctx, vpsSub)
+	_ = store.ReplacePanelTrafficSnapshots(ctx, u.ID, "vf-empty", []db.PanelTrafficSnapshot{
+		{UserID: u.ID, SourceID: "vf-empty", Provider: "virtfusion", AccountName: "VF", ServerID: "srv-1", ServerName: "zero-panel", UsedGB: 0, QuotaGB: 0, PercentUsed: 0},
+	})
+	_ = store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: u.ID, SubscriptionID: vpsSub.ID, NodeName: "prom-fallback-node",
+		UsedGB: 10, QuotaGB: 100, PercentUsed: 10, PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31",
+	})
+
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(NewUserCollector(ctx, &UserProvider{
+		Store:             store,
+		BaseCur:           func(context.Context, string) string { return "USD" },
+		ProviderMTDDedups: func(p string) bool { return p == "cloudflare" },
+	}, u.ID))
+	w := httptest.NewRecorder()
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`cloud_mtd_spend{account="CF-Renamed",currency="USD",provider="cloudflare"} 25`,
+		`ai_credit_balance{account="OR-Renamed",currency="USD",provider="openrouter"} 42`,
+		`finops_monthly_total_cost{currency="USD"} 25`,
+		`finops_vps_traffic_usage_ratio{node="prom-fallback-node"} 0.1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing expected metric %q in output:\n%s", want, body)
+		}
+	}
+	for _, bad := range []string{"Old-CF", "Old-OR", "zero-panel"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("unexpected stale/uncollected label %q in output:\n%s", bad, body)
+		}
+	}
+}

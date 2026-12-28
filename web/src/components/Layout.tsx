@@ -28,6 +28,7 @@ interface LayoutProps {
   dark: boolean
   onToggleDark: () => void
   baseCurrency: string
+  onChangeDisplayCurrency?: (cur: string) => void
   username: string
   onSyncAll: () => void
   syncing: boolean
@@ -35,6 +36,8 @@ interface LayoutProps {
   onToast?: ToastFn
   children: React.ReactNode
 }
+
+const QUICK_DISPLAY_CURRENCIES = ['CNY', 'USD', 'EUR', 'HKD', 'JPY', 'GBP', 'SGD', 'AUD', 'VND', 'RTB']
 
 const navItems: { key: PageKey; labelKey: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'dashboard', labelKey: 'navDashboard', icon: LayoutDashboard },
@@ -103,6 +106,7 @@ export const Layout: React.FC<LayoutProps> = ({
   dark,
   onToggleDark,
   baseCurrency,
+  onChangeDisplayCurrency,
   username,
   onSyncAll,
   syncing,
@@ -247,9 +251,25 @@ export const Layout: React.FC<LayoutProps> = ({
               </div>
               <span className="truncate text-xs font-medium text-[var(--text)]">{username}</span>
             </div>
-            <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)] font-mono text-[10px] shrink-0 tabular-nums">
-              {baseCurrency}
-            </span>
+            {onChangeDisplayCurrency ? (
+              <select
+                aria-label={t('settings.general.displayCurrency')}
+                title={t('settings.general.displayCurrency')}
+                value={baseCurrency}
+                onChange={(e) => onChangeDisplayCurrency(e.target.value)}
+                className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)] font-mono text-[10px] shrink-0 tabular-nums border border-transparent hover:border-[var(--border)] focus:outline-none focus:border-[var(--accent)] cursor-pointer"
+              >
+                {Array.from(new Set([...QUICK_DISPLAY_CURRENCIES, baseCurrency])).map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)] font-mono text-[10px] shrink-0 tabular-nums">
+                {baseCurrency}
+              </span>
+            )}
           </div>
         ) : (
           <div

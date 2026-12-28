@@ -590,7 +590,11 @@ export const UsersCard: React.FC<UsersCardProps> = ({
               <input
                 type="password"
                 className="input !h-9 !min-h-0"
-                placeholder={t('settings.users.fieldPasswordPlaceholder')}
+                placeholder={
+                  editing
+                    ? t('settings.users.fieldPasswordResetPlaceholder')
+                    : t('settings.users.fieldPasswordPlaceholder')
+                }
                 required={!editing || !editing.has_password}
                 minLength={form.password ? 6 : undefined}
                 value={form.password}

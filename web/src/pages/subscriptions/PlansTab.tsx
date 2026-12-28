@@ -33,6 +33,7 @@ interface PlansTabProps {
   items: SubscriptionItem[]
   baseCur: string
   loading: boolean
+  showSmartEntry?: boolean
   onCreate: () => void
   onOpenLLM: () => void
   onOpenImport: () => void
@@ -47,6 +48,7 @@ export const PlansTab: React.FC<PlansTabProps> = ({
   items,
   baseCur,
   loading,
+  showSmartEntry = false,
   onCreate,
   onOpenLLM,
   onOpenImport,
@@ -213,14 +215,16 @@ export const PlansTab: React.FC<PlansTabProps> = ({
             <Plus className="w-4 h-4" />
             <span>{t('addSub')}</span>
           </button>
-          <button
-            type="button"
-            onClick={onOpenLLM}
-            className="btn-secondary h-9 text-xs !border-violet-500/40 !text-violet-600 dark:!text-violet-400 hover:!bg-violet-500/10"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>{t('llmEntry')}</span>
-          </button>
+          {showSmartEntry && (
+            <button
+              type="button"
+              onClick={onOpenLLM}
+              className="btn-secondary h-9 text-xs !border-violet-500/40 !text-violet-600 dark:!text-violet-400 hover:!bg-violet-500/10"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>{t('llmEntry')}</span>
+            </button>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={onOpenImport} className="btn-secondary h-9 text-xs">

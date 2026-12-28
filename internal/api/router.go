@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -51,11 +52,18 @@ func (s *Server) NewRouter() http.Handler {
 	r.With(s.Auth.MetricsAuth).Handle("/metrics", promhttp.HandlerFor(sysReg, promhttp.HandlerOpts{}))
 
 	userMetricsProvider := &metrics.UserProvider{
-		Store:       s.Store,
-		FX:          s.FX,
-		BaseCur:     s.GetBaseCurrency,
-		MonthlyBudg: s.GetMonthlyBudget,
-		ElecStats:   s.GetElectricityStats,
+		Store:   s.Store,
+		FX:      s.FX,
+		BaseCur: s.GetAccountingCurrency,
+		MonthlyBudg: func(ctx context.Context, userID string) float64 {
+			return s.GetMonthlyBudgetIn(ctx, userID, s.GetAccountingCurrency(ctx, userID))
+		},
+		ElecStats: func(ctx context.Context, userID string) (float64, float64) {
+			return s.GetElectricityStatsIn(ctx, userID, s.GetAccountingCurrency(ctx, userID))
+		},
+		ProviderMTDDedups: func(p string) bool {
+			return s.providerCaps(p).MTDDedupsSyncedSubs
+		},
 	}
 
 	// OpenAPI spec & embedded lightweight docs viewer
@@ -149,8 +157,10 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Put("/api/v1/bills/{id}", s.handleUpdateBill)
 		pr.Delete("/api/v1/bills/{id}", s.handleDeleteBill)
 
-		// LLM Smart Entry & Full Backup
+		// LLM Smart Entry, Cost Insights & Full Backup
 		pr.Post("/api/v1/llm/parse-subscription", s.handleLLMParseSubscription)
+		pr.Get("/api/v1/llm/insights", s.handleGetCostInsights)
+		pr.Post("/api/v1/llm/insights", s.handleGenerateCostInsights)
 		pr.Get("/api/v1/backup/export", s.handleBackupExport)
 
 		// Notifications & Alert Rules

@@ -52,6 +52,9 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   const [fxRates, setFxRates] = useState<any[]>([])
   const [billRedTeaPrice, setBillRedTeaPrice] = useState<number>(0)
   const [baseCur, setBaseCur] = useState(baseCurrency)
+  const [accountingCur, setAccountingCur] = useState(
+    baseCurrency && baseCurrency !== 'RTB' ? baseCurrency : 'CNY',
+  )
   const [activeTab, setActiveTab] = useState<'plans' | 'bills'>('plans')
   const [billSubFilter, setBillSubFilter] = useState('all')
   const [loading, setLoading] = useState(true)
@@ -94,6 +97,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
   // LLM & Import Modals
   const [llmOpen, setLlmOpen] = useState(false)
+  const [smartEntryEnabled, setSmartEntryEnabled] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const subsReqIdRef = useRef(0)
   const billsReqIdRef = useRef(0)
@@ -108,6 +112,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       if (reqId !== subsReqIdRef.current) return
       setItems(res.items || [])
       if (res.base_currency) setBaseCur(res.base_currency)
+      if (res.accounting_currency) setAccountingCur(res.accounting_currency)
     } catch (e: any) {
       if (reqId !== subsReqIdRef.current) return
       onToast?.(e.message || t('subs.loadError'), 'error')
@@ -124,6 +129,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       if (reqId !== billsReqIdRef.current) return
       setBills(res.items || [])
       if (res.base_currency) setBaseCur(res.base_currency)
+      if (res.accounting_currency) setAccountingCur(res.accounting_currency)
       if (Number(res.redtea_unit_price) > 0) setBillRedTeaPrice(Number(res.redtea_unit_price))
       if (res.summary) {
         setBillSummary({
@@ -153,17 +159,33 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     }
   }
 
+  const loadLLMFlag = async () => {
+    try {
+      const res = await api<{
+        enabled?: boolean
+        api_key?: string
+        smart_entry_enabled?: boolean
+      }>('/api/v1/settings/llm')
+      setSmartEntryEnabled(
+        Boolean(res?.enabled && String(res?.api_key || '').trim() && res?.smart_entry_enabled !== false)
+      )
+    } catch {
+      setSmartEntryEnabled(false)
+    }
+  }
+
   useEffect(() => {
     load()
     loadBills()
     loadRates()
+    loadLLMFlag()
   }, [refreshTick])
 
   useEffect(() => {
     if (!billIntent) return
     setActiveTab('bills')
     setEditingBillId(null)
-    const draft = createEmptyBillForm(baseCur || baseCurrency)
+    const draft = createEmptyBillForm(accountingCur)
     draft.category = billIntent.category
     if (billIntent.category === 'electricity') {
       draft.title = t('subs.electricityDefaultTitle', { ym: todayISO().slice(0, 7) })
@@ -189,7 +211,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       category: it.category || 'vps',
       vendor: it.vendor || '',
       billing_type: it.billing_type || 'fixed',
-      currency: it.currency || baseCur,
+      currency: it.currency || accountingCur,
       amount: it.amount ?? 0,
       billing_cycle: it.billing_cycle || 'monthly',
       custom_cycle_months: it.custom_cycle_months || 1,
@@ -258,7 +280,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
   const openRenew = (it: SubscriptionItem) => {
     const amt = Number(it.amount ?? 0)
-    const rate = getLiveRate(it.currency, baseCur)
+    const rate = getLiveRate(it.currency, accountingCur)
     setRenewTarget(it)
     setRenewForm({
       list_amount: String(amt),
@@ -291,7 +313,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         notes: renewForm.notes.trim(),
         update_default_amount: renewForm.update_default_amount,
       }
-      if (renewTarget.currency !== baseCur && renewFxDirty) {
+      if (renewTarget.currency !== accountingCur && renewFxDirty) {
         const fx = Number(renewFxRate)
         const ba = Number(renewBaseAmount)
         if (Number.isFinite(fx) && fx > 0) body.fx_rate = fx
@@ -316,8 +338,8 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   const openCreateBill = (presetSubId = '') => {
     setEditingBillId(null)
     const linked = presetSubId ? items.find((it) => it.id === presetSubId) || null : null
-    const draft = createEmptyBillForm(baseCur, linked)
-    const rate = getLiveRate(draft.currency, baseCur)
+    const draft = createEmptyBillForm(accountingCur, linked)
+    const rate = getLiveRate(draft.currency, accountingCur)
     setBillForm(draft)
     setBillFxDirty(false)
     setBillFxRate(rate > 0 ? formatRateInput(rate) : '')
@@ -327,8 +349,9 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
   const openEditBill = (b: BillItem) => {
     setEditingBillId(b.id)
-    const cur = b.currency || baseCur
-    const rate = Number(b.fx_rate) > 0 ? Number(b.fx_rate) : getLiveRate(cur, baseCur)
+    const cur = b.currency || accountingCur
+    const lockCur = b.base_currency && b.base_currency !== 'RTB' ? b.base_currency : accountingCur
+    const rate = Number(b.fx_rate) > 0 ? Number(b.fx_rate) : getLiveRate(cur, lockCur)
     const baseAmt =
       Number(b.base_amount) > 0 ? Number(b.base_amount) : rate > 0 ? round2((Number(b.paid_amount) || 0) * rate) : 0
     setBillForm({
@@ -380,7 +403,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         promo_note: billForm.promo_note.trim(),
         notes: billForm.notes.trim(),
       }
-      if (billForm.currency !== baseCur && billFxDirty) {
+      if (billForm.currency !== accountingCur && billFxDirty) {
         const fx = Number(billFxRate)
         const ba = Number(billBaseAmount)
         if (Number.isFinite(fx) && fx > 0) payload.fx_rate = fx
@@ -436,6 +459,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
           items={items}
           baseCur={baseCur}
           loading={loading}
+          showSmartEntry={smartEntryEnabled}
           onCreate={() => openCreateSub()}
           onOpenLLM={() => setLlmOpen(true)}
           onOpenImport={() => setImportOpen(true)}
@@ -456,6 +480,8 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
           baseCur={baseCur}
           redTeaPrice={billRedTeaPrice || 4}
           loading={billsLoading}
+          showSmartEntry={smartEntryEnabled}
+          getLiveRate={getLiveRate}
           subFilter={billSubFilter}
           onSubFilterChange={setBillSubFilter}
           onCreateBill={openCreateBill}
@@ -479,7 +505,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       <RenewModal
         lang={lang}
         target={renewTarget}
-        baseCur={baseCur}
+        baseCur={accountingCur}
         form={renewForm}
         fxRate={renewFxRate}
         baseAmount={renewBaseAmount}
@@ -499,7 +525,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         open={billModalOpen}
         editingId={editingBillId}
         items={items}
-        baseCur={baseCur}
+        baseCur={accountingCur}
         form={billForm}
         fxRate={billFxRate}
         baseAmount={billBaseAmount}
@@ -519,12 +545,12 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         lang={lang}
         open={llmOpen}
         items={items}
-        baseCur={baseCur}
+        baseCur={accountingCur}
         onClose={() => setLlmOpen(false)}
         onEditSub={openCreateSub}
         onEditBill={(draft) => {
           setEditingBillId(null)
-          const rate = getLiveRate(draft.currency, baseCur)
+          const rate = getLiveRate(draft.currency, accountingCur)
           setBillForm(draft)
           setBillFxDirty(false)
           setBillFxRate(rate > 0 ? formatRateInput(rate) : '')

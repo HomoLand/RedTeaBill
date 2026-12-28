@@ -167,6 +167,9 @@ func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "encrypt source secrets failed", err)
 		return
 	}
+	if req.SyncIntervalMinutes < 0 {
+		req.SyncIntervalMinutes = 0
+	}
 	ds := &db.DataSource{
 		UserID:              uid,
 		Name:                name,
@@ -212,19 +215,30 @@ func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 	if req.SyncIntervalMinutes > 0 {
 		existing.SyncIntervalMinutes = req.SyncIntervalMinutes
 	}
+	curSecrets, curDecErr := s.Cipher.DecryptMap(existing.SecretsEnc)
+	if curDecErr != nil && req.Secrets != nil {
+		slog.Warn("decrypt existing source secrets failed during update", "source_id", existing.ID, "err", curDecErr)
+	}
 	if req.Config != nil {
 		if err := validateSourceConfigURLs(req.Config); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		if reusesStoredSecret(curSecrets, req.Secrets) {
+			savedCfg := collector.ParseJSONConfig(existing.ConfigJSON)
+			for _, key := range []string{"endpoint_url", "base_url", "billing_endpoint", "panel_url"} {
+				candURL, _ := req.Config[key].(string)
+				savedURL, _ := savedCfg[key].(string)
+				if strings.TrimSpace(candURL) != "" && !sameURLOrigin(savedURL, candURL) {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot send stored secrets to a different host"})
+					return
+				}
+			}
+		}
 		cfgBytes, _ := json.Marshal(req.Config)
 		existing.ConfigJSON = string(cfgBytes)
 	}
 	if req.Secrets != nil {
-		curSecrets, err := s.Cipher.DecryptMap(existing.SecretsEnc)
-		if err != nil {
-			slog.Warn("decrypt existing source secrets failed during update", "source_id", existing.ID, "err", err)
-		}
 		merged := crypto.MergeSecrets(curSecrets, req.Secrets)
 		enc, err := s.Cipher.EncryptMap(merged)
 		if err != nil {
@@ -294,7 +308,10 @@ func (s *Server) handleTestSource(w http.ResponseWriter, r *http.Request) {
 		if cfg == nil {
 			cfg = savedCfg
 		}
-		curSecrets, _ := s.Cipher.DecryptMap(existing.SecretsEnc)
+		curSecrets, decErr := s.Cipher.DecryptMap(existing.SecretsEnc)
+		if decErr != nil {
+			slog.Warn("decrypt existing source secrets failed during test", "source_id", existing.ID, "err", decErr)
+		}
 		if reusesStoredSecret(curSecrets, secrets) {
 			for _, key := range []string{"endpoint_url", "base_url", "billing_endpoint", "panel_url"} {
 				candURL, _ := cfg[key].(string)
@@ -435,11 +452,15 @@ func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
 			res, syncErr := s.SyncDataSource(ctx, uid, ds.ID)
 			mu.Lock()
 			defer mu.Unlock()
+			resKey := ds.Name
+			if _, exists := results[resKey]; exists {
+				resKey = ds.Name + " (" + ds.ID + ")"
+			}
 			if syncErr != nil {
-				results[ds.Name] = map[string]any{"ok": false, "error": syncErr.Error()}
+				results[resKey] = map[string]any{"ok": false, "error": syncErr.Error()}
 				errCount++
 			} else {
-				results[ds.Name] = map[string]any{"ok": true, "summary": res.Summary}
+				results[resKey] = map[string]any{"ok": true, "summary": res.Summary}
 				okCount++
 			}
 		}()
@@ -448,7 +469,7 @@ func (s *Server) handleSyncAllSources(w http.ResponseWriter, r *http.Request) {
 
 	promSynced := false
 	promErr := ""
-	shouldSyncProm := scope == "all" || (scope == "vps" && (trafficMode == "provider_first" || trafficMode == "prometheus_only"))
+	shouldSyncProm := scope == "all" || scope == "vps"
 	if shouldSyncProm {
 		promCfg := s.GetPrometheusConfig(ctx, uid)
 		if promCfg.Enabled && strings.TrimSpace(promCfg.URL) != "" {

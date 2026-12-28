@@ -18,20 +18,83 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
+// Default node_exporter PromQL templates used by AI Cost & Utilization Insights.
+const (
+	DefaultNodeCPUExpr  = `100 * (1 - avg(rate(node_cpu_seconds_total{instance=~"{{node}}.*",mode="idle"}[7d])))`
+	DefaultNodeMemExpr  = `100 * (1 - avg(avg_over_time(node_memory_MemAvailable_bytes{instance=~"{{node}}.*"}[7d])) / avg(avg_over_time(node_memory_MemTotal_bytes{instance=~"{{node}}.*"}[7d])))`
+	DefaultNodeDiskExpr = `100 * (1 - sum(node_filesystem_avail_bytes{instance=~"{{node}}.*",fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|autofs|fuse.*",mountpoint!~"/boot.*|/run.*|/dev.*|/sys.*|/proc.*"}) / sum(node_filesystem_size_bytes{instance=~"{{node}}.*",fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|autofs|fuse.*",mountpoint!~"/boot.*|/run.*|/dev.*|/sys.*|/proc.*"}))`
+)
+
 // Config holds external read-only Prometheus connection settings.
 type Config struct {
-	Enabled     bool   `json:"enabled"`
-	URL         string `json:"url"`
-	AuthType    string `json:"auth_type"` // none | basic | bearer
-	Username    string `json:"username"`
-	Password    string `json:"password,omitempty"`
-	BearerToken string `json:"bearer_token,omitempty"`
+	Enabled      bool   `json:"enabled"`
+	URL          string `json:"url"`
+	AuthType     string `json:"auth_type"` // none | basic | bearer
+	Username     string `json:"username"`
+	Password     string `json:"password,omitempty"`
+	BearerToken  string `json:"bearer_token,omitempty"`
+	NodeCPUExpr  string `json:"node_cpu_expr,omitempty"`
+	NodeMemExpr  string `json:"node_mem_expr,omitempty"`
+	NodeDiskExpr string `json:"node_disk_expr,omitempty"`
 }
 
 func DefaultConfig() Config {
 	return Config{
-		AuthType: "none",
+		AuthType:     "none",
+		NodeCPUExpr:  DefaultNodeCPUExpr,
+		NodeMemExpr:  DefaultNodeMemExpr,
+		NodeDiskExpr: DefaultNodeDiskExpr,
 	}
+}
+
+// NodeResourceUsage holds optional Prometheus-sampled compute utilization percentages (0..100).
+// Nil fields indicate missing or unavailable metrics and must not be treated as 0% idle.
+type NodeResourceUsage struct {
+	CPUAvg7dPct *float64 `json:"cpu_avg_7d_pct,omitempty"`
+	MemAvg7dPct *float64 `json:"mem_avg_7d_pct,omitempty"`
+	DiskUsedPct *float64 `json:"disk_used_pct,omitempty"`
+	HadError    bool     `json:"-"`
+}
+
+func (u NodeResourceUsage) HasAny() bool {
+	return u.CPUAvg7dPct != nil || u.MemAvg7dPct != nil || u.DiskUsedPct != nil
+}
+
+// Status reports collection completeness: ok | partial | error | no_data.
+func (u NodeResourceUsage) Status() string {
+	count := 0
+	if u.CPUAvg7dPct != nil {
+		count++
+	}
+	if u.MemAvg7dPct != nil {
+		count++
+	}
+	if u.DiskUsedPct != nil {
+		count++
+	}
+	switch {
+	case count == 3:
+		return "ok"
+	case count > 0:
+		return "partial"
+	case u.HadError:
+		return "error"
+	default:
+		return "no_data"
+	}
+}
+
+func escapePromQLLabelValue(s string) string {
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	return s
+}
+
+// RenderNodeExpr replaces the {{node}} placeholder in a node resource PromQL template.
+func RenderNodeExpr(tpl, node string) string {
+	return strings.ReplaceAll(tpl, "{{node}}", escapePromQLLabelValue(node))
 }
 
 // PowerSourceConfig configures how 30-day homelab electricity usage is collected.
@@ -245,7 +308,7 @@ func minInt(a, b int) int {
 
 // RenderVPSTrafficExpr replaces {{node}} and {{window}} placeholders in a PromQL template.
 func RenderVPSTrafficExpr(tpl, node, window string) string {
-	r := strings.NewReplacer("{{node}}", node, "{{window}}", window)
+	r := strings.NewReplacer("{{node}}", escapePromQLLabelValue(node), "{{window}}", window)
 	return r.Replace(tpl)
 }
 
@@ -329,4 +392,52 @@ func (c *Client) QueryScalarOptional(ctx context.Context, expr string) (float64,
 		return 0, false, nil
 	}
 	return v, true, nil
+}
+
+func clampPct(v float64) *float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	if v < 0 {
+		v = 0
+	} else if v > 100 {
+		v = 100
+	}
+	r := math.Round(v*100) / 100
+	return &r
+}
+
+// QueryNodeResources samples 7d avg CPU, 7d avg Memory, and current Disk usage percentages
+// for one node from Prometheus. Missing, invalid, or failed metrics remain nil.
+func (c *Client) QueryNodeResources(ctx context.Context, node, cpuExpr, memExpr, diskExpr string) NodeResourceUsage {
+	var out NodeResourceUsage
+	n := strings.TrimSpace(node)
+	if n == "" {
+		return out
+	}
+	if strings.TrimSpace(cpuExpr) == "" {
+		cpuExpr = DefaultNodeCPUExpr
+	}
+	if strings.TrimSpace(memExpr) == "" {
+		memExpr = DefaultNodeMemExpr
+	}
+	if strings.TrimSpace(diskExpr) == "" {
+		diskExpr = DefaultNodeDiskExpr
+	}
+	if v, found, err := c.QueryScalarOptional(ctx, RenderNodeExpr(cpuExpr, n)); err != nil {
+		out.HadError = true
+	} else if found {
+		out.CPUAvg7dPct = clampPct(v)
+	}
+	if v, found, err := c.QueryScalarOptional(ctx, RenderNodeExpr(memExpr, n)); err != nil {
+		out.HadError = true
+	} else if found {
+		out.MemAvg7dPct = clampPct(v)
+	}
+	if v, found, err := c.QueryScalarOptional(ctx, RenderNodeExpr(diskExpr, n)); err != nil {
+		out.HadError = true
+	} else if found {
+		out.DiskUsedPct = clampPct(v)
+	}
+	return out
 }

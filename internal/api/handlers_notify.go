@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -256,6 +258,68 @@ var validAlertRuleTypes = map[string]bool{
 	"vps_traffic_high":        true,
 }
 
+func validateAlertThresholdJSON(ruleType, raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+		return fmt.Errorf("threshold_json must be a valid JSON object")
+	}
+	checkNonNegNum := func(key string) error {
+		v, ok := obj[key]
+		if !ok || v == nil {
+			return nil
+		}
+		f, ok := v.(float64)
+		if !ok || !isFiniteNonNeg(f) {
+			return fmt.Errorf("%s must be a non-negative finite number", key)
+		}
+		return nil
+	}
+	if err := checkNonNegNum("min_balance"); err != nil {
+		return err
+	}
+	if err := checkNonNegNum("percent"); err != nil {
+		return err
+	}
+	if rawDays, ok := obj["days"]; ok && rawDays != nil {
+		arr, ok := rawDays.([]any)
+		if !ok {
+			return fmt.Errorf("days must be an array of non-negative numbers")
+		}
+		for _, el := range arr {
+			f, ok := el.(float64)
+			if !ok || !isFiniteNonNeg(f) {
+				return fmt.Errorf("days elements must be non-negative finite numbers")
+			}
+		}
+	}
+	if rawFail, ok := obj["consecutive_failures"]; ok && rawFail != nil {
+		f, ok := rawFail.(float64)
+		if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 1 {
+			return fmt.Errorf("consecutive_failures must be a finite number >= 1")
+		}
+	}
+	if ruleType == "cloud_low_balance" || ruleType == "ai_low_balance" {
+		if rawCur, ok := obj["currency"]; ok && rawCur != nil {
+			curStr, ok := rawCur.(string)
+			if !ok {
+				return fmt.Errorf("currency must be a string")
+			}
+			cur := strings.ToUpper(strings.TrimSpace(curStr))
+			if cur == "RTB" {
+				return fmt.Errorf("alert threshold currency must be a fiat currency (RTB is display-only)")
+			}
+			if cur != "" && !isValidCurrencyCode(cur) {
+				return fmt.Errorf("invalid alert threshold currency: %s", cur)
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleUpdateAlertRules(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserFromContext(ctx).ID
@@ -276,13 +340,13 @@ func (s *Server) handleUpdateAlertRules(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported rule_type: " + rt})
 			return
 		}
-		if strings.TrimSpace(rule.ThresholdJSON) != "" {
-			var obj map[string]any
-			if err := json.Unmarshal([]byte(rule.ThresholdJSON), &obj); err != nil || obj == nil {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "threshold_json must be a valid JSON object"})
-				return
-			}
+		if err := validateAlertThresholdJSON(rt, rule.ThresholdJSON); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
 		}
+	}
+	for _, rule := range req.Rules {
+		rt := strings.TrimSpace(rule.RuleType)
 		if err := s.Store.UpsertAlertRule(ctx, uid, rt, rule.Enabled, rule.ThresholdJSON); err != nil {
 			writeInternalError(w, "update alert rule failed", err)
 			return

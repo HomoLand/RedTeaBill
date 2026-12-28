@@ -64,7 +64,10 @@ export const SettingsPage: React.FC<{
 
   const [general, setGeneral] = useState<GeneralSettings>({
     base_currency: 'CNY',
+    display_currency: 'CNY',
+    accounting_currency: 'CNY',
     monthly_budget: 0,
+    monthly_budget_currency: 'CNY',
     redtea_unit_price_cny: 4,
     redtea_rate_to_usd: 1.8125,
   })
@@ -97,6 +100,15 @@ export const SettingsPage: React.FC<{
     model: 'gpt-4o-mini',
     api_key: '',
     supports_vision: true,
+    smart_entry_enabled: true,
+    insights_enabled: false,
+    insights_scopes: {
+      subscriptions: true,
+      vps: true,
+      cloud: true,
+      ai: true,
+      electricity: true,
+    },
     source_id: '',
   })
   const [authCfg, setAuthCfg] = useState<AuthSettings>({
@@ -236,6 +248,7 @@ export const SettingsPage: React.FC<{
                 lang={lang}
                 isAdmin={isAdmin}
                 general={general}
+                rates={rates}
                 setGeneral={setGeneral}
                 onSaved={async () => {
                   await loadAll()
@@ -254,7 +267,7 @@ export const SettingsPage: React.FC<{
               {tariff && (
                 <ElectricityTariffCard
                   lang={lang}
-                  cur={general.base_currency || 'CNY'}
+                  cur={general.accounting_currency || 'CNY'}
                   tariff={tariff}
                   setTariff={setTariff}
                   onChanged={onChanged}
@@ -273,10 +286,21 @@ export const SettingsPage: React.FC<{
                 onToast={onToast}
                 onSourcesLoaded={setSources}
               />
-              <PrometheusTab lang={lang} prom={prom} setProm={setProm} notify={notify} />
+              <PrometheusTab
+                lang={lang}
+                cur={tariff?.currency || general.accounting_currency || 'CNY'}
+                prom={prom}
+                setProm={setProm}
+                powerCfg={powerCfg}
+                setPowerCfg={setPowerCfg}
+                trafficCfg={trafficCfg}
+                setTrafficCfg={setTrafficCfg}
+                onChanged={onChanged}
+                notify={notify}
+              />
               <PowerSourceCard
                 lang={lang}
-                cur={general.base_currency || 'CNY'}
+                cur={tariff?.currency || general.accounting_currency || 'CNY'}
                 promEnabled={!!prom.enabled}
                 tariff={tariff}
                 powerCfg={powerCfg}
@@ -295,7 +319,13 @@ export const SettingsPage: React.FC<{
             </div>
           )}
 
-          {activeSection === 'alerts' && <AlertsTab lang={lang} onToast={onToast} />}
+          {activeSection === 'alerts' && (
+            <AlertsTab
+              lang={lang}
+              accountingCurrency={general.accounting_currency || 'CNY'}
+              onToast={onToast}
+            />
+          )}
 
           {activeSection === 'llm' && (
             <LLMTab
@@ -304,6 +334,7 @@ export const SettingsPage: React.FC<{
               setLlmCfg={setLlmCfg}
               aiSources={aiSources}
               providerMap={providerMap}
+              onChanged={onChanged}
               notify={notify}
             />
           )}

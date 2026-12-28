@@ -3,6 +3,7 @@ import { Plus, Trash2, Calculator, SlidersHorizontal } from 'lucide-react'
 import { FluentBadge, FluentSelect } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api, fmtMoney } from '../../lib/api'
+import { getCurrencyOptions } from '../../lib/currencies'
 import { Lang, createTranslator } from '../../i18n'
 import type { ElectricityTariff, NotifyFn } from './types'
 
@@ -112,6 +113,12 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
   notify,
 }) => {
   const { t } = createTranslator(lang)
+  const tariffCur =
+    tariff.currency && tariff.currency !== 'RTB'
+      ? tariff.currency
+      : cur && cur !== 'RTB'
+        ? cur
+        : 'CNY'
   const isAnnual = String(tariff.tier_cycle || 'monthly').toLowerCase() === 'annual'
   const [simKWh, setSimKWh] = useState('320')
   const [simPriorKWh, setSimPriorKWh] = useState(() =>
@@ -188,23 +195,32 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
       title={t('settings.tariff.title')}
       subtitle={t('settings.tariff.subtitle')}
       action={
-        <FluentSelect
-          size="sm"
-          className="w-36 max-w-full shrink-0"
-          value={tariff.mode || 'tiered'}
-          onChange={(val) => setTariff({ ...tariff, mode: val })}
-          options={[
-            { value: 'tiered', label: t('settings.tariff.modeTiered') },
-            { value: 'flat', label: t('settings.tariff.modeFlat') },
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <FluentSelect
+            size="sm"
+            className="w-32 max-w-full"
+            value={tariffCur}
+            onChange={(val) => setTariff({ ...tariff, currency: val })}
+            options={getCurrencyOptions(lang, false, tariffCur)}
+          />
+          <FluentSelect
+            size="sm"
+            className="w-32 max-w-full"
+            value={tariff.mode || 'tiered'}
+            onChange={(val) => setTariff({ ...tariff, mode: val })}
+            options={[
+              { value: 'tiered', label: t('settings.tariff.modeTiered') },
+              { value: 'flat', label: t('settings.tariff.modeFlat') },
+            ]}
+          />
+        </div>
       }
       bodyClassName="text-xs"
     >
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="space-y-3">
           {tariff.mode === 'flat' ? (
-            <FormField label={t('settings.tariff.flatRateField', { cur })}>
+            <FormField label={t('settings.tariff.flatRateField', { cur: tariffCur })}>
               <input
                 className="input !h-9 !min-h-0 tabular-nums"
                 type="number"
@@ -241,7 +257,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                       ? t('settings.tariff.colUpToAnnual')
                       : t('settings.tariff.colUpToMonthly')}
                   </span>
-                  <span className="truncate">{t('settings.tariff.colRate', { cur })}</span>
+                  <span className="truncate">{t('settings.tariff.colRate', { cur: tariffCur })}</span>
                   <span className="w-9" />
                 </div>
                 {(tariff.tiers || []).map((tier, idx) => (
@@ -444,7 +460,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                   <span>
                     {r.kwh.toFixed(1)} × {r.rate.toFixed(2)} ={' '}
                     <strong className="text-[var(--text)]">
-                      {fmtMoney(r.amount, cur, lang)}
+                      {fmtMoney(r.amount, tariffCur, lang)}
                     </strong>
                   </span>
                 </div>
@@ -456,7 +472,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
               {t('settings.tariff.calcTotal')}
             </span>
             <span className="text-base font-bold text-amber-600 dark:text-amber-400">
-              {fmtMoney(simResult.total, cur, lang)}
+              {fmtMoney(simResult.total, tariffCur, lang)}
             </span>
           </div>
         </div>
