@@ -70,7 +70,12 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 
 	cli := v.Client
 	if cli == nil {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
+		var tr *http.Transport
+		if baseTr, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr = baseTr.Clone()
+		} else {
+			tr = &http.Transport{}
+		}
 		if skipTLS {
 			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 		}
@@ -85,7 +90,7 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 	}
 	servers, err := parseVZServers(listRaw)
 	if err != nil {
-		return nil, fmt.Errorf("virtualizor listvs parse: %s", redactSecret(err.Error(), apiKey, apiPass))
+		return nil, fmt.Errorf("virtualizor listvs parse: %s", collector.RedactSecrets(err.Error(), apiKey, apiPass))
 	}
 	if len(servers) > 100 {
 		servers = servers[:100]
@@ -105,7 +110,7 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 			base, url.QueryEscape(s.id), url.QueryEscape(apiKey), url.QueryEscape(apiPass))
 		bwRaw, err := vzGet(ctx, cli, bwURL, apiKey, apiPass)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("bandwidth(%s): %s", s.name, redactSecret(err.Error(), apiKey, apiPass)))
+			warnings = append(warnings, fmt.Sprintf("bandwidth(%s): %s", s.name, collector.RedactSecrets(err.Error(), apiKey, apiPass)))
 		} else if bwi, ok := parseVZBandwidth(bwRaw); ok {
 			usedGB = bwi.usedGB
 			quotaGB = bwi.quotaGB
@@ -136,8 +141,8 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 			ServerID:    s.id,
 			ServerName:  s.name,
 			Hostname:    s.hostname,
-			UsedGB:      round2(usedGB),
-			QuotaGB:     round2(quotaGB),
+			UsedGB:      collector.Round2(usedGB),
+			QuotaGB:     collector.Round2(quotaGB),
 			TrafficMode: trafficMode,
 			PeriodStart: periodStart,
 			PeriodEnd:   periodEnd,
@@ -160,7 +165,7 @@ func (v *Virtualizor) Collect(ctx context.Context, cfg map[string]any, secrets m
 				Currency:        "USD",
 				BillingCycle:    "",
 				LinkedEntity:    linked,
-				TrafficQuotaGB:  round2(quotaGB),
+				TrafficQuotaGB:  collector.Round2(quotaGB),
 				TrafficResetDay: subResetDay,
 			})
 		}
@@ -418,16 +423,16 @@ func parseVZBandwidth(raw []byte) (vzBandwidthInfo, bool) {
 func vzGet(ctx context.Context, cli *http.Client, rawURL, apiKey, apiPass string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%s", redactSecret(err.Error(), apiKey, apiPass))
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), apiKey, apiPass))
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s", redactSecret(err.Error(), apiKey, apiPass))
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), apiKey, apiPass))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, redactSecret(truncate(string(raw), 240), apiKey, apiPass))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), apiKey, apiPass), 240))
 	}
 	return raw, nil
 }

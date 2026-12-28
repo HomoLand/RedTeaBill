@@ -133,7 +133,8 @@ make build
 指标按职责拆分为两个独立端点以支持多用户隔离：
 
 - **系统级指标（`GET /metrics`）**：受 `METRICS_AUTH_MODE`（`none` / `bearer`）控制，仅暴露实例健康与聚合计数，不含任何用户的账单、账号、域名或密钥信息。
-- **用户级账单与额度指标（`GET /api/v1/metrics`）**：使用个人 API 令牌（`Authorization: Bearer rtb_...` 或 `X-API-Key`）、会话 Cookie 或可信反代 ForwardAuth 鉴权，严格只返回当前认证用户的数据。
+- **用户级账单与额度指标（`GET /api/v1/metrics`）**：严格要求个人 API 令牌（`Authorization: Bearer rtb_...` 或 `X-API-Key: rtb_...`），浏览器会话 Cookie 与 ForwardAuth 请求头均返回 `401 Unauthorized`，严格只返回令牌所属用户的数据。
+- **SSO 账号无本地密码**：`oidc` / `sso_header` 非本地账号仅允许通过外部单点登录认证，不可设置或使用本地密码；将本地账号切换为 SSO 会清除密码哈希并吊销现有会话。
 
 | 端点 | 指标分组 | 标签 | 说明 |
 | --- | --- | --- | --- |

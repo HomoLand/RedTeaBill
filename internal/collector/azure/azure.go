@@ -93,12 +93,12 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), token, clientSecret))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("azure cost query HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("azure cost query HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), token, clientSecret), 300))
 	}
 
 	var parsed struct {
@@ -175,12 +175,12 @@ func (c *Collector) fetchToken(ctx context.Context, base, tenant, clientID, clie
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s", collector.RedactSecrets(err.Error(), clientSecret))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), clientSecret), 300))
 	}
 	var tok struct {
 		AccessToken string `json:"access_token"`

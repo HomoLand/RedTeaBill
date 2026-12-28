@@ -2,7 +2,6 @@ export const zhOps = {
   // InfrastructurePage
   'infra.loadFailed': '加载用量与资源数据失败',
   'infra.rdapDone': 'RDAP 域名到期巡检完成',
-  'infra.rdapFailed': 'RDAP 巡检失败',
   'infra.promSynced': 'Prometheus 指标已同步',
   'infra.promSyncFailed': 'Prometheus 同步失败',
   'infra.syncDone': '同步完成（{count} 项成功）',
@@ -132,7 +131,6 @@ export const zhOps = {
   'infra.domains.title': '域名与 RDAP 到期追踪',
   'infra.domains.subtitle':
     '汇总注册商、Cloudflare 与 RDAP 查询到的域名到期日和自动续费状态。',
-  'infra.domains.runCheck': '执行 RDAP 检查',
   'infra.domains.syncBtn': '同步域名',
   'infra.domains.emptyTitle': '尚未发现域名资产',
   'infra.domains.emptyDesc':
@@ -566,15 +564,19 @@ export const zhOps = {
   'settings.security.pwNewPlaceholder': '至少 6 位字符',
   'settings.security.pwUpdateBtn': '更新密码',
   'settings.security.pwSetTitle': '设置密码',
-  'settings.security.pwSetSubtitle': '设置后除 SSO 外也可使用用户名和密码登录。',
+  'settings.security.pwSetSubtitle': '为当前本地账号设置登录密码。',
   'settings.security.pwSetBtn': '设置密码',
+  'settings.security.pwManagedBySsoTitle': '密码由 SSO 平台管理',
+  'settings.security.pwManagedBySsoDesc':
+    '当前账号通过外部单点登录（SSO）认证，不支持设置或使用本地密码。',
   'settings.security.tokensTitle': 'API 令牌与指标',
   'settings.security.tokensSubtitle':
-    '用于调用 REST API 或抓取个人 /api/v1/metrics（按用户隔离）。',
+    '用于调用 REST API 或抓取个人 /api/v1/metrics（严格要求个人 API Token，Cookie 与反代请求头将返回 401）。',
   'settings.security.openApiDocs': 'API 文档',
+  'settings.security.copyEndpoint': '复制端点 URL',
   'settings.security.userMetricsSnippetTitle': '/api/v1/metrics 抓取配置',
   'settings.security.userMetricsSnippetHint':
-    '携带上方 rtb_ 令牌抓取，仅包含当前账号的账单与额度指标。',
+    '必须携带上方 rtb_ 个人 API 令牌（Authorization: Bearer rtb_... 或 X-API-Key），浏览器 Cookie 与反代请求头均返回 401。',
   'settings.security.newTokLabel': '令牌名称',
   'settings.security.newTokPlaceholder': '如 Grafana / Prometheus',
   'settings.security.issuedTitle': '令牌已签发（仅展示一次）',
@@ -618,7 +620,10 @@ export const zhOps = {
   'settings.users.fieldPassword': '登录密码',
   'settings.users.fieldPasswordReset': '重置密码（留空保持不变）',
   'settings.users.fieldPasswordPlaceholder': '至少 6 位字符',
-  'settings.users.fieldPasswordSsoHint': 'SSO 账号可留空，仅允许通过 SSO 登录。',
+  'settings.users.ssoNoPasswordNote': 'SSO 账号仅允许通过外部身份源登录，不保存或支持本地密码。',
+  'settings.users.switchToSsoWarnTitle': '切换为 SSO 登录',
+  'settings.users.switchToSsoWarnMsg':
+    '保存后将清除该用户的本地密码并立即吊销所有活跃会话，用户只能通过 SSO 重新登录。',
   'settings.users.fieldEnabled': '账号状态',
   'settings.users.fieldEnabledDesc': '停用后将立即吊销该用户的所有会话并拒绝本地/SSO/Token 登录。',
   'settings.users.enableBtn': '启用',

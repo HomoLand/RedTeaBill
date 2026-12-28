@@ -315,10 +315,6 @@ export function round2(v: number): number {
   return Math.round(v * 100) / 100
 }
 
-export function round4(v: number): number {
-  return Math.round(v * 10000) / 10000
-}
-
 export function roundRate(v: number): number {
   if (!Number.isFinite(v) || v === 0) return 0
   if (Math.abs(v) < 0.001) return Math.round(v * 1e8) / 1e8

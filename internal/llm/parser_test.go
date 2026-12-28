@@ -475,7 +475,7 @@ func TestExtractJSONObjectAndResponseVariants(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := extractJSONObject(tc.input)
+			raw, err := extractJSONPayload(tc.input)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got %s", string(raw))
@@ -631,5 +631,17 @@ func TestParseSmartEntryMultiItemAndActions(t *testing.T) {
 	yt := r3.Items[0]
 	if yt.Action != ActionAddBill || yt.MatchedSubscriptionID != "sub-yt" || math.Abs(yt.DiscountAmount-2) > 1e-6 || !yt.AdvanceRenewal {
 		t.Fatalf("expected existing receipt to dedupe to add_bill, got %+v", yt)
+	}
+
+	// Reject invalid BaseURL scheme and Gemini model path traversal
+	if _, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+		Provider: "openai", BaseURL: "file:///etc/passwd", Model: "gpt-4o-mini", APIKey: "sk-test",
+	}, "test", nil, nil, now); err == nil {
+		t.Fatal("expected non-http base_url rejected")
+	}
+	if _, err := ParseSmartEntry(context.Background(), srv.Client(), Config{
+		Provider: "gemini", BaseURL: srv.URL, Model: "../../secret?x=1", APIKey: "gem-test",
+	}, "test", nil, nil, now); err == nil {
+		t.Fatal("expected invalid gemini model rejected")
 	}
 }

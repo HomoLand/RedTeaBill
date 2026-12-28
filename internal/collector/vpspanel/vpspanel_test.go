@@ -41,7 +41,6 @@ func TestVirtFusionCollect(t *testing.T) {
 	res, err := vf.Collect(context.Background(), map[string]any{
 		"panel_url":      srv.URL + "/api/v1/",
 		"user_id":        "7",
-		"vendor_label":   "Crunchbits",
 		"sync_instances": true,
 	}, map[string]string{"api_token": "vf-secret-tok"})
 	if err != nil {
@@ -172,7 +171,6 @@ func TestVirtualizorCollect(t *testing.T) {
 	vz := &Virtualizor{Client: srv.Client()}
 	res, err := vz.Collect(context.Background(), map[string]any{
 		"panel_url":      srv.URL + "/index.php",
-		"vendor_label":   "VZHost",
 		"sync_instances": true,
 	}, map[string]string{"api_key": "VZKEY123", "api_pass": "VZPASS456"})
 	if err != nil {
@@ -223,7 +221,6 @@ func TestVirtualizorFallbackTrafficModeAndResetDay(t *testing.T) {
 	vz := &Virtualizor{Client: srv.Client()}
 	res, err := vz.Collect(context.Background(), map[string]any{
 		"panel_url":      srv.URL + "/index.php",
-		"vendor_label":   "Nimbus",
 		"traffic_mode":   "both",
 		"sync_instances": true,
 	}, map[string]string{"api_key": "K", "api_pass": "P"})

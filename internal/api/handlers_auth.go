@@ -99,7 +99,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "issue setup session failed", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+	writeJSON(w, http.StatusOK, map[string]any{"user": toUserView(*u)})
 }
 
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +117,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "lookup user failed", err)
 		return
 	}
-	if u == nil || u.PasswordHash == "" {
+	if u == nil || !strings.EqualFold(u.AuthProvider, "local") || u.PasswordHash == "" {
 		_ = auth.VerifyPassword(auth.DummyPasswordHash(), req.Password)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
 		return
@@ -134,7 +134,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "issue login session failed", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+	writeJSON(w, http.StatusOK, map[string]any{"user": toUserView(*u)})
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +158,10 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	u := auth.UserFromContext(ctx)
 	via := auth.AuthViaFromContext(ctx)
+	if !strings.EqualFold(u.AuthProvider, "local") {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "password login is managed by your SSO provider"})
+		return
+	}
 	var req struct {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`

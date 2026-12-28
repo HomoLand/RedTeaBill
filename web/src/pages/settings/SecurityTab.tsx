@@ -23,6 +23,7 @@ function generateSecureToken(byteLen = 24): string {
 interface SecurityTabProps {
   lang: Lang
   isAdmin: boolean
+  authProvider?: string
   hasPassword?: boolean
   currentUserId: string
   users: UserItem[]
@@ -38,6 +39,7 @@ interface SecurityTabProps {
 export const SecurityTab: React.FC<SecurityTabProps> = ({
   lang,
   isAdmin,
+  authProvider,
   hasPassword = true,
   currentUserId,
   users,
@@ -50,8 +52,9 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   notify,
 }) => {
   const { t } = createTranslator(lang)
+  const isLocalUser = !authProvider || authProvider.toLowerCase() === 'local'
   const [snippetTab, setSnippetTab] = useState<'scrape' | 'servicemonitor'>('scrape')
-  const [userSnippetTab, setUserSnippetTab] = useState<'scrape' | 'servicemonitor'>('scrape')
+  const [userSnippetTab, setUserSnippetTab] = useState<'scrape' | 'servicemonitor' | 'curl'>('scrape')
   const [newTokName, setNewTokName] = useState('')
   const [issuedToken, setIssuedToken] = useState('')
   const [revokeTarget, setRevokeTarget] = useState<APITokenItem | null>(null)
@@ -221,6 +224,14 @@ spec:
       credentials: "<YOUR_PERSONAL_API_TOKEN>"
     static_configs:
       - targets: ["${hostHint}"]`
+
+  const userMetricsUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/v1/metrics`
+      : 'https://redteabill.example.com/api/v1/metrics'
+
+  const userCurlSnippet = `curl -H "Authorization: Bearer <YOUR_PERSONAL_API_TOKEN>" \\
+  "${userMetricsUrl}"`
 
   const userServiceMonitorYaml = `apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
@@ -567,66 +578,80 @@ spec:
       </SectionCard>
       )}
 
-      {/* Card 3: Change / Set Local Password */}
-      <form onSubmit={changePassword}>
-        <SectionCard
-          icon={Lock}
-          title={
-            hasPassword
-              ? t('settings.security.pwTitle')
-              : t('settings.security.pwSetTitle')
-          }
-          subtitle={
-            hasPassword
-              ? t('settings.security.pwSubtitle')
-              : t('settings.security.pwSetSubtitle')
-          }
-          bodyClassName="text-xs"
-        >
-          <div
-            className={`grid grid-cols-1 ${
-              hasPassword ? 'sm:grid-cols-[1fr_1fr_auto]' : 'sm:grid-cols-[1fr_auto]'
-            } gap-4 items-end`}
+      {/* Card 3: Change / Set Local Password (local accounts only) */}
+      {isLocalUser ? (
+        <form onSubmit={changePassword}>
+          <SectionCard
+            icon={Lock}
+            title={
+              hasPassword
+                ? t('settings.security.pwTitle')
+                : t('settings.security.pwSetTitle')
+            }
+            subtitle={
+              hasPassword
+                ? t('settings.security.pwSubtitle')
+                : t('settings.security.pwSetSubtitle')
+            }
+            bodyClassName="text-xs"
           >
-            {hasPassword && (
-              <FormField label={t('settings.security.pwCurrent')}>
+            <div
+              className={`grid grid-cols-1 ${
+                hasPassword ? 'sm:grid-cols-[1fr_1fr_auto]' : 'sm:grid-cols-[1fr_auto]'
+              } gap-4 items-end`}
+            >
+              {hasPassword && (
+                <FormField label={t('settings.security.pwCurrent')}>
+                  <input
+                    className="input !h-9 !min-h-0"
+                    type="password"
+                    placeholder={t('settings.security.pwCurrentPlaceholder')}
+                    value={pwForm.current_password}
+                    onChange={(e) =>
+                      setPwForm({ ...pwForm, current_password: e.target.value })
+                    }
+                  />
+                </FormField>
+              )}
+              <FormField label={t('settings.security.pwNew')}>
                 <input
                   className="input !h-9 !min-h-0"
                   type="password"
-                  placeholder={t('settings.security.pwCurrentPlaceholder')}
-                  value={pwForm.current_password}
+                  required
+                  minLength={6}
+                  placeholder={t('settings.security.pwNewPlaceholder')}
+                  value={pwForm.new_password}
                   onChange={(e) =>
-                    setPwForm({ ...pwForm, current_password: e.target.value })
+                    setPwForm({ ...pwForm, new_password: e.target.value })
                   }
                 />
               </FormField>
-            )}
-            <FormField label={t('settings.security.pwNew')}>
-              <input
-                className="input !h-9 !min-h-0"
-                type="password"
-                required
-                minLength={6}
-                placeholder={t('settings.security.pwNewPlaceholder')}
-                value={pwForm.new_password}
-                onChange={(e) =>
-                  setPwForm({ ...pwForm, new_password: e.target.value })
-                }
-              />
-            </FormField>
-            <button
-              type="submit"
-              className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs whitespace-nowrap w-full sm:w-auto"
-            >
-              {hasPassword
-                ? t('settings.security.pwUpdateBtn')
-                : t('settings.security.pwSetBtn')}
-            </button>
-          </div>
+              <button
+                type="submit"
+                className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs whitespace-nowrap w-full sm:w-auto"
+              >
+                {hasPassword
+                  ? t('settings.security.pwUpdateBtn')
+                  : t('settings.security.pwSetBtn')}
+              </button>
+            </div>
+          </SectionCard>
+        </form>
+      ) : (
+        <SectionCard
+          icon={Lock}
+          title={t('settings.security.pwTitle')}
+          bodyClassName="text-xs"
+        >
+          <FluentInfoBar
+            intent="info"
+            title={t('settings.security.pwManagedBySsoTitle')}
+            message={t('settings.security.pwManagedBySsoDesc')}
+          />
         </SectionCard>
-      </form>
+      )}
 
-      {/* Card 3: Personal API Tokens */}
+      {/* Card 4: Personal API Tokens */}
       <SectionCard
         icon={Key}
         title={t('settings.security.tokensTitle')}
@@ -641,14 +666,14 @@ spec:
             >
               <ExternalLink className="w-3.5 h-3.5" /> {t('settings.security.openApiDocs')}
             </a>
-            <a
-              href="/api/v1/metrics"
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => copyText(userMetricsUrl, '/api/v1/metrics')}
+              title={t('settings.security.copyEndpoint')}
               className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
             >
-              <ExternalLink className="w-3.5 h-3.5" /> /api/v1/metrics
-            </a>
+              <Copy className="w-3.5 h-3.5" /> /api/v1/metrics
+            </button>
           </>
         }
         bodyClassName="space-y-5 text-xs"
@@ -740,6 +765,7 @@ spec:
                 items={[
                   { value: 'scrape', label: 'scrape_config' },
                   { value: 'servicemonitor', label: 'ServiceMonitor' },
+                  { value: 'curl', label: 'curl' },
                 ]}
               />
             </div>
@@ -747,8 +773,16 @@ spec:
               type="button"
               onClick={() =>
                 copyText(
-                  userSnippetTab === 'scrape' ? userScrapeConfigYaml : userServiceMonitorYaml,
-                  userSnippetTab === 'scrape' ? 'user scrape_config' : 'user ServiceMonitor'
+                  userSnippetTab === 'scrape'
+                    ? userScrapeConfigYaml
+                    : userSnippetTab === 'servicemonitor'
+                      ? userServiceMonitorYaml
+                      : userCurlSnippet,
+                  userSnippetTab === 'scrape'
+                    ? 'user scrape_config'
+                    : userSnippetTab === 'servicemonitor'
+                      ? 'user ServiceMonitor'
+                      : 'curl'
                 )
               }
               className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
@@ -760,7 +794,11 @@ spec:
             {t('settings.security.userMetricsSnippetHint')}
           </div>
           <pre className="p-3 sm:p-4 pt-2.5 text-[11px] sm:text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">
-            {userSnippetTab === 'scrape' ? userScrapeConfigYaml : userServiceMonitorYaml}
+            {userSnippetTab === 'scrape'
+              ? userScrapeConfigYaml
+              : userSnippetTab === 'servicemonitor'
+                ? userServiceMonitorYaml
+                : userCurlSnippet}
           </pre>
         </div>
       </SectionCard>

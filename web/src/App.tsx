@@ -20,6 +20,7 @@ interface AuthStatus {
     username: string
     email?: string
     role: string
+    auth_provider?: string
     has_password?: boolean
   } | null
   sso_mode?: string

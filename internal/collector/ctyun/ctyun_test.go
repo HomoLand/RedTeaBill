@@ -30,10 +30,6 @@ func TestCTYunSignEOPAndCollect(t *testing.T) {
 		t.Fatalf("expected deterministic signature independent of query order: %q != %q", sig, sig2)
 	}
 
-	// Legacy wrong endpoint auto-migration
-	if got := normalizeBillingEndpoint("https://ctbilling-global.ctapi.ctyun.cn/"); got != defaultBillingEndpoint {
-		t.Fatalf("expected legacy billing endpoint rewritten to %q, got %q", defaultBillingEndpoint, got)
-	}
 	if got := normalizeBillingEndpoint(""); got != defaultBillingEndpoint {
 		t.Fatalf("expected empty billing endpoint defaulted to %q, got %q", defaultBillingEndpoint, got)
 	}

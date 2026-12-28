@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -306,6 +307,9 @@ func callOpenAI(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 	if base == "" {
 		base = "https://api.openai.com/v1"
 	}
+	if err := validateHTTPURL(base); err != nil {
+		return nil, fmt.Errorf("invalid openai base_url: %w", err)
+	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
 		model = "gpt-4o-mini"
@@ -361,7 +365,7 @@ func callOpenAI(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 			respEndpoint := strings.TrimSuffix(endpoint, "/chat/completions") + "/responses"
 			return callOpenAIResponses(ctx, client, respEndpoint, cfg.APIKey, model, sysPrompt, rawText, images)
 		}
-		return nil, fmt.Errorf("openai API HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("openai API HTTP %d: %s", resp.StatusCode, sanitizeErrBody(raw, cfg.APIKey))
 	}
 	var out struct {
 		Choices []struct {
@@ -455,7 +459,7 @@ func callOpenAIResponses(ctx context.Context, client *http.Client, endpoint, api
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("openai responses API HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("openai responses API HTTP %d: %s", resp.StatusCode, sanitizeErrBody(raw, apiKey))
 	}
 	var out struct {
 		OutputText string `json:"output_text"`
@@ -514,11 +518,18 @@ func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com"
 	}
+	if err := validateHTTPURL(base); err != nil {
+		return nil, fmt.Errorf("invalid gemini base_url: %w", err)
+	}
 	model := strings.TrimSpace(cfg.Model)
+	model = strings.TrimPrefix(model, "models/")
 	if model == "" {
 		model = "gemini-2.0-flash"
 	}
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", base, model)
+	if strings.ContainsAny(model, "/?#\\\r\n") || strings.Contains(model, "..") {
+		return nil, fmt.Errorf("invalid gemini model name")
+	}
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", base, url.PathEscape(model))
 	userPrompt := strings.TrimSpace(rawText)
 	if userPrompt == "" && len(images) > 0 {
 		userPrompt = "Extract billing or subscription details from the attached screenshot(s)."
@@ -554,7 +565,7 @@ func callGemini(ctx context.Context, client *http.Client, cfg Config, sysPrompt,
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("gemini API HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("gemini API HTTP %d: %s", resp.StatusCode, sanitizeErrBody(raw, cfg.APIKey))
 	}
 	var out struct {
 		Candidates []struct {
@@ -686,8 +697,31 @@ var knownSchemaKeys = []string{
 	"action", "paid_amount", "matched_subscription_id",
 }
 
-func extractJSONObject(raw string) ([]byte, error) {
-	return extractJSONPayload(raw)
+func validateHTTPURL(raw string) error {
+	if strings.ContainsAny(raw, "\r\n") {
+		return fmt.Errorf("URL must not contain control characters")
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("URL must use http or https with a non-empty host")
+	}
+	return nil
+}
+
+func sanitizeErrBody(raw []byte, secret string) string {
+	msg := string(raw)
+	if len(secret) >= 4 {
+		msg = strings.ReplaceAll(msg, secret, "***")
+		msg = strings.ReplaceAll(msg, url.QueryEscape(secret), "***")
+	}
+	r := []rune(msg)
+	if len(r) > 300 {
+		return string(r[:300]) + "..."
+	}
+	return msg
 }
 
 func extractJSONPayload(raw string) ([]byte, error) {

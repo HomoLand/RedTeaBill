@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -42,7 +43,6 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Fields: []collector.FieldSchema{
 			{Key: "api_token", Label: "API Token", LabelZh: "API Token", Type: "password", Required: true, Secret: true, Help: "Grant Billing:Read, Zone:Read, and Registrar:Read.", HelpZh: "建议授予 Billing:Read、Zone:Read、Registrar:Read 只读权限；缺少可选权限会自动降级并提示。", Section: "auth"},
 			{Key: "account_id", Label: "Account ID", LabelZh: "Account ID", Type: "text", Required: true, Section: "auth"},
-			{Key: "account_name", Label: "Display Name (Optional)", LabelZh: "账户备注名（可选）", Type: "text", Section: "advanced", FullWidth: true},
 		},
 	}
 }
@@ -149,7 +149,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 
 	// 1. Account subscriptions
 	if accountID != "" {
-		if raw, err := c.cfGet(ctx, fmt.Sprintf("%s/accounts/%s/subscriptions", base, accountID), token); err == nil {
+		if raw, err := c.cfGet(ctx, fmt.Sprintf("%s/accounts/%s/subscriptions", base, url.PathEscape(accountID)), token); err == nil {
 			var resp struct {
 				Result []cfSubscription `json:"result"`
 			}
@@ -163,63 +163,98 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		}
 	}
 
-	// 2. Zones list + subscription for non-Free zones
-	zonesRaw, err := c.cfGet(ctx, base+"/zones?per_page=50", token)
-	if err != nil {
-		return nil, fmt.Errorf("cloudflare list zones: %w", err)
-	}
-	var zonesResp struct {
-		Result []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-			Plan struct {
-				Name string `json:"name"`
-			} `json:"plan"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(zonesRaw, &zonesResp); err != nil {
-		return nil, err
-	}
-	for _, z := range zonesResp.Result {
-		planName := strings.TrimSpace(z.Plan.Name)
-		if planName == "" || strings.Contains(strings.ToLower(planName), "free") {
-			continue
+	// 2. Zones list + subscription for non-Free zones (paginated)
+	for page := 1; page <= 10; page++ {
+		zonesURL := fmt.Sprintf("%s/zones?per_page=50", base)
+		if page > 1 {
+			zonesURL = fmt.Sprintf("%s/zones?per_page=50&page=%d", base, page)
 		}
-		raw, err := c.cfGet(ctx, fmt.Sprintf("%s/zones/%s/subscription", base, z.ID), token)
+		zonesRaw, err := c.cfGet(ctx, zonesURL, token)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("zone_subscription(%s): %v", z.Name, err))
-			continue
+			if page == 1 {
+				return nil, fmt.Errorf("cloudflare list zones: %w", err)
+			}
+			warnings = append(warnings, "zones: "+err.Error())
+			break
 		}
-		var subResp struct {
-			Result cfSubscription `json:"result"`
+		var zonesResp struct {
+			Result []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+				Plan struct {
+					Name string `json:"name"`
+				} `json:"plan"`
+			} `json:"result"`
+			ResultInfo struct {
+				TotalPages int `json:"total_pages"`
+			} `json:"result_info"`
 		}
-		if json.Unmarshal(raw, &subResp) == nil {
-			recordSub(subResp.Result, z.Name)
+		if err := json.Unmarshal(zonesRaw, &zonesResp); err != nil {
+			if page == 1 {
+				return nil, err
+			}
+			break
+		}
+		for _, z := range zonesResp.Result {
+			planName := strings.TrimSpace(z.Plan.Name)
+			if planName == "" || strings.Contains(strings.ToLower(planName), "free") {
+				continue
+			}
+			raw, err := c.cfGet(ctx, fmt.Sprintf("%s/zones/%s/subscription", base, url.PathEscape(z.ID)), token)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("zone_subscription(%s): %v", z.Name, err))
+				continue
+			}
+			var subResp struct {
+				Result cfSubscription `json:"result"`
+			}
+			if json.Unmarshal(raw, &subResp) == nil {
+				recordSub(subResp.Result, z.Name)
+			}
+		}
+		if len(zonesResp.Result) < 50 || (zonesResp.ResultInfo.TotalPages > 0 && page >= zonesResp.ResultInfo.TotalPages) {
+			break
 		}
 	}
 
-	// 3. Registrar domains
+	// 3. Registrar domains (paginated)
 	if accountID != "" {
-		if raw, err := c.cfGet(ctx, fmt.Sprintf("%s/accounts/%s/registrar/domains", base, accountID), token); err == nil {
+		for page := 1; page <= 10; page++ {
+			domURL := fmt.Sprintf("%s/accounts/%s/registrar/domains", base, url.PathEscape(accountID))
+			if page > 1 {
+				domURL = fmt.Sprintf("%s?page=%d", domURL, page)
+			}
+			raw, err := c.cfGet(ctx, domURL, token)
+			if err != nil {
+				if page == 1 {
+					warnings = append(warnings, "registrar: "+err.Error())
+				}
+				break
+			}
 			var dr struct {
 				Result []struct {
 					Name      string `json:"name"`
 					ExpiresAt string `json:"expires_at"`
 					AutoRenew bool   `json:"auto_renew"`
 				} `json:"result"`
+				ResultInfo struct {
+					TotalPages int `json:"total_pages"`
+				} `json:"result_info"`
 			}
-			if json.Unmarshal(raw, &dr) == nil {
-				for _, d := range dr.Result {
-					domains = append(domains, collector.DomainItem{
-						Domain:    strings.ToLower(d.Name),
-						Registrar: "cloudflare",
-						ExpiresAt: d.ExpiresAt,
-						AutoRenew: d.AutoRenew,
-					})
-				}
+			if json.Unmarshal(raw, &dr) != nil {
+				break
 			}
-		} else {
-			warnings = append(warnings, "registrar: "+err.Error())
+			for _, d := range dr.Result {
+				domains = append(domains, collector.DomainItem{
+					Domain:    strings.ToLower(d.Name),
+					Registrar: "cloudflare",
+					ExpiresAt: d.ExpiresAt,
+					AutoRenew: d.AutoRenew,
+				})
+			}
+			if dr.ResultInfo.TotalPages == 0 || page >= dr.ResultInfo.TotalPages || len(dr.Result) == 0 {
+				break
+			}
 		}
 	}
 
@@ -253,12 +288,12 @@ func (c *Collector) cfGet(ctx context.Context, url, token string) ([]byte, error
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), token), 300))
 	}
 	return raw, nil
 }

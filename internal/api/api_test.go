@@ -2058,13 +2058,32 @@ func TestAuthAndUserSecurityRegressions(t *testing.T) {
 	srv, handler := newTestServer(t)
 	ctx := context.Background()
 
-	// Setup local admin (alice)
+	// Setup local admin (alice) — returns userView with has_password: true
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"alice","email":"alice@example.com","password":"password123","base_currency":"CNY"}`)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
 	}
+	if !strings.Contains(w.Body.String(), `"has_password":true`) {
+		t.Fatalf("expected has_password:true on /auth/setup, got %s", w.Body.String())
+	}
 	aliceCookie := w.Result().Cookies()[0]
+
+	// Login returns userView with has_password: true
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"alice","password":"password123"}`)))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"has_password":true`) {
+		t.Fatalf("expected 200 and has_password:true on /auth/login, got %d %s", w.Code, w.Body.String())
+	}
+
+	// /api/v1/metrics strictly requires Personal API Token (session cookie rejected with 401 + WWW-Authenticate)
+	w = httptest.NewRecorder()
+	reqM := httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	reqM.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, reqM)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("WWW-Authenticate"), `realm="user-metrics"`) {
+		t.Fatalf("expected 401 + user-metrics WWW-Authenticate for session cookie on /api/v1/metrics, got %d %q %s", w.Code, w.Header().Get("WWW-Authenticate"), w.Body.String())
+	}
 
 	// M8: cross-site Origin blocked on POST /api/v1/auth/login
 	w = httptest.NewRecorder()
@@ -2086,6 +2105,15 @@ func TestAuthAndUserSecurityRegressions(t *testing.T) {
 		}
 	}
 
+	// Reject creating non-local user with a password
+	w = httptest.NewRecorder()
+	reqBadSSO := httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"username":"badssouser","email":"badssouser@example.com","role":"user","auth_provider":"oidc","password":"password123"}`))
+	reqBadSSO.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, reqBadSSO)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 creating oidc user with password, got %d %s", w.Code, w.Body.String())
+	}
+
 	// Create SSO-only user (ssobob)
 	w = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"username":"ssobob","email":"ssobob@example.com","role":"user","auth_provider":"oidc"}`))
@@ -2102,6 +2130,15 @@ func TestAuthAndUserSecurityRegressions(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &bobResp)
 	bobID := bobResp.User.ID
 
+	// Reject setting a valid password on an SSO user
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/users/"+bobID, bytes.NewBufferString(`{"password":"validpassword123"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 setting password on oidc user, got %d %s", w.Code, w.Body.String())
+	}
+
 	// H1: PUT /api/v1/users/{id} with valid email + invalid short password -> 400 and NO partial email mutation
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/users/"+bobID, bytes.NewBufferString(`{"email":"changed@example.com","password":"123"}`))
@@ -2113,6 +2150,54 @@ func TestAuthAndUserSecurityRegressions(t *testing.T) {
 	bobAfter, _ := srv.Store.GetUserByID(ctx, bobID)
 	if bobAfter.Email != "ssobob@example.com" {
 		t.Fatalf("partial write leaked email change: got %s", bobAfter.Email)
+	}
+
+	// Non-local account cannot log in via password (empty or non-empty)
+	for _, pw := range []string{"", "password123"} {
+		w = httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(fmt.Sprintf(`{"username":"ssobob","password":%q}`, pw))))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 password login for oidc user (pw=%q), got %d %s", pw, w.Code, w.Body.String())
+		}
+	}
+
+	// Switch ssobob to local with password -> login works -> switch back to oidc clears password_hash & revokes sessions
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/users/"+bobID, bytes.NewBufferString(`{"auth_provider":"local","password":"localpassword123"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"has_password":true`) {
+		t.Fatalf("expected 200 switching ssobob to local, got %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"ssobob","password":"localpassword123"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected local login for converted ssobob, got %d %s", w.Code, w.Body.String())
+	}
+	bobSessionCookie := w.Result().Cookies()[0]
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/users/"+bobID, bytes.NewBufferString(`{"auth_provider":"oidc"}`))
+	req.AddCookie(aliceCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"has_password":false`) {
+		t.Fatalf("expected 200 switching ssobob back to oidc with has_password:false, got %d %s", w.Code, w.Body.String())
+	}
+	if bobRec, _ := srv.Store.GetUserByID(ctx, bobID); bobRec.PasswordHash != "" {
+		t.Fatalf("expected password_hash cleared when switching local -> oidc")
+	}
+	// Old local session must be revoked
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.AddCookie(bobSessionCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected revoked session after switching local -> oidc, got %d", w.Code)
+	}
+	// Password login with previous password must fail
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"ssobob","password":"localpassword123"}`)))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 password login after switching local -> oidc, got %d", w.Code)
 	}
 
 	// M5: switching SSO-only user to local without password -> 400
@@ -2577,10 +2662,22 @@ func TestPanelTrafficSubscriptionNameAndVendorSync(t *testing.T) {
 		t.Fatalf("dashboard overview missing updated panel name/vendor: %d", w.Code)
 	}
 
-	// Verify /api/v1/metrics uses updated subscription name as node label
+	// Verify /api/v1/metrics strictly rejects session cookie and accepts Personal API Token (X-API-Key)
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
 	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("WWW-Authenticate"), `realm="user-metrics"`) {
+		t.Fatalf("expected 401 for session cookie on /api/v1/metrics, got %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+	adminUser, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	adminTok, _, err := srv.Auth.CreateAPIToken(ctx, adminUser.ID, "vf-scrape", "")
+	if err != nil {
+		t.Fatalf("create admin token: %v", err)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+	req.Header.Set("X-API-Key", adminTok)
 	handler.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `node="HK-Simple-2G-47"`) {
 		t.Fatalf("/api/v1/metrics missing updated node label: %d", w.Code)

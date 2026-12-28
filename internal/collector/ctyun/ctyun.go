@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -25,9 +24,8 @@ import (
 )
 
 const (
-	defaultBillingEndpoint     = "https://acct-global.ctapi.ctyun.cn"
-	legacyWrongBillingEndpoint = "https://ctbilling-global.ctapi.ctyun.cn"
-	defaultECSEndpoint         = "https://ctecs-global.ctapi.ctyun.cn"
+	defaultBillingEndpoint = "https://acct-global.ctapi.ctyun.cn"
+	defaultECSEndpoint     = "https://ctecs-global.ctapi.ctyun.cn"
 )
 
 var cstZone = time.FixedZone("CST", 8*3600)
@@ -65,7 +63,7 @@ func (c *Collector) Meta() collector.ProviderMeta {
 
 func normalizeBillingEndpoint(raw string) string {
 	s := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if s == "" || strings.EqualFold(s, legacyWrongBillingEndpoint) {
+	if s == "" {
 		return defaultBillingEndpoint
 	}
 	return s
@@ -120,25 +118,35 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 			if regionID == "" {
 				continue
 			}
-			payload, _ := json.Marshal(map[string]any{
-				"regionID": regionID,
-				"pageNo":   1,
-				"pageSize": 50,
-			})
-			raw, err := c.signedRequest(ctx, http.MethodPost, ecsURL, payload, ak, sk, now)
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("ecs(%s): %v", regionID, err))
-				continue
+			const ecsPageSize = 50
+			for page := 1; page <= 5; page++ {
+				payload, _ := json.Marshal(map[string]any{
+					"regionID": regionID,
+					"pageNo":   page,
+					"pageSize": ecsPageSize,
+				})
+				raw, err := c.signedRequest(ctx, http.MethodPost, ecsURL, payload, ak, sk, now)
+				if err != nil {
+					if page == 1 {
+						warnings = append(warnings, fmt.Sprintf("ecs(%s): %v", regionID, err))
+					}
+					break
+				}
+				items, count, err := parseECSInstances(raw, res.Currency, now)
+				if err != nil {
+					if page == 1 {
+						warnings = append(warnings, fmt.Sprintf("ecs(%s): %v", regionID, err))
+					}
+					break
+				}
+				for i := range items {
+					c.enrichECSAutoRenew(ctx, ecsBase, regionID, &items[i], ak, sk, now)
+				}
+				syncedSubs = append(syncedSubs, items...)
+				if count < ecsPageSize {
+					break
+				}
 			}
-			items, err := parseECSInstances(raw, res.Currency, now)
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("ecs(%s): %v", regionID, err))
-				continue
-			}
-			for i := range items {
-				c.enrichECSAutoRenew(ctx, ecsBase, regionID, &items[i], ak, sk, now)
-			}
-			syncedSubs = append(syncedSubs, items...)
 		}
 	}
 
@@ -173,12 +181,12 @@ func (c *Collector) collectBilling(ctx context.Context, billingBase, cycle, cont
 	if creditsApplied < 0 {
 		creditsApplied = 0
 	}
-	mtdSpend = round2(mtdSpend)
-	creditsApplied = round2(creditsApplied)
+	mtdSpend = collector.Round2(mtdSpend)
+	creditsApplied = collector.Round2(creditsApplied)
 
 	var services []db.CloudServiceCost
 	for svc, amt := range bySvc {
-		r := round2(amt)
+		r := collector.Round2(amt)
 		if r > 0 {
 			services = append(services, db.CloudServiceCost{Service: svc, Amount: r, Currency: "CNY"})
 		}
@@ -255,49 +263,51 @@ func (c *Collector) collectLegacyV2022Billing(ctx context.Context, billingBase, 
 	var detailSpend, detailCoupon float64
 	var detailRows int
 
-	onDemandBody := map[string]any{
-		"billingCycleId": cycle,
-		"pageNo":         1,
-		"pageSize":       100,
-		"hasTotal":       false,
-	}
-	if contractID != "" {
-		onDemandBody["contractId"] = contractID
-	}
-	odPayload, _ := json.Marshal(onDemandBody)
-	if odRaw, err := c.signedRequest(ctx, http.MethodPost, joinURL(billingBase, "/qryOnDemandBillDetail_Prod_CycleId"), odPayload, ak, sk, now); err == nil {
-		if rows, _, err := unwrapBillingPage(odRaw); err == nil {
+	for _, spec := range []struct {
+		label    string
+		path     string
+		hasTotal bool
+	}{
+		{label: "ondemand_bill", path: "/qryOnDemandBillDetail_Prod_CycleId", hasTotal: true},
+		{label: "cycle_bill", path: "/qryCycleBillDetail_Prod_CycleId", hasTotal: false},
+	} {
+		const pageSize = 100
+		const maxPages = 10
+		for page := 1; page <= maxPages; page++ {
+			bodyMap := map[string]any{
+				"billingCycleId": cycle,
+				"pageNo":         page,
+				"pageSize":       pageSize,
+			}
+			if spec.hasTotal {
+				bodyMap["hasTotal"] = false
+			}
+			if contractID != "" {
+				bodyMap["contractId"] = contractID
+			}
+			payload, _ := json.Marshal(bodyMap)
+			raw, err := c.signedRequest(ctx, http.MethodPost, joinURL(billingBase, spec.path), payload, ak, sk, now)
+			if err != nil {
+				if page == 1 {
+					warnings = append(warnings, spec.label+": "+err.Error())
+				}
+				break
+			}
+			rows, totalCount, err := unwrapBillingPage(raw)
+			if err != nil {
+				if page == 1 {
+					warnings = append(warnings, spec.label+": "+err.Error())
+				}
+				break
+			}
 			s, cp, n := accumulateBillingRows(rows, 0.01, bySvc)
 			detailSpend += s
 			detailCoupon += cp
 			detailRows += n
-		} else {
-			warnings = append(warnings, "ondemand_bill: "+err.Error())
+			if len(rows) < pageSize || (totalCount > 0 && page*pageSize >= totalCount) {
+				break
+			}
 		}
-	} else {
-		warnings = append(warnings, "ondemand_bill: "+err.Error())
-	}
-
-	cycleBody := map[string]any{
-		"billingCycleId": cycle,
-		"pageNo":         1,
-		"pageSize":       100,
-	}
-	if contractID != "" {
-		cycleBody["contractId"] = contractID
-	}
-	cyPayload, _ := json.Marshal(cycleBody)
-	if cyRaw, err := c.signedRequest(ctx, http.MethodPost, joinURL(billingBase, "/qryCycleBillDetail_Prod_CycleId"), cyPayload, ak, sk, now); err == nil {
-		if rows, _, err := unwrapBillingPage(cyRaw); err == nil {
-			s, cp, n := accumulateBillingRows(rows, 0.01, bySvc)
-			detailSpend += s
-			detailCoupon += cp
-			detailRows += n
-		} else {
-			warnings = append(warnings, "cycle_bill: "+err.Error())
-		}
-	} else {
-		warnings = append(warnings, "cycle_bill: "+err.Error())
 	}
 
 	finalSpend := summarySpend
@@ -446,12 +456,12 @@ func (c *Collector) signedRequest(ctx context.Context, method, rawURL string, bo
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), ak, sk))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 300))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), ak, sk), 300))
 	}
 	return raw, nil
 }
@@ -476,10 +486,10 @@ func unwrapReturnObj(raw []byte) (map[string]any, error) {
 	return env, nil
 }
 
-func parseECSInstances(raw []byte, currency string, now time.Time) ([]collector.SyncedSubscription, error) {
+func parseECSInstances(raw []byte, currency string, now time.Time) ([]collector.SyncedSubscription, int, error) {
 	ro, err := unwrapReturnObj(raw)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var list []any
 	for _, k := range []string{"results", "instances", "servers", "list"} {
@@ -534,7 +544,7 @@ func parseECSInstances(raw []byte, currency string, now time.Time) ([]collector.
 			LinkedEntity:    id,
 		})
 	}
-	return out, nil
+	return out, len(list), nil
 }
 
 func mapCTYunAutoRenewCycle(cycleType string, count int) string {
@@ -572,10 +582,6 @@ func firstInt(m map[string]any, keys ...string) int {
 		return int(f)
 	}
 	return 0
-}
-
-func round2(v float64) float64 {
-	return math.Round(v*100) / 100
 }
 
 func mapCTYunCycle(raw string) string {
@@ -715,13 +721,6 @@ func hmacSHA256(key []byte, data string) []byte {
 	m := hmac.New(sha256.New, key)
 	m.Write([]byte(data))
 	return m.Sum(nil)
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }
 
 func (c *Collector) httpClient() *http.Client {

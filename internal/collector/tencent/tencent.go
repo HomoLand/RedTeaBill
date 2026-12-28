@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -49,13 +50,11 @@ type lhInstanceTraffic struct {
 	TrafficPackageSet []lhTrafficPkg `json:"TrafficPackageSet"`
 }
 
-func round2(v float64) float64 {
-	return math.Round(v*100) / 100
-}
+var tencentRegionRe = regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
 
 func isValidTencentRegion(reg string) bool {
 	r := strings.TrimSpace(reg)
-	return r != "" && !strings.EqualFold(r, "ap-others")
+	return r != "" && !strings.EqualFold(r, "ap-others") && tencentRegionRe.MatchString(r)
 }
 
 func isLighthouseTerminalState(state string) bool {
@@ -162,12 +161,22 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 	var domains []collector.DomainItem
 	var syncedSubs []collector.SyncedSubscription
 
-	// 1b. Optional Unused Vouchers
+	// 1b. Optional Unused Vouchers (paginated)
 	if collector.CfgBool(cfg, "include_credits", true) {
-		vBody := `{"Limit":100,"Offset":0,"Status":"unUsed"}`
-		if vRaw, err := c.callTC3(ctx, billingURL, "billing", "2018-07-09", "DescribeVoucherInfo", "", sid, skey, vBody, now); err == nil {
+		const vLimit = 100
+		for page := 0; page < 5; page++ {
+			offset := page * vLimit
+			vBody := fmt.Sprintf(`{"Limit":%d,"Offset":%d,"Status":"unUsed"}`, vLimit, offset)
+			vRaw, err := c.callTC3(ctx, billingURL, "billing", "2018-07-09", "DescribeVoucherInfo", "", sid, skey, vBody, now)
+			if err != nil {
+				if page == 0 {
+					warnings = append(warnings, "vouchers: "+err.Error())
+				}
+				break
+			}
 			var vResp struct {
 				Response struct {
+					TotalCount   int    `json:"TotalCount"`
 					Unit         string `json:"Unit"`
 					VoucherInfos []struct {
 						Balance float64 `json:"Balance"`
@@ -175,19 +184,21 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					} `json:"VoucherInfos"`
 				} `json:"Response"`
 			}
-			if json.Unmarshal(vRaw, &vResp) == nil {
-				for _, v := range vResp.Response.VoucherInfos {
-					unit := v.Unit
-					if unit == "" {
-						unit = vResp.Response.Unit
-					}
-					res.CreditBalance += scaleVoucherUnit(v.Balance, unit)
-				}
-				res.Balance = res.CashBalance + res.CreditBalance
+			if json.Unmarshal(vRaw, &vResp) != nil {
+				break
 			}
-		} else {
-			warnings = append(warnings, "vouchers: "+err.Error())
+			for _, v := range vResp.Response.VoucherInfos {
+				unit := v.Unit
+				if unit == "" {
+					unit = vResp.Response.Unit
+				}
+				res.CreditBalance += scaleVoucherUnit(v.Balance, unit)
+			}
+			if len(vResp.Response.VoucherInfos) < vLimit || (vResp.Response.TotalCount > 0 && offset+len(vResp.Response.VoucherInfos) >= vResp.Response.TotalCount) {
+				break
+			}
 		}
+		res.Balance = res.CashBalance + res.CreditBalance
 	}
 
 	// 2. Monthly Bill Summary By Product
@@ -241,6 +252,8 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 			res.CreditsApplied = voucherUsed
 			sort.Slice(res.Services, func(i, j int) bool { return res.Services[i].Amount > res.Services[j].Amount })
 		}
+	} else {
+		warnings = append(warnings, "bill_summary: "+err.Error())
 	}
 
 	// 3. Optional Renew Instances Sync (run before Lighthouse traffic so names & regions can be attached)
@@ -361,6 +374,10 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		explicitRegions := false
 		for _, r := range strings.Split(collector.CfgString(cfg, "lighthouse_regions", ""), ",") {
 			if r = strings.TrimSpace(r); r != "" {
+				if !isValidTencentRegion(r) {
+					warnings = append(warnings, "lighthouse("+r+"): invalid region")
+					continue
+				}
 				explicitRegions = true
 				knownRegions[r] = true
 			}
@@ -403,7 +420,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				} else {
 					for _, ri := range regResp.Response.RegionSet {
 						reg := strings.TrimSpace(ri.Region)
-						if reg == "" {
+						if !isValidTencentRegion(reg) {
 							continue
 						}
 						if ri.RegionState != "" && !strings.EqualFold(ri.RegionState, "AVAILABLE") {
@@ -638,11 +655,11 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				if displayName == "" {
 					displayName = instID
 				}
-				roundedQuota := round2(instTotal)
+				roundedQuota := collector.Round2(instTotal)
 				traffic = append(traffic, collector.TrafficQuotaItem{
 					ServerID:    instID,
 					ServerName:  displayName,
-					UsedGB:      round2(instUsed),
+					UsedGB:      collector.Round2(instUsed),
 					QuotaGB:     roundedQuota, // 0 means unlimited / bandwidth-billed (e.g. 锐驰型)
 					TrafficMode: "both",
 					PeriodStart: pStart,
@@ -695,11 +712,11 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				if sName == "" {
 					sName = instID
 				}
-				roundedQuota := round2(instTotal)
+				roundedQuota := collector.Round2(instTotal)
 				traffic = append(traffic, collector.TrafficQuotaItem{
 					ServerID:    instID,
 					ServerName:  sName,
-					UsedGB:      round2(instUsed),
+					UsedGB:      collector.Round2(instUsed),
 					QuotaGB:     roundedQuota, // 0 means unlimited / bandwidth-billed
 					TrafficMode: "both",
 					PeriodStart: pStart,
@@ -721,15 +738,26 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		}
 	}
 
-	// 5. Optional Domain List Sync
+	// 5. Optional Domain List Sync (paginated)
 	if syncDomains {
 		domURL := c.DomainEndpoint
 		if domURL == "" {
 			domURL = "https://domain.tencentcloudapi.com/"
 		}
-		if domRaw, err := c.callTC3(ctx, domURL, "domain", "2018-08-08", "DescribeDomainNameList", "", sid, skey, `{"Limit":100,"Offset":0}`, now); err == nil {
+		const dLimit = 100
+		for page := 0; page < 5; page++ {
+			offset := page * dLimit
+			dBody := fmt.Sprintf(`{"Limit":%d,"Offset":%d}`, dLimit, offset)
+			domRaw, err := c.callTC3(ctx, domURL, "domain", "2018-08-08", "DescribeDomainNameList", "", sid, skey, dBody, now)
+			if err != nil {
+				if page == 0 {
+					warnings = append(warnings, "domains: "+err.Error())
+				}
+				break
+			}
 			var domResp struct {
 				Response struct {
+					AllCount  int      `json:"AllCount"`
 					Error     *tcError `json:"Error"`
 					DomainSet []struct {
 						DomainName     string `json:"DomainName"`
@@ -738,29 +766,33 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					} `json:"DomainSet"`
 				} `json:"Response"`
 			}
-			if json.Unmarshal(domRaw, &domResp) == nil {
-				if domResp.Response.Error != nil {
-					warnings = append(warnings, fmt.Sprintf("domains: %s: %s", domResp.Response.Error.Code, domResp.Response.Error.Message))
-				} else {
-					for _, d := range domResp.Response.DomainSet {
-						if d.DomainName == "" {
-							continue
-						}
-						exp := d.ExpirationDate
-						if len(exp) >= 10 && !strings.Contains(exp, "T") {
-							exp = exp[:10] + "T00:00:00Z"
-						}
-						domains = append(domains, collector.DomainItem{
-							Domain:    strings.ToLower(d.DomainName),
-							Registrar: "tencent",
-							ExpiresAt: exp,
-							AutoRenew: d.AutoRenewFlag == 1,
-						})
-					}
-				}
+			if json.Unmarshal(domRaw, &domResp) != nil {
+				break
 			}
-		} else {
-			warnings = append(warnings, "domains: "+err.Error())
+			if domResp.Response.Error != nil {
+				if page == 0 {
+					warnings = append(warnings, fmt.Sprintf("domains: %s: %s", domResp.Response.Error.Code, domResp.Response.Error.Message))
+				}
+				break
+			}
+			for _, d := range domResp.Response.DomainSet {
+				if d.DomainName == "" {
+					continue
+				}
+				exp := d.ExpirationDate
+				if len(exp) >= 10 && !strings.Contains(exp, "T") {
+					exp = exp[:10] + "T00:00:00Z"
+				}
+				domains = append(domains, collector.DomainItem{
+					Domain:    strings.ToLower(d.DomainName),
+					Registrar: "tencent",
+					ExpiresAt: exp,
+					AutoRenew: d.AutoRenewFlag == 1,
+				})
+			}
+			if len(domResp.Response.DomainSet) < dLimit || (domResp.Response.AllCount > 0 && offset+len(domResp.Response.DomainSet) >= domResp.Response.AllCount) {
+				break
+			}
 		}
 	}
 
@@ -871,12 +903,12 @@ func (c *Collector) callTC3(ctx context.Context, endpoint, service, version, act
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), secretID, secretKey))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), secretID, secretKey), 300))
 	}
 	return raw, nil
 }

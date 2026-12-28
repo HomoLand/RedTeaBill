@@ -95,10 +95,16 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Post("/api/v1/tokens", s.handleCreateToken)
 		pr.Delete("/api/v1/tokens/{id}", s.handleRevokeToken)
 
-		// Per-user Prometheus billing & quota metrics (isolated to authenticated user)
+		// Per-user Prometheus billing & quota metrics (strictly requires Personal API Token)
 		pr.Get("/api/v1/metrics", func(w http.ResponseWriter, r *http.Request) {
+			if auth.AuthViaFromContext(r.Context()) != "api_token" {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="user-metrics"`)
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "personal API token required"})
+				return
+			}
 			u := auth.UserFromContext(r.Context())
 			if u == nil {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="user-metrics"`)
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}

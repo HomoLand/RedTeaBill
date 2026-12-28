@@ -25,7 +25,7 @@ spec:
       #     key: METRICS_BEARER_TOKEN
 # ---
 # Optional per-user FinOps & quota metrics (/api/v1/metrics)
-# Create one ServiceMonitor per user using that user's Personal API Token (rtb_...):
+# Create one ServiceMonitor per user using that user's Personal API Token (rtb_...; required — cookies & ForwardAuth return 401):
 #
 # apiVersion: monitoring.coreos.com/v1
 # kind: ServiceMonitor

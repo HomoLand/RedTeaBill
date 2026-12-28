@@ -161,6 +161,9 @@ func (s *Service) shouldTouchAPIToken(tokenID string, now time.Time) bool {
 }
 
 func HashPassword(pw string) (string, error) {
+	if strings.TrimSpace(pw) == "" {
+		return "", errors.New("password cannot be blank")
+	}
 	if len(pw) < 6 {
 		return "", errors.New("password must be at least 6 characters")
 	}

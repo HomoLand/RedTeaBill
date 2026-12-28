@@ -103,7 +103,7 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 			usedGB, quotaGB, rxGB, txGB, pStart, pEnd, tMode := 0.0, 0.0, 0.0, 0.0, "", "", ""
 			tRaw, err := v.get(ctx, base+"/api/v1/servers/"+url.PathEscape(s.id)+"/traffic", token)
 			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("traffic(%s): %s", s.name, redactSecret(err.Error(), token)))
+				warnings = append(warnings, fmt.Sprintf("traffic(%s): %s", s.name, collector.RedactSecrets(err.Error(), token)))
 			} else {
 				u, q, rx, tx, ps, pe, tm, _ := parseVFTraffic(tRaw)
 				usedGB, quotaGB, rxGB, txGB, pStart, pEnd, tMode = u, q, rx, tx, ps, pe, tm
@@ -113,8 +113,8 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 				ServerID:    s.id,
 				ServerName:  s.name,
 				Hostname:    s.hostname,
-				UsedGB:      round2(usedGB),
-				QuotaGB:     round2(quotaGB),
+				UsedGB:      collector.Round2(usedGB),
+				QuotaGB:     collector.Round2(quotaGB),
 				TrafficMode: tMode,
 				PeriodStart: pStart,
 				PeriodEnd:   pEnd,
@@ -151,7 +151,7 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 			} else {
 				dRaw, err := v.get(ctx, base+"/api/server/"+url.PathEscape(s.id)+"?state=true", token)
 				if err != nil {
-					warnings = append(warnings, fmt.Sprintf("server(%s): %s", s.name, redactSecret(err.Error(), token)))
+					warnings = append(warnings, fmt.Sprintf("server(%s): %s", s.name, collector.RedactSecrets(err.Error(), token)))
 				} else {
 					var env struct {
 						Data map[string]any `json:"data"`
@@ -173,7 +173,7 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 				tRaw, err := v.get(ctx, base+"/api/server/"+url.PathEscape(s.id)+"/traffic", token)
 				if err != nil {
 					if !strings.Contains(err.Error(), "HTTP 404") {
-						warnings = append(warnings, fmt.Sprintf("traffic(%s): %s", s.name, redactSecret(err.Error(), token)))
+						warnings = append(warnings, fmt.Sprintf("traffic(%s): %s", s.name, collector.RedactSecrets(err.Error(), token)))
 					}
 				} else {
 					u, q, rx, tx, ps, pe, tm, _ := parseVFTraffic(tRaw)
@@ -185,8 +185,8 @@ func (v *VirtFusion) Collect(ctx context.Context, cfg map[string]any, secrets ma
 				ServerID:    s.id,
 				ServerName:  s.name,
 				Hostname:    s.hostname,
-				UsedGB:      round2(usedGB),
-				QuotaGB:     round2(quotaGB),
+				UsedGB:      collector.Round2(usedGB),
+				QuotaGB:     collector.Round2(quotaGB),
 				TrafficMode: tMode,
 				PeriodStart: pStart,
 				PeriodEnd:   pEnd,
@@ -231,7 +231,7 @@ func buildVFSub(s vfServer, quotaGB float64, periodStart string) collector.Synce
 		Currency:        "USD",
 		BillingCycle:    "",
 		LinkedEntity:    linked,
-		TrafficQuotaGB:  round2(quotaGB),
+		TrafficQuotaGB:  collector.Round2(quotaGB),
 		TrafficResetDay: parseResetDay(periodStart),
 	}
 }
@@ -685,12 +685,12 @@ func (v *VirtFusion) get(ctx context.Context, rawURL, token string) ([]byte, err
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s", redactSecret(err.Error(), token))
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, redactSecret(truncate(string(raw), 240), token))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), token), 240))
 	}
 	return raw, nil
 }
@@ -764,26 +764,4 @@ func shortDate(s string) string {
 		}
 	}
 	return ""
-}
-
-func redactSecret(msg string, secrets ...string) string {
-	out := msg
-	for _, s := range secrets {
-		if s != "" {
-			out = strings.ReplaceAll(out, s, "***")
-			out = strings.ReplaceAll(out, url.QueryEscape(s), "***")
-		}
-	}
-	return out
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
-}
-
-func round2(v float64) float64 {
-	return math.Round(v*100) / 100
 }

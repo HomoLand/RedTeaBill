@@ -176,6 +176,11 @@ func TestMetricsBearerAuth(t *testing.T) {
 		t.Fatalf("expected 200 when mode=none, got %d", w.Code)
 	}
 
+	// HashPassword rejects whitespace-only passwords
+	if _, err := HashPassword("      "); err == nil {
+		t.Fatalf("expected HashPassword to reject whitespace-only password")
+	}
+
 	// Bearer mode with empty token MUST fail closed with 401
 	emptyBearerSvc := NewService(svc.store, svc.cipher, "false", SSOConfig{Mode: "disabled"}, MetricsAuthConfig{Mode: "bearer", BearerToken: ""})
 	emptyHandler := emptyBearerSvc.MetricsAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -133,7 +133,8 @@ make build
 Metrics are split into two endpoints for multi-user isolation:
 
 - **System metrics (`GET /metrics`)**: Guarded by `METRICS_AUTH_MODE` (`none` or `bearer`). Exposes instance telemetry only — zero user billing, account, domain, or secret data.
-- **Per-user billing &amp; quota metrics (`GET /api/v1/metrics`)**: Authenticated per user via Personal API Token (`Authorization: Bearer rtb_...` or `X-API-Key`), session cookie, or trusted ForwardAuth header. Returns strictly the caller's own metrics.
+- **Per-user billing &amp; quota metrics (`GET /api/v1/metrics`)**: Strictly requires a Personal API Token (`Authorization: Bearer rtb_...` or `X-API-Key: rtb_...`). Session cookies and ForwardAuth headers return `401 Unauthorized`. Returns strictly the token owner's own metrics.
+- **SSO-only non-local accounts**: Accounts configured with `oidc` or `sso_header` authenticate exclusively via SSO and cannot set or sign in with a local password. Switching a local user to SSO clears their password hash and revokes active sessions.
 
 | Endpoint | Group | Labels | Description |
 | --- | --- | --- | --- |

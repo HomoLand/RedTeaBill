@@ -64,8 +64,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoE
       setErr(t('auth.errUsernameRequired'))
       return
     }
-    if (mode === 'setup' && password.length < 6) {
+    if (mode === 'setup' && (password.trim().length === 0 || password.length < 6)) {
       setErr(t('auth.errPasswordMin'))
+      return
+    }
+    if (mode === 'login' && !password.trim()) {
+      setErr(t('auth.errFailed'))
       return
     }
     setBusy(true)

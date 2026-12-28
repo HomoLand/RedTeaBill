@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HomoLand/RedTeaBill/internal/collector"
+	"github.com/HomoLand/RedTeaBill/internal/notify"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
@@ -120,7 +122,7 @@ func CalculateElectricityCost(kwh float64, t ElectricityTariff) (float64, []Tier
 // When t.TierCycle is "annual", priorKWh shifts the starting position within the cumulative annual tiers,
 // equivalent to TieredTotal(priorKWh + kwh) - TieredTotal(priorKWh).
 func CalculateElectricityCostWithOffset(kwh, priorKWh float64, t ElectricityTariff) (float64, []TierUsage) {
-	if kwh <= 0 {
+	if kwh <= 0 || math.IsNaN(kwh) || math.IsInf(kwh, 0) {
 		return 0, nil
 	}
 	if strings.ToLower(t.Mode) != "tiered" || len(t.Tiers) == 0 {
@@ -146,7 +148,7 @@ func CalculateElectricityCostWithOffset(kwh, priorKWh float64, t ElectricityTari
 	ordered := append(bounded, unbounded...)
 
 	prior := 0.0
-	if strings.EqualFold(t.TierCycle, "annual") && priorKWh > 0 {
+	if strings.EqualFold(t.TierCycle, "annual") && priorKWh > 0 && !math.IsNaN(priorKWh) && !math.IsInf(priorKWh, 0) {
 		prior = priorKWh
 	}
 
@@ -163,7 +165,7 @@ func CalculateElectricityCostWithOffset(kwh, priorKWh float64, t ElectricityTari
 		if rate < 0 {
 			rate = 0
 		}
-		if tier.UpToKWh <= 0 || tier.UpToKWh <= prevCap {
+		if tier.UpToKWh <= 0 {
 			amt := remaining * rate
 			total += amt
 			breakdown = append(breakdown, TierUsage{
@@ -174,6 +176,9 @@ func CalculateElectricityCostWithOffset(kwh, priorKWh float64, t ElectricityTari
 			})
 			remaining = 0
 			break
+		}
+		if tier.UpToKWh <= prevCap {
+			continue
 		}
 		capKWh := tier.UpToKWh
 		if pos >= capKWh {
@@ -269,10 +274,13 @@ func (c *Client) QueryScalarOptional(ctx context.Context, expr string) (float64,
 	if base == "" {
 		return 0, false, fmt.Errorf("prometheus url is empty")
 	}
+	if err := notify.ValidateHTTPURL(base); err != nil {
+		return 0, false, fmt.Errorf("invalid prometheus url: %w", err)
+	}
 	u := base + "/api/v1/query?query=" + url.QueryEscape(expr)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return 0, false, err
+		return 0, false, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), c.Config.Password, c.Config.BearerToken))
 	}
 	switch strings.ToLower(c.Config.AuthType) {
 	case "basic":
@@ -288,12 +296,13 @@ func (c *Client) QueryScalarOptional(ctx context.Context, expr string) (float64,
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return 0, false, err
+		return 0, false, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), c.Config.Password, c.Config.BearerToken))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return 0, false, fmt.Errorf("prometheus HTTP %d: %s", resp.StatusCode, string(raw))
+		msg := collector.Truncate(collector.RedactSecrets(string(raw), c.Config.Password, c.Config.BearerToken), 300)
+		return 0, false, fmt.Errorf("prometheus HTTP %d: %s", resp.StatusCode, msg)
 	}
 	var parsed struct {
 		Status string `json:"status"`

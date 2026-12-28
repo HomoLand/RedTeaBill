@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Layers, Receipt } from 'lucide-react'
 import { api, fmtMoney } from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
@@ -95,26 +95,33 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   // LLM & Import Modals
   const [llmOpen, setLlmOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const subsReqIdRef = useRef(0)
+  const billsReqIdRef = useRef(0)
 
   const getLiveRate = (fromCur: string, toCur: string) => computeLiveRate(fxRates, fromCur, toCur)
 
   const load = async () => {
+    const reqId = ++subsReqIdRef.current
     setLoading(true)
     try {
       const res = await api('/api/v1/subscriptions')
+      if (reqId !== subsReqIdRef.current) return
       setItems(res.items || [])
       if (res.base_currency) setBaseCur(res.base_currency)
     } catch (e: any) {
+      if (reqId !== subsReqIdRef.current) return
       onToast?.(e.message || t('subs.loadError'), 'error')
     } finally {
-      setLoading(false)
+      if (reqId === subsReqIdRef.current) setLoading(false)
     }
   }
 
   const loadBills = async () => {
+    const reqId = ++billsReqIdRef.current
     setBillsLoading(true)
     try {
       const res = await api('/api/v1/bills')
+      if (reqId !== billsReqIdRef.current) return
       setBills(res.items || [])
       if (res.base_currency) setBaseCur(res.base_currency)
       if (Number(res.redtea_unit_price) > 0) setBillRedTeaPrice(Number(res.redtea_unit_price))
@@ -130,9 +137,10 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         })
       }
     } catch (e: any) {
+      if (reqId !== billsReqIdRef.current) return
       onToast?.(e.message || t('subs.billsLoadError'), 'error')
     } finally {
-      setBillsLoading(false)
+      if (reqId === billsReqIdRef.current) setBillsLoading(false)
     }
   }
 

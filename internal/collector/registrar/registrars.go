@@ -63,12 +63,12 @@ func (s *Spaceship) Collect(ctx context.Context, _ map[string]any, secrets map[s
 		req.Header.Set("X-API-Secret", sec)
 		resp, err := s.httpClient().Do(req)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), key, sec))
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		_ = resp.Body.Close()
 		if resp.StatusCode >= 400 {
-			return nil, fmt.Errorf("spaceship HTTP %d: %s", resp.StatusCode, string(raw))
+			return nil, fmt.Errorf("spaceship HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), key, sec), 300))
 		}
 		var parsed struct {
 			Total int `json:"total"`
@@ -94,7 +94,7 @@ func (s *Spaceship) Collect(ctx context.Context, _ map[string]any, secrets map[s
 				Status:    nonEmptySlice(it.LifecycleStatus),
 			})
 		}
-		if parsed.Total == 0 || len(domains) >= parsed.Total {
+		if len(parsed.Items) < pageSize || (parsed.Total > 0 && len(domains) >= parsed.Total) {
 			break
 		}
 	}
@@ -142,14 +142,6 @@ func (d *Dynadot) Meta() collector.ProviderMeta {
 	}
 }
 
-func redactKey(msg, key string) string {
-	if key == "" {
-		return msg
-	}
-	out := strings.ReplaceAll(msg, key, "***")
-	return strings.ReplaceAll(out, url.QueryEscape(key), "***")
-}
-
 func (d *Dynadot) Collect(ctx context.Context, _ map[string]any, secrets map[string]string) (*collector.CollectResult, error) {
 	key := strings.TrimSpace(secrets["api_key"])
 	if key == "" {
@@ -158,16 +150,16 @@ func (d *Dynadot) Collect(ctx context.Context, _ map[string]any, secrets map[str
 	u := strings.TrimRight(d.BaseURL, "/") + "/api3.json?key=" + url.QueryEscape(key) + "&command=list_domain"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%s", redactKey(err.Error(), key))
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), key))
 	}
 	resp, err := d.httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s", redactKey(err.Error(), key))
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), key))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("dynadot HTTP %d: %s", resp.StatusCode, redactKey(string(raw), key))
+		return nil, fmt.Errorf("dynadot HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), key), 300))
 	}
 	var parsed struct {
 		ListDomainInfoResponse struct {
@@ -184,7 +176,7 @@ func (d *Dynadot) Collect(ctx context.Context, _ map[string]any, secrets map[str
 		return nil, err
 	}
 	if parsed.ListDomainInfoResponse.Error != "" {
-		return nil, fmt.Errorf("dynadot error: %s", parsed.ListDomainInfoResponse.Error)
+		return nil, fmt.Errorf("dynadot error: %s", collector.Truncate(collector.RedactSecrets(parsed.ListDomainInfoResponse.Error, key), 300))
 	}
 	var domains []collector.DomainItem
 	for _, it := range parsed.ListDomainInfoResponse.MainDomains {
@@ -352,12 +344,12 @@ func (s *Sav) savGet(ctx context.Context, endpoint, apiKey string) (json.RawMess
 	u := base + "/domains_api_v1/" + strings.TrimLeft(endpoint, "/")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%s", redactKey(err.Error(), apiKey))
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), apiKey))
 	}
 	req.Header.Set("APIKEY", apiKey)
 	resp, err := s.httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s", redactKey(err.Error(), apiKey))
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), apiKey))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -373,7 +365,7 @@ func (s *Sav) savGet(ctx context.Context, endpoint, apiKey string) (json.RawMess
 	if msg == "" {
 		msg = strings.TrimSpace(string(raw))
 	}
-	msg = redactKey(msg, apiKey)
+	msg = collector.Truncate(collector.RedactSecrets(msg, apiKey), 300)
 
 	if resp.StatusCode == http.StatusTooManyRequests {
 		if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
@@ -385,7 +377,7 @@ func (s *Sav) savGet(ctx context.Context, endpoint, apiKey string) (json.RawMess
 		return nil, fmt.Errorf("sav HTTP %d: %s", resp.StatusCode, msg)
 	}
 	if decodeErr != nil {
-		return nil, fmt.Errorf("parse sav response: %s", redactKey(decodeErr.Error(), apiKey))
+		return nil, fmt.Errorf("parse sav response: %s", collector.RedactSecrets(decodeErr.Error(), apiKey))
 	}
 	if !env.AuthSuccess || !env.RequestSuccess {
 		return nil, fmt.Errorf("sav error: %s", msg)

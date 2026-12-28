@@ -31,7 +31,14 @@ import type {
 
 export const SettingsPage: React.FC<{
   lang: Lang
-  currentUser: { id: string; username: string; email?: string; role: string; has_password?: boolean } | null
+  currentUser: {
+    id: string
+    username: string
+    email?: string
+    role: string
+    auth_provider?: string
+    has_password?: boolean
+  } | null
   hasPassword?: boolean
   activeSection: SettingsSection
   onSectionChange: (section: SettingsSection) => void
@@ -305,6 +312,7 @@ export const SettingsPage: React.FC<{
             <SecurityTab
               lang={lang}
               isAdmin={isAdmin}
+              authProvider={currentUser?.auth_provider}
               hasPassword={hasPassword}
               currentUserId={currentUser?.id || ''}
               users={users}

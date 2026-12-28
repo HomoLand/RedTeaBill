@@ -50,6 +50,11 @@ func TestSpaceshipDynadotAndRDAP(t *testing.T) {
 	if dom.Registrar != "Acme Registrar" || dom.ExpiresAt != "2028-03-15T12:00:00Z" {
 		t.Fatalf("unexpected rdap domain: %#v", dom)
 	}
+
+	// Reject path-traversal domain input
+	if _, err := rd.Lookup(ctx, "example.com/../../admin"); err == nil {
+		t.Fatal("expected invalid domain rejected")
+	}
 }
 
 func TestDynadotEscapingAndRedaction(t *testing.T) {

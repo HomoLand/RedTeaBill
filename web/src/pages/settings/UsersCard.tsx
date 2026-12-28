@@ -89,35 +89,24 @@ export const UsersCard: React.FC<UsersCardProps> = ({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setFormErr('')
+    const isLocal = form.auth_provider === 'local'
     if (!editing) {
       const uname = form.username.trim()
       if (!uname || /\s/.test(uname)) {
         setFormErr(t('settings.users.errUsernameReq'))
         return
       }
-      if (form.auth_provider === 'local' && form.password.length < 6) {
+      if (isLocal && (form.password.trim() === '' || form.password.length < 6)) {
         setFormErr(t('settings.users.errPasswordReq'))
         return
       }
-      if (form.password !== '' && form.password.trim() === '') {
-        setFormErr(t('settings.users.errPasswordEditMin'))
-        return
-      }
-      if (form.password.length > 0 && form.password.length < 6) {
-        setFormErr(t('settings.users.errPasswordEditMin'))
-        return
-      }
-    } else {
-      const requiresPassword = form.auth_provider === 'local' && !editing.has_password
-      if (requiresPassword && form.password.length < 6) {
+    } else if (isLocal) {
+      const requiresPassword = !editing.has_password
+      if (requiresPassword && (form.password.trim() === '' || form.password.length < 6)) {
         setFormErr(t('settings.users.errPasswordReq'))
         return
       }
-      if (form.password !== '' && form.password.trim() === '') {
-        setFormErr(t('settings.users.errPasswordEditMin'))
-        return
-      }
-      if (form.password.trim() !== '' && form.password.length < 6) {
+      if (form.password !== '' && (form.password.trim() === '' || form.password.length < 6)) {
         setFormErr(t('settings.users.errPasswordEditMin'))
         return
       }
@@ -132,7 +121,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
             email: form.email.trim(),
             role: form.role,
             auth_provider: form.auth_provider,
-            password: form.password,
+            ...(isLocal ? { password: form.password } : {}),
             enabled: form.enabled,
           }),
         })
@@ -144,7 +133,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
           auth_provider: form.auth_provider,
           enabled: form.enabled,
         }
-        if (form.password.trim() !== '') {
+        if (isLocal && form.password.trim() !== '') {
           payload.password = form.password
         }
         await api(`/api/v1/users/${editing.id}`, {
@@ -263,7 +252,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
                           </div>
                           <div className="text-[11px] text-[var(--text-muted)] truncate">
                             {u.email ||
-                              (u.has_password
+                              (u.auth_provider === 'local' && u.has_password
                                 ? t('settings.users.passwordSet')
                                 : t('settings.users.ssoOnly'))}
                           </div>
@@ -403,7 +392,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
                                 )}
                               </div>
                               <div className="text-[11px] text-[var(--text-muted)] truncate">
-                                {u.email || (u.has_password ? t('settings.users.passwordSet') : t('settings.users.ssoOnly'))}
+                                {u.email || (u.auth_provider === 'local' && u.has_password ? t('settings.users.passwordSet') : t('settings.users.ssoOnly'))}
                               </div>
                             </div>
                           </div>
@@ -572,13 +561,15 @@ export const UsersCard: React.FC<UsersCardProps> = ({
             <FormField label={t('settings.users.fieldProvider')}>
               <FluentSelect
                 value={form.auth_provider}
-                onChange={(val) =>
+                onChange={(val) => {
+                  const nextProvider =
+                    val === 'oidc' || val === 'sso_header' ? val : 'local'
                   setForm({
                     ...form,
-                    auth_provider:
-                      val === 'oidc' || val === 'sso_header' ? val : 'local',
+                    auth_provider: nextProvider,
+                    password: nextProvider === 'local' ? form.password : '',
                   })
-                }
+                }}
                 options={[
                   { value: 'local', label: t('settings.users.providerLocal') },
                   { value: 'oidc', label: t('settings.users.providerOidc') },
@@ -588,31 +579,38 @@ export const UsersCard: React.FC<UsersCardProps> = ({
             </FormField>
           </div>
 
-          <FormField
-            label={
-              editing
-                ? t('settings.users.fieldPasswordReset')
-                : t('settings.users.fieldPassword')
-            }
-            hint={
-              form.auth_provider !== 'local' && !editing
-                ? t('settings.users.fieldPasswordSsoHint')
-                : undefined
-            }
-          >
-            <input
-              type="password"
-              className="input !h-9 !min-h-0"
-              placeholder={t('settings.users.fieldPasswordPlaceholder')}
-              required={
-                form.auth_provider === 'local' && (!editing || !editing.has_password)
+          {form.auth_provider === 'local' ? (
+            <FormField
+              label={
+                editing
+                  ? t('settings.users.fieldPasswordReset')
+                  : t('settings.users.fieldPassword')
               }
-              minLength={form.password ? 6 : undefined}
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              autoComplete="new-password"
+            >
+              <input
+                type="password"
+                className="input !h-9 !min-h-0"
+                placeholder={t('settings.users.fieldPasswordPlaceholder')}
+                required={!editing || !editing.has_password}
+                minLength={form.password ? 6 : undefined}
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                autoComplete="new-password"
+              />
+            </FormField>
+          ) : editing && editing.auth_provider === 'local' ? (
+            <FluentInfoBar
+              intent="warning"
+              title={t('settings.users.switchToSsoWarnTitle')}
+              message={t('settings.users.switchToSsoWarnMsg')}
             />
-          </FormField>
+          ) : (
+            <FluentInfoBar
+              intent="info"
+              title={t('settings.users.ssoOnly')}
+              message={t('settings.users.ssoNoPasswordNote')}
+            />
+          )}
 
           <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
             <FluentToggle

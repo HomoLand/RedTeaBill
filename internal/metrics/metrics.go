@@ -162,8 +162,6 @@ type UserProvider struct {
 	BaseCur     func(context.Context, string) string
 	MonthlyBudg func(context.Context, string) float64
 	ElecStats   func(context.Context, string) (float64, float64)
-	ElecKWh30d  func(context.Context, string) float64
-	ElecCost30d func(context.Context, string) float64
 }
 
 // UserCollector implements prometheus.Collector exposing strictly low-cardinality
@@ -409,13 +407,6 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	elecCost := 0.0
 	if c.p.ElecStats != nil {
 		elecKWh, elecCost = c.p.ElecStats(ctx, uid)
-	} else {
-		if c.p.ElecKWh30d != nil {
-			elecKWh = c.p.ElecKWh30d(ctx, uid)
-		}
-		if c.p.ElecCost30d != nil {
-			elecCost = c.p.ElecCost30d(ctx, uid)
-		}
 	}
 	if ctx.Err() != nil {
 		return

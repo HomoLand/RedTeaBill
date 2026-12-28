@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,8 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
+
+var aliyunRegionRe = regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
 
 type Collector struct {
 	Client         *http.Client
@@ -97,6 +100,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 	}
 	var balResp struct {
 		Success bool   `json:"Success"`
+		Code    string `json:"Code"`
 		Message string `json:"Message"`
 		Data    struct {
 			AvailableAmount     string `json:"AvailableAmount"`
@@ -106,6 +110,9 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 	}
 	if err := json.Unmarshal(balRaw, &balResp); err != nil {
 		return nil, err
+	}
+	if !balResp.Success && (balResp.Message != "" || balResp.Code != "") {
+		return nil, fmt.Errorf("aliyun QueryAccountBalance failed (%s): %s", balResp.Code, balResp.Message)
 	}
 	if balResp.Data.Currency != "" {
 		res.Currency = balResp.Data.Currency
@@ -191,74 +198,85 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 			}
 			sort.Slice(res.Services, func(i, j int) bool { return res.Services[i].Amount > res.Services[j].Amount })
 		}
+	} else {
+		warnings = append(warnings, "bill_overview: "+err.Error())
 	}
 
 	// 3. Optional Resource Package / CDT remaining traffic
 	pkgNameByID := map[string]string{}
 	if collector.CfgBool(cfg, "include_traffic_packages", true) {
-		pkgRaw, err := c.callRPC(ctx, endpoint, ak, sk, "QueryResourcePackageInstances", map[string]string{
-			"PageNum":  "1",
-			"PageSize": "50",
-		}, now)
-		if err == nil {
-			type aliyunPkgInst struct {
-				InstanceID      string `json:"InstanceId"`
-				PackageType     string `json:"PackageType"`
-				Remark          string `json:"Remark"`
-				Status          string `json:"Status"`
-				ExpiryTime      string `json:"ExpiryTime"`
-				TotalAmount     string `json:"TotalAmount"`
-				RemainingAmount string `json:"RemainingAmount"`
-				TotalAmountUnit string `json:"TotalAmountUnit"`
+		type aliyunPkgInst struct {
+			InstanceID      string `json:"InstanceId"`
+			PackageType     string `json:"PackageType"`
+			Remark          string `json:"Remark"`
+			Status          string `json:"Status"`
+			ExpiryTime      string `json:"ExpiryTime"`
+			TotalAmount     string `json:"TotalAmount"`
+			RemainingAmount string `json:"RemainingAmount"`
+			TotalAmountUnit string `json:"TotalAmountUnit"`
+		}
+		for page := 1; page <= 5; page++ {
+			pkgRaw, err := c.callRPC(ctx, endpoint, ak, sk, "QueryResourcePackageInstances", map[string]string{
+				"PageNum":  strconv.Itoa(page),
+				"PageSize": "50",
+			}, now)
+			if err != nil {
+				if page == 1 {
+					warnings = append(warnings, "resource_packages: "+err.Error())
+				}
+				break
 			}
 			var pkgResp struct {
 				Data struct {
-					Instance  []aliyunPkgInst `json:"Instance"`
-					Instances struct {
+					TotalCount int             `json:"TotalCount"`
+					Instance   []aliyunPkgInst `json:"Instance"`
+					Instances  struct {
 						Instance []aliyunPkgInst `json:"Instance"`
 					} `json:"Instances"`
 				} `json:"Data"`
 			}
-			if json.Unmarshal(pkgRaw, &pkgResp) == nil {
-				items := pkgResp.Data.Instances.Instance
-				if len(items) == 0 {
-					items = pkgResp.Data.Instance
-				}
-				for _, inst := range items {
-					if id := strings.TrimSpace(inst.InstanceID); id != "" {
-						if remark := strings.TrimSpace(inst.Remark); remark != "" {
-							pkgNameByID[id] = remark
-						}
-					}
-					if strings.EqualFold(strings.TrimSpace(inst.Status), "Expired") {
-						continue
-					}
-					if collector.IsExpiredBeyondGrace(inst.ExpiryTime, now, 0) {
-						continue
-					}
-					if !isAliyunTrafficPackage(inst.PackageType, inst.Remark) {
-						continue
-					}
-					unit := strings.ToUpper(strings.TrimSpace(inst.TotalAmountUnit))
-					tot, _ := strconv.ParseFloat(inst.TotalAmount, 64)
-					rem, _ := strconv.ParseFloat(inst.RemainingAmount, 64)
-					switch unit {
-					case "TB":
-						tot *= 1024
-						rem *= 1024
-					case "MB", "MIB":
-						tot /= 1024
-						rem /= 1024
-					case "GB", "GIB":
-					default:
-						continue
-					}
-					res.TrafficTotalGB += tot
-					res.TrafficRemainingGB += rem
-				}
+			if json.Unmarshal(pkgRaw, &pkgResp) != nil {
+				break
 			}
-		} else {
-			warnings = append(warnings, "resource_packages: "+err.Error())
+			items := pkgResp.Data.Instances.Instance
+			if len(items) == 0 {
+				items = pkgResp.Data.Instance
+			}
+			for _, inst := range items {
+				if id := strings.TrimSpace(inst.InstanceID); id != "" {
+					if remark := strings.TrimSpace(inst.Remark); remark != "" {
+						pkgNameByID[id] = remark
+					}
+				}
+				if strings.EqualFold(strings.TrimSpace(inst.Status), "Expired") {
+					continue
+				}
+				if collector.IsExpiredBeyondGrace(inst.ExpiryTime, now, 0) {
+					continue
+				}
+				if !isAliyunTrafficPackage(inst.PackageType, inst.Remark) {
+					continue
+				}
+				unit := strings.ToUpper(strings.TrimSpace(inst.TotalAmountUnit))
+				tot, _ := strconv.ParseFloat(inst.TotalAmount, 64)
+				rem, _ := strconv.ParseFloat(inst.RemainingAmount, 64)
+				switch unit {
+				case "TB":
+					tot *= 1024
+					rem *= 1024
+				case "MB", "MIB":
+					tot /= 1024
+					rem /= 1024
+				case "GB", "GIB":
+				default:
+					continue
+				}
+				res.TrafficTotalGB += tot
+				res.TrafficRemainingGB += rem
+			}
+			if len(items) < 50 || (pkgResp.Data.TotalCount > 0 && page*50 >= pkgResp.Data.TotalCount) {
+				break
+			}
 		}
 	}
 
@@ -269,37 +287,46 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		if domEndpoint == "" {
 			domEndpoint = "https://domain.aliyuncs.com/"
 		}
-		domRaw, err := c.callRPCVersion(ctx, domEndpoint, "2018-01-29", ak, sk, "QueryDomainList", map[string]string{
-			"PageNum":  "1",
-			"PageSize": "50",
-		}, now)
-		if err == nil {
+		for page := 1; page <= 10; page++ {
+			domRaw, err := c.callRPCVersion(ctx, domEndpoint, "2018-01-29", ak, sk, "QueryDomainList", map[string]string{
+				"PageNum":  strconv.Itoa(page),
+				"PageSize": "50",
+			}, now)
+			if err != nil {
+				if page == 1 {
+					warnings = append(warnings, "domains: "+err.Error())
+				}
+				break
+			}
 			var domResp struct {
-				Data struct {
+				TotalItemNum int `json:"TotalItemNum"`
+				Data         struct {
 					Domain []struct {
 						DomainName     string `json:"DomainName"`
 						ExpirationDate string `json:"ExpirationDate"`
 					} `json:"Domain"`
 				} `json:"Data"`
 			}
-			if json.Unmarshal(domRaw, &domResp) == nil {
-				for _, d := range domResp.Data.Domain {
-					if d.DomainName == "" {
-						continue
-					}
-					exp := d.ExpirationDate
-					if len(exp) >= 10 && !strings.Contains(exp, "T") {
-						exp = exp[:10] + "T00:00:00Z"
-					}
-					domains = append(domains, collector.DomainItem{
-						Domain:    strings.ToLower(d.DomainName),
-						Registrar: "aliyun",
-						ExpiresAt: exp,
-					})
-				}
+			if json.Unmarshal(domRaw, &domResp) != nil {
+				break
 			}
-		} else {
-			warnings = append(warnings, "domains: "+err.Error())
+			for _, d := range domResp.Data.Domain {
+				if d.DomainName == "" {
+					continue
+				}
+				exp := d.ExpirationDate
+				if len(exp) >= 10 && !strings.Contains(exp, "T") {
+					exp = exp[:10] + "T00:00:00Z"
+				}
+				domains = append(domains, collector.DomainItem{
+					Domain:    strings.ToLower(d.DomainName),
+					Registrar: "aliyun",
+					ExpiresAt: exp,
+				})
+			}
+			if len(domResp.Data.Domain) < 50 || (domResp.TotalItemNum > 0 && page*50 >= domResp.TotalItemNum) {
+				break
+			}
 		}
 	}
 
@@ -447,7 +474,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				}
 				for id, amt := range billAmtByID {
 					if idx, ok := instSubIdx[id]; ok && syncedSubs[idx].Amount == 0 && amt > 0 {
-						syncedSubs[idx].Amount = math.Round(amt*100) / 100
+						syncedSubs[idx].Amount = collector.Round2(amt)
 					}
 				}
 			}
@@ -465,41 +492,52 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		}
 		sort.Strings(regs)
 		for _, reg := range regs {
-			idsJSON, _ := json.Marshal(ecsRegionIDs[reg])
+			if !aliyunRegionRe.MatchString(reg) {
+				warnings = append(warnings, "ecs("+reg+"): invalid region")
+				continue
+			}
 			ecsEP := c.ECSEndpoint
 			if ecsEP == "" {
 				ecsEP = fmt.Sprintf("https://ecs.%s.aliyuncs.com/", reg)
 			}
-			ecsRaw, err := c.callRPCVersion(ctx, ecsEP, "2014-05-26", ak, sk, "DescribeInstances", map[string]string{
-				"RegionId":    reg,
-				"InstanceIds": string(idsJSON),
-				"PageSize":    "100",
-			}, now)
-			if err != nil {
-				warnings = append(warnings, "ecs("+reg+"): "+err.Error())
-				continue
-			}
-			var ecsResp struct {
-				Instances struct {
-					Instance []struct {
-						InstanceID   string `json:"InstanceId"`
-						InstanceName string `json:"InstanceName"`
-						HostName     string `json:"HostName"`
-					} `json:"Instance"`
-				} `json:"Instances"`
-			}
-			if json.Unmarshal(ecsRaw, &ecsResp) == nil {
-				for _, inst := range ecsResp.Instances.Instance {
-					id := strings.TrimSpace(inst.InstanceID)
-					if id == "" {
-						continue
-					}
-					n := strings.TrimSpace(inst.InstanceName)
-					if n == "" {
-						n = strings.TrimSpace(inst.HostName)
-					}
-					if n != "" {
-						ecsNames[id] = n
+			allIDs := ecsRegionIDs[reg]
+			for start := 0; start < len(allIDs); start += 100 {
+				end := start + 100
+				if end > len(allIDs) {
+					end = len(allIDs)
+				}
+				idsJSON, _ := json.Marshal(allIDs[start:end])
+				ecsRaw, err := c.callRPCVersion(ctx, ecsEP, "2014-05-26", ak, sk, "DescribeInstances", map[string]string{
+					"RegionId":    reg,
+					"InstanceIds": string(idsJSON),
+					"PageSize":    "100",
+				}, now)
+				if err != nil {
+					warnings = append(warnings, "ecs("+reg+"): "+err.Error())
+					break
+				}
+				var ecsResp struct {
+					Instances struct {
+						Instance []struct {
+							InstanceID   string `json:"InstanceId"`
+							InstanceName string `json:"InstanceName"`
+							HostName     string `json:"HostName"`
+						} `json:"Instance"`
+					} `json:"Instances"`
+				}
+				if json.Unmarshal(ecsRaw, &ecsResp) == nil {
+					for _, inst := range ecsResp.Instances.Instance {
+						id := strings.TrimSpace(inst.InstanceID)
+						if id == "" {
+							continue
+						}
+						n := strings.TrimSpace(inst.InstanceName)
+						if n == "" {
+							n = strings.TrimSpace(inst.HostName)
+						}
+						if n != "" {
+							ecsNames[id] = n
+						}
 					}
 				}
 			}
@@ -527,6 +565,10 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		seenSWAS := map[string]bool{}
 		swasSuccessRegions := 0
 		for _, reg := range swasRegions {
+			if !aliyunRegionRe.MatchString(reg) {
+				warnings = append(warnings, "swas("+reg+"): invalid region")
+				continue
+			}
 			swasEP := c.SWASEndpoint
 			if swasEP == "" {
 				swasEP = fmt.Sprintf("https://swas.%s.aliyuncs.com/", reg)
@@ -623,7 +665,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					expDate = inst.ExpiredTime[:10]
 				}
 				quotaGB := inst.ResourceSpec.Flow
-				usedGB := math.Round(usageByID[id]*100) / 100
+				usedGB := collector.Round2(usageByID[id])
 				displayName := swasNames[id]
 				if displayName == "" {
 					displayName = bssNames[id]
@@ -635,7 +677,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					ServerID:    id,
 					ServerName:  displayName,
 					UsedGB:      usedGB,
-					QuotaGB:     math.Round(quotaGB*100) / 100, // 0 means unlimited / bandwidth-billed
+					QuotaGB:     collector.Round2(quotaGB), // 0 means unlimited / bandwidth-billed
 					TrafficMode: "both",
 					PeriodStart: pStart,
 					PeriodEnd:   pEnd,
@@ -647,7 +689,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				if idx, ok := instSubIdx[id]; ok {
 					syncedSubs[idx].Category = "vps"
 					if quotaGB > 0 {
-						syncedSubs[idx].TrafficQuotaGB = math.Round(quotaGB*100) / 100
+						syncedSubs[idx].TrafficQuotaGB = collector.Round2(quotaGB)
 					}
 					if resetDay > 0 {
 						syncedSubs[idx].TrafficResetDay = resetDay
@@ -669,7 +711,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 						Currency:        res.Currency,
 						NextRenewalDate: expDate,
 						LinkedEntity:    id,
-						TrafficQuotaGB:  math.Round(quotaGB*100) / 100,
+						TrafficQuotaGB:  collector.Round2(quotaGB),
 						TrafficResetDay: resetDay,
 					})
 				}
@@ -841,12 +883,12 @@ func (c *Collector) callRPCVersion(ctx context.Context, endpoint, version, ak, s
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), ak, sk))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), ak, sk), 300))
 	}
 	return raw, nil
 }

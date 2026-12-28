@@ -4,7 +4,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   // InfrastructurePage
   'infra.loadFailed': 'Failed to load usage & quota data',
   'infra.rdapDone': 'RDAP sync completed',
-  'infra.rdapFailed': 'RDAP sync failed',
   'infra.promSynced': 'Prometheus metrics synced',
   'infra.promSyncFailed': 'Prometheus sync failed',
   'infra.syncDone': 'Sync complete ({count} succeeded)',
@@ -135,7 +134,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.domains.title': 'Domains & RDAP Expiry',
   'infra.domains.subtitle':
     'Domain expiries and auto-renew status across registrars, Cloudflare, and RDAP.',
-  'infra.domains.runCheck': 'Run RDAP Check',
   'infra.domains.syncBtn': 'Sync Domains',
   'infra.domains.emptyTitle': 'No domains found',
   'infra.domains.emptyDesc':
@@ -582,15 +580,19 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.security.pwNewPlaceholder': 'At least 6 characters',
   'settings.security.pwUpdateBtn': 'Update Password',
   'settings.security.pwSetTitle': 'Set Password',
-  'settings.security.pwSetSubtitle': 'Enables local username/password sign-in alongside SSO.',
+  'settings.security.pwSetSubtitle': 'Set a sign-in password for this local account.',
   'settings.security.pwSetBtn': 'Set Password',
+  'settings.security.pwManagedBySsoTitle': 'Managed by SSO',
+  'settings.security.pwManagedBySsoDesc':
+    'This account signs in via external SSO and cannot set or use a local password.',
   'settings.security.tokensTitle': 'API Tokens & Metrics',
   'settings.security.tokensSubtitle':
-    'For REST API calls and scraping your isolated /api/v1/metrics.',
+    'For REST API calls and scraping /api/v1/metrics (Personal API Token required — cookies & proxy headers return 401).',
   'settings.security.openApiDocs': 'API Docs',
+  'settings.security.copyEndpoint': 'Copy endpoint URL',
   'settings.security.userMetricsSnippetTitle': '/api/v1/metrics Scrape Config',
   'settings.security.userMetricsSnippetHint':
-    'Use an rtb_ token from above to scrape strictly your own billing & quota metrics.',
+    'Strictly requires an rtb_ Personal API Token (Authorization: Bearer rtb_... or X-API-Key). Session cookies and ForwardAuth headers return 401.',
   'settings.security.newTokLabel': 'Token Name',
   'settings.security.newTokPlaceholder': 'e.g. Grafana / Prometheus',
   'settings.security.issuedTitle': 'Token Created (shown once)',
@@ -634,7 +636,10 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.users.fieldPassword': 'Password',
   'settings.users.fieldPasswordReset': 'Reset Password (leave blank to keep)',
   'settings.users.fieldPasswordPlaceholder': 'At least 6 characters',
-  'settings.users.fieldPasswordSsoHint': 'Optional for SSO users; leave blank for SSO-only login.',
+  'settings.users.ssoNoPasswordNote': 'SSO accounts authenticate exclusively via the external identity provider and have no local password.',
+  'settings.users.switchToSsoWarnTitle': 'Switching to SSO',
+  'settings.users.switchToSsoWarnMsg':
+    'Saving will clear this user’s local password and revoke all active sessions. They will only be able to sign in via SSO.',
   'settings.users.fieldEnabled': 'Account Enabled',
   'settings.users.fieldEnabledDesc': 'Disabling revokes all active sessions and blocks local, SSO, and API token access.',
   'settings.users.enableBtn': 'Enable',

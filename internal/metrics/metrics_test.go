@@ -173,8 +173,7 @@ func TestUserMetricsIsolationAndNoSecretLeak(t *testing.T) {
 		FX:          fx,
 		BaseCur:     func(context.Context, string) string { return "CNY" },
 		MonthlyBudg: func(context.Context, string) float64 { return 500 },
-		ElecKWh30d:  func(context.Context, string) float64 { return 180 },
-		ElecCost30d: func(context.Context, string) float64 { return 95.4 },
+		ElecStats:   func(context.Context, string) (float64, float64) { return 180, 95.4 },
 	}
 
 	scrape := func(uid string) string {
@@ -281,9 +280,8 @@ func TestUserCollectorDefensiveGuardsAndElecStats(t *testing.T) {
 		UserID: u.ID, SourceID: "cs2", Provider: "aws", AccountName: "AWS", Balance: 10, MTDSpend: 5, Currency: "USD",
 	})
 
-	// 2. Nil FX must not panic and ElecStats must be called once (preferred over ElecKWh30d/ElecCost30d)
+	// 2. Nil FX must not panic and ElecStats must be called once
 	elecStatsCalls := 0
-	fallbackCalls := 0
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(NewUserCollector(ctx, &UserProvider{
 		Store: store,
@@ -295,14 +293,6 @@ func TestUserCollectorDefensiveGuardsAndElecStats(t *testing.T) {
 			elecStatsCalls++
 			return 120, 60
 		},
-		ElecKWh30d: func(context.Context, string) float64 {
-			fallbackCalls++
-			return 999
-		},
-		ElecCost30d: func(context.Context, string) float64 {
-			fallbackCalls++
-			return 999
-		},
 	}, u.ID))
 	w := httptest.NewRecorder()
 	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
@@ -310,8 +300,8 @@ func TestUserCollectorDefensiveGuardsAndElecStats(t *testing.T) {
 		t.Fatalf("expected 200 with nil FX, got %d", w.Code)
 	}
 	body := w.Body.String()
-	if elecStatsCalls != 1 || fallbackCalls != 0 {
-		t.Fatalf("expected ElecStats called once and fallbacks 0, got elecStats=%d fallback=%d", elecStatsCalls, fallbackCalls)
+	if elecStatsCalls != 1 {
+		t.Fatalf("expected ElecStats called once, got elecStats=%d", elecStatsCalls)
 	}
 	// Native CNY total: 50 (sub) + 25 (cloud) + 60 (elec) = 135; USD entries skipped cleanly without FX
 	for _, want := range []string{

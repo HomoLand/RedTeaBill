@@ -61,9 +61,10 @@ func (d *DigitalOcean) Collect(ctx context.Context, cfg map[string]any, secrets 
 	}
 	mtd, _ := strconv.ParseFloat(resp.MonthToDateUsage, 64)
 	bal, _ := strconv.ParseFloat(resp.AccountBalance, 64)
-	// DigitalOcean returns negative account_balance for credit balances.
-	if bal < 0 {
-		bal = -bal
+	// DigitalOcean returns negative account_balance for credit and positive for amount owed.
+	bal = -bal
+	if bal == 0 {
+		bal = 0
 	}
 	var syncedSubs []collector.SyncedSubscription
 	var warnings []string
@@ -154,9 +155,10 @@ func (v *Vultr) Collect(ctx context.Context, cfg map[string]any, secrets map[str
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
 	}
-	bal := resp.Account.Balance
-	if bal < 0 {
-		bal = -bal
+	// Vultr returns negative balance for credit and positive for amount owed.
+	bal := -resp.Account.Balance
+	if bal == 0 {
+		bal = 0
 	}
 	var syncedSubs []collector.SyncedSubscription
 	var warnings []string
@@ -245,9 +247,10 @@ func (l *Linode) Collect(ctx context.Context, cfg map[string]any, secrets map[st
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
 	}
-	bal := resp.Balance
-	if bal < 0 {
-		bal = -bal
+	// Linode returns negative balance for credit and positive for amount owed.
+	bal := -resp.Balance
+	if bal == 0 {
+		bal = 0
 	}
 	var syncedSubs []collector.SyncedSubscription
 	var warnings []string
@@ -362,11 +365,16 @@ func (h *Hetzner) Collect(ctx context.Context, cfg map[string]any, secrets map[s
 		loc := s.Datacenter.Location.Name
 		var price float64
 		for _, p := range s.ServerType.Prices {
-			if p.Location == loc || price == 0 {
-				v, _ := strconv.ParseFloat(p.PriceMonthly.Gross, 64)
-				if v > 0 {
-					price = v
-				}
+			v, _ := strconv.ParseFloat(p.PriceMonthly.Gross, 64)
+			if v <= 0 {
+				continue
+			}
+			if p.Location == loc {
+				price = v
+				break
+			}
+			if price == 0 {
+				price = v
 			}
 		}
 		total += price
@@ -438,12 +446,12 @@ func bearerGet(ctx context.Context, client *http.Client, url, token string) ([]b
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), token), 300))
 	}
 	return raw, nil
 }

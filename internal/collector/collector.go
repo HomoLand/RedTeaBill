@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -306,4 +308,34 @@ func IsTerminalInstanceStatus(status string) bool {
 	default:
 		return false
 	}
+}
+
+// Round2 rounds a float64 to 2 decimal places.
+func Round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+// Truncate trims s to at most n runes, appending "..." when truncated.
+func Truncate(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
+}
+
+// RedactSecrets masks secrets of length >= 4 (raw and URL-escaped) with "***".
+func RedactSecrets(msg string, secrets ...string) string {
+	out := msg
+	for _, s := range secrets {
+		if len(s) < 4 {
+			continue
+		}
+		out = strings.ReplaceAll(out, s, "***")
+		out = strings.ReplaceAll(out, url.QueryEscape(s), "***")
+	}
+	return out
 }

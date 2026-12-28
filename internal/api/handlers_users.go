@@ -131,8 +131,13 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var pwHash string
-	if provider == "local" || strings.TrimSpace(req.Password) != "" {
-		if provider == "local" && strings.TrimSpace(req.Password) == "" {
+	if provider != "local" {
+		if req.Password != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "SSO accounts cannot have a local password"})
+			return
+		}
+	} else {
+		if strings.TrimSpace(req.Password) == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password is required for local accounts"})
 			return
 		}
@@ -246,6 +251,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	target.Role = newRole
 	target.Enabled = newEnabled
 
+	prevProvider := target.AuthProvider
 	if req.AuthProvider != nil {
 		prov, ok := normalizeAuthProvider(*req.AuthProvider)
 		if !ok {
@@ -255,7 +261,11 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		target.AuthProvider = prov
 	}
 	var newPwHash string
-	if req.Password != nil && strings.TrimSpace(*req.Password) != "" {
+	if req.Password != nil && *req.Password != "" {
+		if target.AuthProvider != "local" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "SSO accounts cannot have a local password"})
+			return
+		}
 		hash, err := auth.HashPassword(*req.Password)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -267,6 +277,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password is required when switching to local auth"})
 		return
 	}
+	switchedToSSO := prevProvider == "local" && target.AuthProvider != "local"
 	if err := s.Store.UpdateUser(ctx, target); err != nil {
 		if isUniqueConstraintError(err) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "email already in use"})
@@ -275,7 +286,16 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "update user failed", err)
 		return
 	}
-	if newPwHash != "" {
+	if switchedToSSO {
+		if err := s.Store.UpdateUserPassword(ctx, target.ID, ""); err != nil {
+			writeInternalError(w, "clear user password failed", err)
+			return
+		}
+		target.PasswordHash = ""
+		if err := s.Store.DeleteUserSessions(ctx, target.ID); err != nil {
+			slog.Warn("revoke user sessions after switching to SSO failed", "user_id", target.ID, "err", err)
+		}
+	} else if newPwHash != "" {
 		if err := s.Store.UpdateUserPassword(ctx, target.ID, newPwHash); err != nil {
 			writeInternalError(w, "update user password failed", err)
 			return

@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/HomoLand/RedTeaBill/internal/collector"
+	"github.com/HomoLand/RedTeaBill/internal/notify"
 )
+
+var safeDomainRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
 
 // FallbackRDAPServers maps common TLDs to their authoritative RDAP servers.
 var FallbackRDAPServers = map[string]string{
@@ -96,16 +101,19 @@ func (r *RDAP) Collect(ctx context.Context, cfg map[string]any, _ map[string]str
 // Lookup resolves a single domain via IANA RDAP bootstrap and parses RFC 7480 JSON.
 func (r *RDAP) Lookup(ctx context.Context, domain string) (*collector.DomainItem, error) {
 	d := strings.ToLower(strings.TrimSpace(domain))
-	parts := strings.Split(d, ".")
-	if len(parts) < 2 {
+	if !safeDomainRe.MatchString(d) {
 		return nil, fmt.Errorf("invalid domain %q", domain)
 	}
+	parts := strings.Split(d, ".")
 	tld := parts[len(parts)-1]
 	server := r.serverForTLD(ctx, tld)
 	if server == "" {
 		server = "https://rdap.org"
 	}
-	endpoint := strings.TrimRight(server, "/") + "/domain/" + d
+	if err := notify.ValidateHTTPURL(server); err != nil {
+		return nil, fmt.Errorf("invalid rdap server %q: %w", server, err)
+	}
+	endpoint := strings.TrimRight(server, "/") + "/domain/" + url.PathEscape(d)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -220,7 +228,7 @@ func (r *RDAP) loadBootstrap(ctx context.Context) {
 	var bs struct {
 		Services [][][]string `json:"services"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&bs) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&bs) != nil {
 		return
 	}
 	r.mu.Lock()
@@ -229,9 +237,12 @@ func (r *RDAP) loadBootstrap(ctx context.Context) {
 		if len(svc) < 2 || len(svc[1]) == 0 {
 			continue
 		}
-		url := svc[1][0]
+		srvURL := strings.TrimSpace(svc[1][0])
+		if err := notify.ValidateHTTPURL(srvURL); err != nil {
+			continue
+		}
 		for _, tld := range svc[0] {
-			r.tldServers[strings.ToLower(tld)] = url
+			r.tldServers[strings.ToLower(tld)] = srvURL
 		}
 	}
 	r.loadedAt = time.Now()
@@ -251,7 +262,7 @@ func splitDomains(raw string) []string {
 	seen := map[string]bool{}
 	for _, p := range parts {
 		d := strings.ToLower(strings.TrimSpace(p))
-		if d == "" || !strings.Contains(d, ".") || seen[d] {
+		if d == "" || !safeDomainRe.MatchString(d) || seen[d] {
 			continue
 		}
 		seen[d] = true

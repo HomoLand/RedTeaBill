@@ -38,6 +38,19 @@ func TestTieredElectricityTariff(t *testing.T) {
 	if c, _ := CalculateElectricityCost(100, flat); math.Abs(c-55) > 1e-6 {
 		t.Fatalf("flat 100 kWh want 55, got %f", c)
 	}
+
+	// Duplicate bounded tier skipped instead of acting as unbounded
+	dup := ElectricityTariff{
+		Mode: "tiered",
+		Tiers: []TariffTier{
+			{UpToKWh: 200, Rate: 0.50},
+			{UpToKWh: 200, Rate: 9.99},
+			{UpToKWh: 0, Rate: 0.80},
+		},
+	}
+	if cost, _ := CalculateElectricityCost(250, dup); math.Abs(cost-140) > 1e-6 {
+		t.Fatalf("duplicate tier want 140 (200*0.5+50*0.8), got %f", cost)
+	}
 }
 
 func TestAnnualTieredElectricityTariff(t *testing.T) {

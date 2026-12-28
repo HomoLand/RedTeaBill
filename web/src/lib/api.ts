@@ -100,10 +100,6 @@ export function localMonthISO(d: Date = new Date()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`
 }
 
-export function formatCloudVendor(vendor?: string, lang: Lang = 'zh'): string {
-  return formatVendor(vendor, lang)
-}
-
 export function safeJsonParse<T>(raw: string | undefined | null, fallback: T): T {
   if (!raw) return fallback
   try {

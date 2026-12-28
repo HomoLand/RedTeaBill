@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,8 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 )
+
+var awsRegionRe = regexp.MustCompile(`^[a-z0-9-]+$`)
 
 type Collector struct {
 	Client             *http.Client
@@ -67,7 +70,10 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 	if ak == "" || sk == "" {
 		return nil, fmt.Errorf("aws access_key_id and secret_access_key are required")
 	}
-	region := collector.CfgString(cfg, "region", "us-east-1")
+	region := strings.ToLower(collector.CfgString(cfg, "region", "us-east-1"))
+	if !awsRegionRe.MatchString(region) {
+		return nil, fmt.Errorf("invalid aws region %q", region)
+	}
 	useCE := collector.CfgBool(cfg, "enable_cost_explorer", false)
 	now := time.Now().UTC()
 
@@ -147,12 +153,12 @@ func (c *Collector) fetchCloudWatchEstimatedCharges(ctx context.Context, ak, sk,
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), ak, sk, tok))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 300))
+		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), ak, sk, tok), 300))
 	}
 	var parsed struct {
 		Datapoints []struct {
@@ -165,11 +171,13 @@ func (c *Collector) fetchCloudWatchEstimatedCharges(ctx context.Context, ak, sk,
 	}
 	var latest float64
 	var latestTime time.Time
+	hasDatapoint := false
 	for _, dp := range parsed.Datapoints {
 		t, _ := time.Parse(time.RFC3339, dp.Timestamp)
-		if latestTime.IsZero() || t.After(latestTime) || dp.Maximum > latest {
+		if !hasDatapoint || t.After(latestTime) || (t.Equal(latestTime) && dp.Maximum > latest) {
 			latest = dp.Maximum
 			latestTime = t
+			hasDatapoint = true
 		}
 	}
 	return latest, nil
@@ -185,79 +193,91 @@ func (c *Collector) fetchCostExplorer(ctx context.Context, ak, sk, tok, region s
 	if end == start {
 		end = now.AddDate(0, 0, 1).Format("2006-01-02")
 	}
-	payload := map[string]any{
-		"TimePeriod":  map[string]string{"Start": start, "End": end},
-		"Granularity": "MONTHLY",
-		"Metrics":     []string{"UnblendedCost"},
-		"GroupBy": []map[string]string{
-			{"Type": "DIMENSION", "Key": "SERVICE"},
-			{"Type": "DIMENSION", "Key": "RECORD_TYPE"},
-		},
-	}
-	body, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-amz-json-1.1")
-	req.Header.Set("X-Amz-Target", "AWSInsightsIndexService.GetCostAndUsage")
-	SignV4(req, body, ak, sk, tok, "us-east-1", "ce", now)
-
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode >= 400 {
-		return 0, 0, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 300))
-	}
-	var ceResp struct {
-		ResultsByTime []struct {
-			Groups []struct {
-				Keys    []string `json:"Keys"`
-				Metrics map[string]struct {
-					Amount string `json:"Amount"`
-					Unit   string `json:"Unit"`
-				} `json:"Metrics"`
-			} `json:"Groups"`
-		} `json:"ResultsByTime"`
-	}
-	if err := json.Unmarshal(raw, &ceResp); err != nil {
-		return 0, 0, nil, err
-	}
 	var netTotal, creditsApplied float64
 	bySvc := map[string]float64{}
 	svcUnit := map[string]string{}
-	for _, r := range ceResp.ResultsByTime {
-		for _, g := range r.Groups {
-			m := g.Metrics["UnblendedCost"]
-			amt, _ := strconv.ParseFloat(m.Amount, 64)
-			if amt == 0 {
-				continue
-			}
-			svc := "Unknown"
-			if len(g.Keys) > 0 {
-				svc = g.Keys[0]
-			}
-			recordType := ""
-			if len(g.Keys) > 1 {
-				recordType = g.Keys[1]
-			}
-			unit := m.Unit
-			if unit == "" {
-				unit = "USD"
-			}
-			netTotal += amt
-			if strings.EqualFold(recordType, "Credit") {
-				creditsApplied += math.Abs(amt)
-				continue
-			}
-			if amt > 0 {
-				bySvc[svc] += amt
-				svcUnit[svc] = unit
+	nextPageToken := ""
+	for page := 0; page < 10; page++ {
+		payload := map[string]any{
+			"TimePeriod":  map[string]string{"Start": start, "End": end},
+			"Granularity": "MONTHLY",
+			"Metrics":     []string{"UnblendedCost"},
+			"GroupBy": []map[string]string{
+				{"Type": "DIMENSION", "Key": "SERVICE"},
+				{"Type": "DIMENSION", "Key": "RECORD_TYPE"},
+			},
+		}
+		if nextPageToken != "" {
+			payload["NextPageToken"] = nextPageToken
+		}
+		body, _ := json.Marshal(payload)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return 0, 0, nil, err
+		}
+		req.Header.Set("Content-Type", "application/x-amz-json-1.1")
+		req.Header.Set("X-Amz-Target", "AWSInsightsIndexService.GetCostAndUsage")
+		SignV4(req, body, ak, sk, tok, "us-east-1", "ce", now)
+
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			return 0, 0, nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), ak, sk, tok))
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return 0, 0, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), ak, sk, tok), 300))
+		}
+		var ceResp struct {
+			NextPageToken string `json:"NextPageToken"`
+			ResultsByTime []struct {
+				Groups []struct {
+					Keys    []string `json:"Keys"`
+					Metrics map[string]struct {
+						Amount string `json:"Amount"`
+						Unit   string `json:"Unit"`
+					} `json:"Metrics"`
+				} `json:"Groups"`
+			} `json:"ResultsByTime"`
+		}
+		if err := json.Unmarshal(raw, &ceResp); err != nil {
+			return 0, 0, nil, err
+		}
+		for _, r := range ceResp.ResultsByTime {
+			for _, g := range r.Groups {
+				m := g.Metrics["UnblendedCost"]
+				amt, _ := strconv.ParseFloat(m.Amount, 64)
+				if amt == 0 {
+					continue
+				}
+				svc := "Unknown"
+				if len(g.Keys) > 0 {
+					svc = g.Keys[0]
+				}
+				recordType := ""
+				if len(g.Keys) > 1 {
+					recordType = g.Keys[1]
+				}
+				unit := m.Unit
+				if unit == "" {
+					unit = "USD"
+				}
+				netTotal += amt
+				if strings.EqualFold(recordType, "Credit") {
+					creditsApplied += math.Abs(amt)
+					continue
+				}
+				if amt > 0 {
+					bySvc[svc] += amt
+					svcUnit[svc] = unit
+				}
 			}
 		}
+		nt := strings.TrimSpace(ceResp.NextPageToken)
+		if nt == "" || nt == nextPageToken {
+			break
+		}
+		nextPageToken = nt
 	}
 	var services []db.CloudServiceCost
 	for svc, amt := range bySvc {
@@ -272,49 +292,62 @@ func (c *Collector) fetchRoute53Domains(ctx context.Context, ak, sk, tok string,
 	if endpoint == "" {
 		endpoint = "https://route53domains.us-east-1.amazonaws.com/"
 	}
-	body := []byte(`{}`)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-amz-json-1.1")
-	req.Header.Set("X-Amz-Target", "Route53Domains_v20140515.ListDomains")
-	SignV4(req, body, ak, sk, tok, "us-east-1", "route53domains", now)
-
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 300))
-	}
-	var parsed struct {
-		Domains []struct {
-			DomainName string  `json:"DomainName"`
-			AutoRenew  bool    `json:"AutoRenew"`
-			Expiry     float64 `json:"Expiry"`
-		} `json:"Domains"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, err
-	}
 	var out []collector.DomainItem
-	for _, d := range parsed.Domains {
-		if d.DomainName == "" {
-			continue
+	marker := ""
+	for page := 0; page < 10; page++ {
+		payload := map[string]any{"MaxItems": 100}
+		if marker != "" {
+			payload["Marker"] = marker
 		}
-		exp := ""
-		if d.Expiry > 0 {
-			exp = time.Unix(int64(d.Expiry), 0).UTC().Format(time.RFC3339)
+		body, _ := json.Marshal(payload)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, collector.DomainItem{
-			Domain:    strings.ToLower(d.DomainName),
-			Registrar: "aws",
-			ExpiresAt: exp,
-			AutoRenew: d.AutoRenew,
-		})
+		req.Header.Set("Content-Type", "application/x-amz-json-1.1")
+		req.Header.Set("X-Amz-Target", "Route53Domains_v20140515.ListDomains")
+		SignV4(req, body, ak, sk, tok, "us-east-1", "route53domains", now)
+
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), ak, sk, tok))
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), ak, sk, tok), 300))
+		}
+		var parsed struct {
+			NextPageMarker string `json:"NextPageMarker"`
+			Domains        []struct {
+				DomainName string  `json:"DomainName"`
+				AutoRenew  bool    `json:"AutoRenew"`
+				Expiry     float64 `json:"Expiry"`
+			} `json:"Domains"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, err
+		}
+		for _, d := range parsed.Domains {
+			if d.DomainName == "" {
+				continue
+			}
+			exp := ""
+			if d.Expiry > 0 {
+				exp = time.Unix(int64(d.Expiry), 0).UTC().Format(time.RFC3339)
+			}
+			out = append(out, collector.DomainItem{
+				Domain:    strings.ToLower(d.DomainName),
+				Registrar: "aws",
+				ExpiresAt: exp,
+				AutoRenew: d.AutoRenew,
+			})
+		}
+		next := strings.TrimSpace(parsed.NextPageMarker)
+		if next == "" || next == marker || len(parsed.Domains) == 0 {
+			break
+		}
+		marker = next
 	}
 	return out, nil
 }
@@ -428,11 +461,4 @@ func hmacSHA256(key []byte, data string) []byte {
 	m := hmac.New(sha256.New, key)
 	m.Write([]byte(data))
 	return m.Sum(nil)
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }

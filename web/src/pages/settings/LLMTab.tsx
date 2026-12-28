@@ -7,37 +7,6 @@ import { formatProviderBadge, type ProviderMetaInfo } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import type { AISourceOption, LLMSettings, NotifyFn } from './types'
 
-const FALLBACK_PROVIDER_PRESETS: Record<
-  string,
-  { base_url: string; default_model: string; supports_vision: boolean }
-> = {
-  openai: {
-    base_url: 'https://api.openai.com/v1',
-    default_model: 'gpt-4o-mini',
-    supports_vision: true,
-  },
-  openrouter: {
-    base_url: 'https://openrouter.ai/api/v1',
-    default_model: 'openai/gpt-4o-mini',
-    supports_vision: true,
-  },
-  deepseek: {
-    base_url: 'https://api.deepseek.com/v1',
-    default_model: 'deepseek-chat',
-    supports_vision: false,
-  },
-  siliconflow: {
-    base_url: 'https://api.siliconflow.cn/v1',
-    default_model: 'Qwen/Qwen2.5-VL-72B-Instruct',
-    supports_vision: true,
-  },
-  moonshot: {
-    base_url: 'https://api.moonshot.cn/v1',
-    default_model: 'moonshot-v1-8k-vision-preview',
-    supports_vision: true,
-  },
-}
-
 function deriveCustomBaseURL(configJSON?: string): string {
   const cfg = safeJsonParse<Record<string, any>>(configJSON, {})
   const endpoint = String(cfg.endpoint_url || '').trim()
@@ -85,14 +54,12 @@ export const LLMTab: React.FC<LLMTabProps> = ({
     const src = aiSources.find((s) => s.id === val)
     if (!src) return
     const key = String(src.provider || '').toLowerCase()
-    const metaPreset = providerMap?.[key]?.capabilities?.llm_preset
-    const fallbackPreset = FALLBACK_PROVIDER_PRESETS[key]
-    const preset = metaPreset?.base_url ? metaPreset : fallbackPreset
+    const preset = providerMap?.[key]?.capabilities?.llm_preset
     if (preset?.base_url) {
       setLlmCfg({
         ...llmCfg,
         source_id: src.id,
-        provider: metaPreset?.protocol || 'openai',
+        provider: preset.protocol || 'openai',
         api_key: '',
         base_url: preset.base_url,
         ...(preset.default_model ? { model: preset.default_model } : {}),
@@ -106,7 +73,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
     setLlmCfg({
       ...llmCfg,
       source_id: src.id,
-      provider: metaPreset?.protocol || 'openai',
+      provider: preset?.protocol || 'openai',
       api_key: '',
       ...(derived ? { base_url: derived } : {}),
     })

@@ -89,4 +89,32 @@ func TestSignV4DeterministicAndCloudWatchAndCE(t *testing.T) {
 	if math.Abs(resCE.Cloud.MTDSpend-22.75) > 1e-6 || math.Abs(resCE.Cloud.CreditsApplied-20.0) > 1e-6 || math.Abs(resCE.Cloud.CreditBalance-80.0) > 1e-6 || len(resCE.Cloud.Services) != 2 {
 		t.Fatalf("unexpected CE result: %#v", resCE.Cloud)
 	}
+
+	// Invalid region rejected (SSRF protection)
+	if _, err := c.Collect(context.Background(), map[string]any{"region": "evil.com#"}, map[string]string{
+		"access_key_id": "AKIDEXAMPLE", "secret_access_key": "SECRETEXAMPLE",
+	}); err == nil {
+		t.Fatal("expected invalid aws region rejected")
+	}
+
+	// CloudWatch rollover: newer lower datapoint wins over older higher datapoint
+	rollSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = w.Write([]byte(`<GetMetricStatisticsResponse>
+			<GetMetricStatisticsResult>
+				<Datapoints>
+					<member><Timestamp>2026-12-31T23:00:00Z</Timestamp><Maximum>120.00</Maximum></member>
+					<member><Timestamp>2027-01-01T01:00:00Z</Timestamp><Maximum>1.25</Maximum></member>
+				</Datapoints>
+			</GetMetricStatisticsResult>
+		</GetMetricStatisticsResponse>`))
+	}))
+	defer rollSrv.Close()
+	cRoll := &Collector{Client: rollSrv.Client(), CWEndpoint: rollSrv.URL}
+	rRoll, err := cRoll.Collect(context.Background(), map[string]any{"region": "us-east-1", "sync_domains": false}, map[string]string{
+		"access_key_id": "AKIDEXAMPLE", "secret_access_key": "SECRETEXAMPLE",
+	})
+	if err != nil || math.Abs(rRoll.Cloud.MTDSpend-1.25) > 1e-6 {
+		t.Fatalf("expected latest rollover datapoint 1.25, got %#v err=%v", rRoll, err)
+	}
 }

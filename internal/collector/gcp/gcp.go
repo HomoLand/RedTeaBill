@@ -23,6 +23,7 @@ import (
 
 	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/notify"
 )
 
 var (
@@ -97,6 +98,9 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 	}
 	if tokenURI == "" {
 		tokenURI = "https://oauth2.googleapis.com/token"
+	}
+	if err := notify.ValidateHTTPURL(tokenURI); err != nil {
+		return nil, fmt.Errorf("invalid gcp token_uri: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -198,12 +202,12 @@ func (c *Collector) exchangeToken(ctx context.Context, tokenURI, assertion strin
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s", collector.RedactSecrets(err.Error(), assertion))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), assertion), 300))
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`
@@ -237,12 +241,12 @@ func (c *Collector) queryBigQuery(ctx context.Context, token, projectID, table, 
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return 0, 0, nil, err
+		return 0, 0, nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return 0, 0, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return 0, 0, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), token), 300))
 	}
 	var bq struct {
 		Rows []struct {
@@ -260,7 +264,10 @@ func (c *Collector) queryBigQuery(ctx context.Context, token, projectID, table, 
 		if len(row.F) < 2 {
 			continue
 		}
-		svc := fmt.Sprint(row.F[0].V)
+		svc := "Unknown"
+		if row.F[0].V != nil {
+			svc = fmt.Sprint(row.F[0].V)
+		}
 		if len(row.F) >= 4 {
 			applied, _ := strconv.ParseFloat(fmt.Sprint(row.F[2].V), 64)
 			netAmt, _ := strconv.ParseFloat(fmt.Sprint(row.F[3].V), 64)
@@ -303,12 +310,12 @@ func (c *Collector) queryCumulativeCreditsUsed(ctx context.Context, token, proje
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), token), 300))
 	}
 	var bq struct {
 		Rows []struct {
@@ -320,7 +327,7 @@ func (c *Collector) queryCumulativeCreditsUsed(ctx context.Context, token, proje
 	if err := json.Unmarshal(raw, &bq); err != nil {
 		return 0, err
 	}
-	if len(bq.Rows) == 0 || len(bq.Rows[0].F) == 0 {
+	if len(bq.Rows) == 0 || len(bq.Rows[0].F) == 0 || bq.Rows[0].F[0].V == nil {
 		return 0, nil
 	}
 	used, _ := strconv.ParseFloat(fmt.Sprint(bq.Rows[0].F[0].V), 64)

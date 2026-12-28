@@ -161,14 +161,26 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 				res.Currency = billResp.Currency
 			}
 		}
+	} else {
+		warnings = append(warnings, "monthly_bill: "+err.Error())
 	}
 
 	// 3. Optional Subscription Resources Sync
 	if collector.CfgBool(cfg, "sync_instances", true) {
-		body := []byte(`{"offset":0,"limit":100}`)
-		if instRaw, err := c.signedPost(ctx, base+"/v2/orders/subscriptions/resources/query", body, ak, sk, now); err == nil {
+		const pageSize = 100
+		for page := 0; page < 5; page++ {
+			offset := page * pageSize
+			body := []byte(fmt.Sprintf(`{"offset":%d,"limit":%d}`, offset, pageSize))
+			instRaw, err := c.signedPost(ctx, base+"/v2/orders/subscriptions/resources/query", body, ak, sk, now)
+			if err != nil {
+				if page == 0 {
+					warnings = append(warnings, "instances: "+err.Error())
+				}
+				break
+			}
 			var instResp struct {
-				Data []struct {
+				TotalCount int `json:"total_count"`
+				Data       []struct {
 					ResourceID      string `json:"resource_id"`
 					ResourceName    string `json:"resource_name"`
 					ServiceTypeCode string `json:"service_type_code"`
@@ -177,39 +189,41 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					ExpiredTime     string `json:"expired_time"`
 				} `json:"data"`
 			}
-			if json.Unmarshal(instRaw, &instResp) == nil {
-				for _, d := range instResp.Data {
-					if d.ResourceID == "" {
-						continue
-					}
-					if d.Status == 6 || collector.IsExpiredBeyondGrace(d.ExpiredTime, now, 30) {
-						continue
-					}
-					name := d.ResourceName
-					if name == "" {
-						name = d.ServiceTypeName
-					}
-					if name == "" {
-						name = d.ResourceID
-					}
-					expDate := ""
-					if len(d.ExpiredTime) >= 10 {
-						expDate = d.ExpiredTime[:10]
-					}
-					syncedSubs = append(syncedSubs, collector.SyncedSubscription{
-						ExternalKey:     "res:" + d.ResourceID,
-						Name:            name,
-						Category:        classifyHuaweiCategory(d.ServiceTypeCode, d.ServiceTypeName),
-						Vendor:          "huawei",
-						Currency:        res.Currency,
-						BillingCycle:    "",
-						NextRenewalDate: expDate,
-						LinkedEntity:    d.ResourceID,
-					})
-				}
+			if json.Unmarshal(instRaw, &instResp) != nil {
+				break
 			}
-		} else {
-			warnings = append(warnings, "instances: "+err.Error())
+			for _, d := range instResp.Data {
+				if d.ResourceID == "" {
+					continue
+				}
+				if d.Status == 6 || collector.IsExpiredBeyondGrace(d.ExpiredTime, now, 30) {
+					continue
+				}
+				name := d.ResourceName
+				if name == "" {
+					name = d.ServiceTypeName
+				}
+				if name == "" {
+					name = d.ResourceID
+				}
+				expDate := ""
+				if len(d.ExpiredTime) >= 10 {
+					expDate = d.ExpiredTime[:10]
+				}
+				syncedSubs = append(syncedSubs, collector.SyncedSubscription{
+					ExternalKey:     "res:" + d.ResourceID,
+					Name:            name,
+					Category:        classifyHuaweiCategory(d.ServiceTypeCode, d.ServiceTypeName),
+					Vendor:          "huawei",
+					Currency:        res.Currency,
+					BillingCycle:    "",
+					NextRenewalDate: expDate,
+					LinkedEntity:    d.ResourceID,
+				})
+			}
+			if len(instResp.Data) < pageSize || (instResp.TotalCount > 0 && offset+len(instResp.Data) >= instResp.TotalCount) {
+				break
+			}
 		}
 	}
 
@@ -241,12 +255,12 @@ func (c *Collector) signedGet(ctx context.Context, rawURL, ak, sk string, now ti
 	SignSDKHMAC(req, nil, ak, sk, now)
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), ak, sk))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), ak, sk), 300))
 	}
 	return raw, nil
 }
@@ -260,12 +274,12 @@ func (c *Collector) signedPost(ctx context.Context, rawURL string, body []byte, 
 	SignSDKHMAC(req, body, ak, sk, now)
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), ak, sk))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), ak, sk), 300))
 	}
 	return raw, nil
 }

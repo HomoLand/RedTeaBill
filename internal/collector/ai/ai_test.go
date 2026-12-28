@@ -86,4 +86,38 @@ func TestAICollectors(t *testing.T) {
 	if err != nil || math.Abs(r5.AI.RemainingBalance-77.5) > 1e-6 {
 		t.Fatalf("custom ai mismatch: %#v err=%v", r5, err)
 	}
+
+	// CustomAI rejects CRLF header injection & preserves trailing space in auth_prefix
+	var gotAuth string
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/err" {
+			http.Error(w, "denied secret_tok_xyz", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"balance":12}}`))
+	}))
+	defer authSrv.Close()
+	ca2 := &CustomAI{Client: authSrv.Client()}
+	if _, err := ca2.Collect(ctx, map[string]any{
+		"endpoint_url": authSrv.URL,
+		"auth_prefix":  "Token ",
+	}, map[string]string{"api_key": "secret_tok_xyz"}); err != nil || gotAuth != "Token secret_tok_xyz" {
+		t.Fatalf("expected auth_prefix trailing space preserved, got %q err=%v", gotAuth, err)
+	}
+	if _, err := ca2.Collect(ctx, map[string]any{
+		"endpoint_url": authSrv.URL,
+		"auth_header":  "X-Bad\r\nInjected",
+	}, map[string]string{"api_key": "k"}); err == nil {
+		t.Fatal("expected CRLF auth_header rejected")
+	}
+	if _, err := ca2.Collect(ctx, map[string]any{
+		"endpoint_url": authSrv.URL + "/err",
+	}, map[string]string{"api_key": "secret_tok_xyz"}); err == nil || containsStr(err.Error(), "secret_tok_xyz") {
+		t.Fatalf("expected redacted HTTP error, got %v", err)
+	}
+}
+
+func containsStr(s, sub string) bool {
+	return len(sub) > 0 && len(s) >= len(sub) && (s == sub || (len(s) > len(sub) && (s[:len(sub)] == sub || containsStr(s[1:], sub))))
 }

@@ -63,6 +63,9 @@ func (o *OpenAI) Collect(ctx context.Context, cfg map[string]any, secrets map[st
 		return nil, fmt.Errorf("invalid openai base_url: %w", err)
 	}
 	budget := collector.CfgFloat(cfg, "credit_budget", 0)
+	if math.IsNaN(budget) || math.IsInf(budget, 0) {
+		budget = 0
+	}
 	now := time.Now().UTC()
 	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).Unix()
 
@@ -77,7 +80,7 @@ func (o *OpenAI) Collect(ctx context.Context, cfg map[string]any, secrets map[st
 			q.Set("page", page)
 		}
 		endpoint := base + "/v1/organization/costs?" + q.Encode()
-		raw, err := authGet(ctx, o.Client, endpoint, "Authorization", "Bearer "+adminKey)
+		raw, err := authGet(ctx, o.Client, endpoint, "Authorization", "Bearer "+adminKey, adminKey)
 		if err != nil {
 			return nil, fmt.Errorf("openai organization costs: %w", err)
 		}
@@ -101,7 +104,7 @@ func (o *OpenAI) Collect(ctx context.Context, cfg map[string]any, secrets map[st
 				mtdCost += item.Amount.Value
 			}
 		}
-		if !resp.HasMore || resp.NextPage == "" {
+		if !resp.HasMore || resp.NextPage == "" || resp.NextPage == page {
 			break
 		}
 		page = resp.NextPage
@@ -164,7 +167,7 @@ func (o *OpenRouter) Collect(ctx context.Context, _ map[string]any, secrets map[
 	if key == "" {
 		return nil, fmt.Errorf("openrouter api_key is required")
 	}
-	raw, err := authGet(ctx, o.Client, strings.TrimRight(o.BaseURL, "/")+"/api/v1/credits", "Authorization", "Bearer "+key)
+	raw, err := authGet(ctx, o.Client, strings.TrimRight(o.BaseURL, "/")+"/api/v1/credits", "Authorization", "Bearer "+key, key)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +180,7 @@ func (o *OpenRouter) Collect(ctx context.Context, _ map[string]any, secrets map[
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
 	}
-	rem := resp.Data.TotalCredits - resp.Data.TotalUsage
+	rem := math.Round((resp.Data.TotalCredits-resp.Data.TotalUsage)*10000) / 10000
 	return &collector.CollectResult{
 		Category: "ai",
 		Summary:  fmt.Sprintf("OpenRouter balance %.2f USD (used %.2f)", rem, resp.Data.TotalUsage),
@@ -226,7 +229,7 @@ func (d *DeepSeek) Collect(ctx context.Context, _ map[string]any, secrets map[st
 	if key == "" {
 		return nil, fmt.Errorf("deepseek api_key is required")
 	}
-	raw, err := authGet(ctx, d.Client, strings.TrimRight(d.BaseURL, "/")+"/user/balance", "Authorization", "Bearer "+key)
+	raw, err := authGet(ctx, d.Client, strings.TrimRight(d.BaseURL, "/")+"/user/balance", "Authorization", "Bearer "+key, key)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +299,7 @@ func (s *SiliconFlow) Collect(ctx context.Context, _ map[string]any, secrets map
 	if key == "" {
 		return nil, fmt.Errorf("siliconflow api_key is required")
 	}
-	raw, err := authGet(ctx, s.Client, strings.TrimRight(s.BaseURL, "/")+"/v1/user/info", "Authorization", "Bearer "+key)
+	raw, err := authGet(ctx, s.Client, strings.TrimRight(s.BaseURL, "/")+"/v1/user/info", "Authorization", "Bearer "+key, key)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +361,7 @@ func (m *Moonshot) Collect(ctx context.Context, _ map[string]any, secrets map[st
 	if key == "" {
 		return nil, fmt.Errorf("moonshot api_key is required")
 	}
-	raw, err := authGet(ctx, m.Client, strings.TrimRight(m.BaseURL, "/")+"/v1/users/me/balance", "Authorization", "Bearer "+key)
+	raw, err := authGet(ctx, m.Client, strings.TrimRight(m.BaseURL, "/")+"/v1/users/me/balance", "Authorization", "Bearer "+key, key)
 	if err != nil {
 		return nil, err
 	}
@@ -415,11 +418,17 @@ func (c *CustomAI) Meta() collector.ProviderMeta {
 func (c *CustomAI) Collect(ctx context.Context, cfg map[string]any, secrets map[string]string) (*collector.CollectResult, error) {
 	urlStr := collector.CfgString(cfg, "endpoint_url", "")
 	hdr := collector.CfgString(cfg, "auth_header", "Authorization")
-	prefix := collector.CfgString(cfg, "auth_prefix", "")
-	if prefix == "" && strings.EqualFold(hdr, "Authorization") {
-		if _, exists := cfg["auth_prefix"]; !exists {
-			prefix = "Bearer "
-		}
+	if strings.ContainsAny(hdr, "\r\n: \t") {
+		return nil, fmt.Errorf("invalid custom_ai auth_header")
+	}
+	prefix := ""
+	if rawPrefix, exists := cfg["auth_prefix"]; exists && rawPrefix != nil {
+		prefix = fmt.Sprint(rawPrefix)
+	} else if strings.EqualFold(hdr, "Authorization") {
+		prefix = "Bearer "
+	}
+	if strings.ContainsAny(prefix, "\r\n") {
+		return nil, fmt.Errorf("invalid custom_ai auth_prefix")
 	}
 	path := collector.CfgString(cfg, "balance_path", "data.balance")
 	cur := strings.ToUpper(collector.CfgString(cfg, "currency", "USD"))
@@ -427,10 +436,13 @@ func (c *CustomAI) Collect(ctx context.Context, cfg map[string]any, secrets map[
 	if urlStr == "" || key == "" {
 		return nil, fmt.Errorf("endpoint_url and api_key are required")
 	}
+	if strings.ContainsAny(key, "\r\n") {
+		return nil, fmt.Errorf("invalid custom_ai api_key")
+	}
 	if err := notify.ValidateHTTPURL(urlStr); err != nil {
 		return nil, fmt.Errorf("invalid custom_ai endpoint_url: %w", err)
 	}
-	raw, err := authGet(ctx, c.Client, urlStr, hdr, prefix+key)
+	raw, err := authGet(ctx, c.Client, urlStr, hdr, prefix+key, key)
 	if err != nil {
 		return nil, err
 	}
@@ -476,13 +488,13 @@ func extractDotPath(root any, path string) (float64, error) {
 	}
 }
 
-func authGet(ctx context.Context, client *http.Client, url, hdrName, hdrVal string) ([]byte, error) {
+func authGet(ctx context.Context, client *http.Client, targetURL, hdrName, hdrVal, secret string) ([]byte, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), secret, hdrVal))
 	}
 	if hdrName != "" && hdrVal != "" {
 		req.Header.Set(hdrName, hdrVal)
@@ -490,12 +502,12 @@ func authGet(ctx context.Context, client *http.Client, url, hdrName, hdrVal stri
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), secret, hdrVal))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, collector.Truncate(collector.RedactSecrets(string(raw), secret, hdrVal), 300))
 	}
 	return raw, nil
 }

@@ -49,12 +49,15 @@ paths:
   /api/v1/metrics:
     get:
       summary: Per-user Prometheus billing & quota metrics exposition
-      description: Low-cardinality FinOps metrics strictly isolated to the authenticated user (finops_*, cloud_account_balance, cloud_credit_balance, cloud_mtd_spend, domain_*, ai_credit_*). Authenticate with a Personal API Token (Bearer rtb_... or X-API-Key), session cookie, or trusted ForwardAuth header.
+      description: Low-cardinality FinOps metrics strictly isolated to the authenticated user (finops_*, cloud_account_balance, cloud_credit_balance, cloud_mtd_spend, domain_*, ai_credit_*). Strictly requires a Personal API Token (Authorization Bearer rtb_... or X-API-Key). Session cookies and Trusted-Proxy SSO headers are rejected with 401.
+      security:
+        - bearerToken: []
+        - apiKeyHeader: []
       responses:
         "200":
           description: Prometheus text exposition format for the authenticated user
         "401":
-          description: Unauthorized
+          description: Personal API Token required (WWW-Authenticate Bearer realm="user-metrics")
   /api/v1/auth/status:
     get:
       summary: Auth & first-run setup status
@@ -112,10 +115,12 @@ paths:
           description: Current user
   /api/v1/auth/password:
     put:
-      summary: Change local password and rotate active sessions
+      summary: Change local password and rotate active sessions (local accounts only)
       responses:
         "200":
           description: Password updated
+        "403":
+          description: Password login is managed by your SSO provider
   /api/v1/tokens:
     get:
       summary: List personal API tokens
