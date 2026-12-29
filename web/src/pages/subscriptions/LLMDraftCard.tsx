@@ -123,7 +123,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
       }`}
     >
       {/* Header Row */}
-      <div className="flex items-start justify-between gap-2.5 px-3.5 py-3">
+      <div className="flex items-start justify-between gap-2 px-3 py-2.5">
         <div className="flex items-start gap-2.5 min-w-0 flex-1">
           <div className="pt-0.5 shrink-0">
             {isSaved ? (
@@ -311,10 +311,10 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
 
       {/* Expanded Inline Editor */}
       {draft.expanded && !isSaved && (
-        <div className="px-3.5 pb-3.5 pt-3 border-t border-[var(--border)]/70 space-y-3 text-xs">
+        <div className="px-3 pb-3 pt-2.5 border-t border-[var(--border)]/70 space-y-2.5 text-xs">
           {/* Action Switcher */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1 max-w-full p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70">
+            <div className="flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70">
               {availableActions.map((act) => {
                 const active = draft.action === act
                 return (
@@ -323,7 +323,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                     type="button"
                     disabled={saving}
                     onClick={() => handleActionSwitch(act)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       active
                         ? 'bg-[var(--surface-active)] text-[var(--text)] shadow-xs'
                         : 'text-[var(--text-muted)] hover:text-[var(--text)]'
@@ -395,9 +395,9 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
           )}
 
           {/* Common Core Fields */}
-          <div className={`grid grid-cols-1 sm:grid-cols-2 ${draft.action === 'update_subscription' ? 'lg:grid-cols-3' : 'lg:grid-cols-4'} gap-2.5`}>
+          <div className={`grid grid-cols-2 ${draft.action === 'update_subscription' ? 'lg:grid-cols-3' : 'lg:grid-cols-4'} gap-2 sm:gap-2.5`}>
             {draft.action !== 'update_subscription' && (
-              <FormField label={t('subs.llm.preview.name')}>
+              <FormField className="col-span-2 lg:col-span-1" label={t('subs.llm.preview.name')}>
                 <input
                   type="text"
                   className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs"
@@ -441,11 +441,11 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
 
           {/* Subscription Fields */}
           {hasSubFields && (
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)]/55 p-3 space-y-2.5">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)]/55 p-2.5 space-y-2">
               <div className="text-[10.5px] font-semibold text-[var(--text-secondary)]">
                 {t('subs.llm.sectionSub')}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
                 <FormField label={t('subs.llm.preview.amount')}>
                   <input
                     type="number"
@@ -513,7 +513,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 )}
               </div>
               {draft.category === 'vps' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--border)]/60">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 pt-2 border-t border-[var(--border)]/60">
                   <FormField label={t('subs.modal.trafficQuota')}>
                     <input
                       type="number"
@@ -568,11 +568,11 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
 
           {/* Bill Fields */}
           {hasBillFields && (
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)]/55 p-3 space-y-2.5">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)]/55 p-2.5 space-y-2">
               <div className="text-[10.5px] font-semibold text-[var(--text-secondary)]">
                 {t('subs.llm.sectionBill')}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
                 <FormField label={t('bills.modal.listAmount')}>
                   <input
                     type="number"
@@ -660,8 +660,8 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                     label={t('subs.llm.syncElecYtdLabel')}
                   />
                   {draft.syncElecYtd && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <FormField label={t('subs.llm.ytdKwhLabel')}>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <FormField className="col-span-2 sm:col-span-1" label={t('subs.llm.ytdKwhLabel')}>
                         <input
                           type="number"
                           step="any"

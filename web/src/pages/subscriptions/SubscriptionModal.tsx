@@ -46,14 +46,17 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
       open={open}
       onClose={() => !saving && onClose()}
       title={editingId ? t('edit') : t('addSub')}
-      subtitle={t('subs.modal.subtitle')}
       footer={
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div
+          className={`gap-2 w-full sm:flex sm:w-auto sm:items-center sm:justify-end ${
+            !editingId && onSaveDraft ? 'grid grid-cols-3' : 'grid grid-cols-2'
+          }`}
+        >
           <button
             type="button"
             onClick={() => !saving && onClose()}
             disabled={saving}
-            className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
           >
             {t('cancel')}
           </button>
@@ -62,7 +65,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               type="button"
               onClick={onSaveDraft}
               disabled={saving}
-              className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+              className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
             >
               {t('subs.draft.saveBtn')}
             </button>
@@ -71,7 +74,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             type="submit"
             form="sub-edit-form"
             disabled={saving}
-            className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            className="btn-primary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
           >
             {saving ? t('loading') : t('save')}
           </button>
@@ -81,11 +84,11 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
       <form
         id="sub-edit-form"
         onSubmit={onSubmit}
-        className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-sm"
+        className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 text-sm"
       >
         {!editingId && (
-          <div className="sm:col-span-2 flex flex-wrap items-center gap-1.5 pb-2 border-b border-[var(--border)]">
-            <span className="text-xs text-[var(--text-muted)] mr-1">{t('quickTemplates')}:</span>
+          <div className="sm:col-span-2 flex items-center gap-1.5 pb-2 border-b border-[var(--border)] overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible">
+            <span className="text-xs text-[var(--text-muted)] mr-0.5 shrink-0 whitespace-nowrap">{t('quickTemplates')}:</span>
             {TEMPLATES.map((tpl) => {
               const Icon = tpl.icon
               return (
@@ -93,7 +96,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   key={tpl.key}
                   type="button"
                   onClick={() => onChange({ ...createEmptySubForm(), ...tpl.preset })}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)]/60 text-xs hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)]/60 text-xs hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   <Icon className="w-3 h-3" />
                   <span>{t(tpl.labelKey)}</span>
@@ -145,29 +148,31 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           />
         </FormField>
 
-        <FormField label={t('subs.modal.amount')}>
-          <input
-            className="input tabular-nums"
-            type="number"
-            step="any"
-            min="0"
-            value={form.amount}
-            onChange={(e) => onChange({ ...form, amount: e.target.value })}
-          />
-        </FormField>
+        <div className="grid grid-cols-2 gap-2.5 sm:contents">
+          <FormField label={t('subs.modal.amount')}>
+            <input
+              className="input tabular-nums"
+              type="number"
+              step="any"
+              min="0"
+              value={form.amount}
+              onChange={(e) => onChange({ ...form, amount: e.target.value })}
+            />
+          </FormField>
 
-        <FormField label={t('subs.modal.currency')}>
-          <FluentSelect
-            value={form.currency}
-            onChange={(v) => onChange({ ...form, currency: v })}
-            options={currencyOptions}
-          />
-        </FormField>
+          <FormField label={t('subs.modal.currency')}>
+            <FluentSelect
+              value={form.currency}
+              onChange={(v) => onChange({ ...form, currency: v })}
+              options={currencyOptions}
+            />
+          </FormField>
+        </div>
 
         <div
           className={
             form.billing_cycle === 'custom'
-              ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'
+              ? 'grid grid-cols-2 gap-2.5'
               : undefined
           }
         >
@@ -247,7 +252,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                 onChange={(e) => onChange({ ...form, traffic_quota_gb: e.target.value })}
               />
             </FormField>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2.5">
               <FormField label={t('subs.modal.resetDay')}>
                 <input
                   className="input tabular-nums"
@@ -282,13 +287,12 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           </>
         )}
 
-        <div className="sm:col-span-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
+        <div className="sm:col-span-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 px-3 py-2">
           <FluentToggle
             id="auto_renew"
             checked={Boolean(form.auto_renew)}
             onChange={(checked) => onChange({ ...form, auto_renew: checked })}
             label={t('subs.modal.autoRenew')}
-            description={t('subs.modal.autoRenewDesc')}
           />
         </div>
 

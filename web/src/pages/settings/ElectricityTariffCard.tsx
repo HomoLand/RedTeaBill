@@ -193,19 +193,18 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
     <SectionCard
       icon={SlidersHorizontal}
       title={t('settings.tariff.title')}
-      subtitle={t('settings.tariff.subtitle')}
       action={
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
           <FluentSelect
             size="sm"
-            className="w-32 max-w-full"
+            className="w-28 sm:w-32 max-w-full"
             value={tariffCur}
             onChange={(val) => setTariff({ ...tariff, currency: val })}
             options={getCurrencyOptions(lang, false, tariffCur)}
           />
           <FluentSelect
             size="sm"
-            className="w-32 max-w-full"
+            className="w-28 sm:w-32 max-w-full"
             value={tariff.mode || 'tiered'}
             onChange={(val) => setTariff({ ...tariff, mode: val })}
             options={[
@@ -349,7 +348,11 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
               )}
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+          <div
+            className={`flex items-center gap-2 pt-2 ${
+              tariff.mode !== 'flat' ? 'justify-between' : 'justify-end'
+            }`}
+          >
             {tariff.mode !== 'flat' && (
               <button
                 type="button"
@@ -359,7 +362,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
                     tiers: [...(tariff.tiers || []), { up_to_kwh: 0, rate: 0.8 }],
                   })
                 }
-                className="btn-secondary !h-9 !min-h-0 !py-0 px-3 text-xs"
+                className="btn-secondary !h-9 !min-h-0 !py-0 px-3 text-xs shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" /> {t('settings.tariff.addTier')}
               </button>
@@ -368,7 +371,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
               type="button"
               onClick={saveTariff}
               disabled={saving}
-              className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs"
+              className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0"
             >
               {saving ? t('loading') : t('save')}
             </button>
@@ -376,7 +379,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
         </div>
 
         {/* Live Interactive Calculator */}
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 p-3 sm:p-4 space-y-3 min-w-0">
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 p-3 sm:p-3.5 space-y-2.5 min-w-0 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold min-w-[140px] sm:min-w-0">
               <Calculator className="w-4 h-4 text-[var(--accent)] shrink-0" />
@@ -388,7 +391,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
           </div>
           {isAnnual && tariff.mode !== 'flat' ? (
             <div className="space-y-2">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
                   <div className="text-[11px] text-[var(--text-muted)]">
                     {t('settings.tariff.calcPriorLabel')}
@@ -467,7 +470,7 @@ export const ElectricityTariffCard: React.FC<ElectricityTariffCardProps> = ({
               ))
             )}
           </div>
-          <div className="flex items-center justify-between pt-2 border-t border-[var(--border)] text-xs tabular-nums">
+          <div className="flex items-center justify-between pt-2 mt-auto border-t border-[var(--border)] text-xs tabular-nums">
             <span className="text-[var(--text-muted)]">
               {t('settings.tariff.calcTotal')}
             </span>

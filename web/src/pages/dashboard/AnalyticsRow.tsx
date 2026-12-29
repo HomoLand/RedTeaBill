@@ -39,15 +39,17 @@ interface BudgetRefLabelProps {
 const BudgetRefLabel: React.FC<BudgetRefLabelProps> = ({ viewBox, budget }) => {
   const x = Number(viewBox?.x) || 0
   const y = Number(viewBox?.y) || 0
+  const width = Number(viewBox?.width) || 0
   const valText = formatAxisValue(budget)
-  const pillWidth = Math.max(36, valText.length * 7 + 10)
+  const pillWidth = Math.max(36, valText.length * 6.8 + 12)
   const pillHeight = 18
-  const pillX = Math.max(0, x - pillWidth - 4)
+  const pillX = Math.max(x + 4, x + width - pillWidth - 4)
+  const pillY = Math.max(2, y - pillHeight - 3)
   return (
     <g className="pointer-events-none">
       <rect
         x={pillX}
-        y={y - pillHeight / 2}
+        y={pillY}
         width={pillWidth}
         height={pillHeight}
         rx={4}
@@ -57,7 +59,7 @@ const BudgetRefLabel: React.FC<BudgetRefLabelProps> = ({ viewBox, budget }) => {
       />
       <text
         x={pillX + pillWidth / 2}
-        y={y + 3.5}
+        y={pillY + pillHeight / 2 + 3.5}
         textAnchor="middle"
         fill="#E0534A"
         fontSize={10.5}
@@ -270,12 +272,12 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   return (
     <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 sm:gap-4 items-stretch">
       <div className="md:col-span-7 min-w-0 card p-3.5 sm:p-5 h-full flex flex-col">
-        <div className="pb-3 sm:pb-3.5 mb-3.5 sm:mb-4 min-h-[40px] sm:min-h-[44px] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <div className="pb-3 mb-3 border-b border-[var(--border)] flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <TrendingUp className="w-4 h-4 text-[var(--accent)] shrink-0" />
-            <h3 className="text-sm font-semibold">{t('chartTrend')}</h3>
+            <h3 className="text-sm font-semibold whitespace-nowrap truncate">{t('chartTrend')}</h3>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <SegmentedControl
               size="sm"
               value={trendMode}
@@ -289,12 +291,12 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         </div>
 
         {trendData.length === 0 ? (
-          <div className="flex-1 min-h-[330px] flex">
+          <div className="flex-1 min-h-[220px] sm:min-h-[300px] flex">
             <EmptyState icon={Coffee} title={t('noData')} className="flex-1" />
           </div>
         ) : (
-          <div className="flex-1 h-[330px] min-h-[330px] flex flex-col">
-            <div className="h-6 mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] shrink-0">
+          <div className="flex-1 h-[235px] min-h-[235px] sm:h-[300px] sm:min-h-[300px] flex flex-col">
+            <div className="h-5 mb-1 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] shrink-0">
               <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 min-w-0">
                 {trendMode === 'area' ? (
                   <span className="inline-flex items-center gap-1.5">
@@ -338,7 +340,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 <AreaChart
                   key={trendMode}
                   data={trendData}
-                  margin={{ top: 14, right: 12, left: 6, bottom: 0 }}
+                  margin={{ top: 12, right: 8, left: 2, bottom: 0 }}
                 >
                   <defs>
                     <linearGradient id="rtb-total-grad" x1="0" y1="0" x2="0" y2="1">
@@ -374,7 +376,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     tick={{ fontSize: 11, fill: 'var(--text-muted)' }}
                   />
                   <YAxis
-                    width={54}
+                    width={46}
                     domain={[0, yMax]}
                     axisLine={false}
                     tickLine={false}
@@ -470,46 +472,47 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       </div>
 
       <div className="md:col-span-5 min-w-0 card p-3.5 sm:p-5 h-full flex flex-col">
-        <div className="pb-3 sm:pb-3.5 mb-3.5 sm:mb-4 min-h-[40px] sm:min-h-[44px] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <div className="pb-3 mb-3 border-b border-[var(--border)] flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <PieChartIcon className="w-4 h-4 text-[var(--accent)] shrink-0" />
-            <h3 className="text-sm font-semibold">{t('dashboard.analytics.breakdownTitle')}</h3>
+            <h3 className="text-sm font-semibold whitespace-nowrap truncate">{t('dashboard.analytics.breakdownTitle')}</h3>
           </div>
-          <SegmentedControl
-            size="sm"
-            value={breakdownTab}
-            onChange={(tab) => {
-              setBreakdownTab(tab)
-              setActiveCatIdx(null)
-            }}
-            items={[
-              { value: 'category', label: t('dashboard.analytics.byCategory') },
-              { value: 'vendor', label: t('dashboard.analytics.byVendor') },
-            ]}
-          />
+          <div className="shrink-0">
+            <SegmentedControl
+              size="sm"
+              value={breakdownTab}
+              onChange={(tab) => {
+                setBreakdownTab(tab)
+                setActiveCatIdx(null)
+              }}
+              items={[
+                { value: 'category', label: t('dashboard.analytics.byCategory') },
+                { value: 'vendor', label: t('dashboard.analytics.byVendor') },
+              ]}
+            />
+          </div>
         </div>
 
         {breakdownTab === 'category' ? (
           catData.length === 0 ? (
-            <div className="flex-1 min-h-[330px] flex">
+            <div className="flex-1 min-h-[220px] sm:min-h-[300px] flex">
               <EmptyState
                 icon={Coffee}
                 title={t('noData')}
-                description={t('dashboard.analytics.noSpend')}
                 className="flex-1"
               />
             </div>
           ) : (
-            <div className="flex-1 h-[330px] flex flex-col gap-3">
-              <div className="relative h-[168px] shrink-0">
-                <ResponsiveContainer width="100%" height={168}>
+            <div className="flex-1 sm:h-[300px] flex flex-col gap-2.5">
+              <div className="relative h-[152px] sm:h-[156px] shrink-0">
+                <ResponsiveContainer width="100%" height={152}>
                   <PieChart>
                     <Pie
                       data={catData}
                       dataKey="value"
                       nameKey="label"
-                      innerRadius={54}
-                      outerRadius={74}
+                      innerRadius={50}
+                      outerRadius={70}
                       paddingAngle={3}
                       cornerRadius={6}
                       stroke="none"
@@ -557,7 +560,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto max-h-[150px] pr-1 space-y-1">
+              <div className="flex-1 overflow-y-auto max-h-[156px] sm:max-h-[136px] pr-1 space-y-0.5">
                 {catData.map((c: any, i: number) => {
                   const pct = catTotal > 0 ? Math.round((c.value / catTotal) * 1000) / 10 : 0
                   const color = PALETTE[i % PALETTE.length]
@@ -604,16 +607,15 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
             </div>
           )
         ) : vendorData.length === 0 ? (
-          <div className="flex-1 min-h-[330px] flex">
+          <div className="flex-1 min-h-[220px] sm:min-h-[300px] flex">
             <EmptyState
               icon={Coffee}
               title={t('noData')}
-              description={t('dashboard.analytics.noVendors')}
               className="flex-1"
             />
           </div>
         ) : (
-          <div className="h-[330px] overflow-y-auto pr-1 space-y-2">
+          <div className="max-h-[260px] sm:h-[300px] sm:max-h-none overflow-y-auto pr-1 space-y-1.5">
             {vendorData.map((v: any, idx: number) => {
               const pct = vendorTotal > 0 ? Math.round((v.value / vendorTotal) * 1000) / 10 : 0
               const barWidth = maxVendorVal > 0 ? Math.max(4, (v.value / maxVendorVal) * 100) : 0

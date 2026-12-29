@@ -224,90 +224,92 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
   }
 
   return (
-    <div className="space-y-4">
-      <div className="card p-3.5 sm:p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <button
-              onClick={() => shift(-1)}
-              className="btn-secondary h-9 w-9 !p-0"
-              aria-label={t('calendar.prevMonth')}
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <div className="h-9 inline-flex items-center gap-1.5 sm:gap-2 text-sm sm:text-base font-semibold tabular-nums min-w-[108px] sm:min-w-[126px] justify-center">
-              <CalendarDays className="w-4 h-4 text-[var(--accent)] shrink-0" />
-              <span>{ym}</span>
+    <div className="space-y-3.5 sm:space-y-4">
+      <div className="card p-3.5 sm:p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
+          {/* Bilaterally anchored month nav on mobile, inline cluster on desktop */}
+          <div className="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              <button
+                onClick={() => shift(-1)}
+                className="btn-secondary !h-8 !w-8 !min-h-0 !p-0"
+                aria-label={t('calendar.prevMonth')}
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="h-8 inline-flex items-center gap-1 sm:gap-1.5 text-sm sm:text-[15px] font-semibold tabular-nums min-w-[82px] sm:min-w-[112px] justify-center whitespace-nowrap">
+                <CalendarDays className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--accent)] shrink-0" />
+                <span>{ym}</span>
+              </div>
+              <button
+                onClick={() => shift(1)}
+                className="btn-secondary !h-8 !w-8 !min-h-0 !p-0"
+                aria-label={t('calendar.nextMonth')}
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              onClick={() => shift(1)}
-              className="btn-secondary h-9 w-9 !p-0"
-              aria-label={t('calendar.nextMonth')}
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-            <button onClick={goToday} className="btn-secondary h-9 text-xs !px-2.5 sm:!px-3">
-              {t('calendar.today')}
-            </button>
-            <FluentBadge color="neutral" appearance="tint">
-              {events.length > 0 && paidEvents.length > 0
-                ? t('calendar.paidDueCount', { paid: paidEvents.length, due: events.length })
-                : t('calendar.eventCount', { count: events.length + paidEvents.length })}
-            </FluentBadge>
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              <button onClick={goToday} className="btn-secondary !h-8 !min-h-0 !py-0 text-xs !px-2 sm:!px-2.5 whitespace-nowrap">
+                {t('calendar.today')}
+              </button>
+              <FluentBadge color="neutral" appearance="tint" className="!h-8 !py-0 !px-1.5 sm:!px-2 !text-[10.5px] sm:!text-[11px] tabular-nums shrink-0">
+                {events.length > 0 && paidEvents.length > 0
+                  ? t('calendar.paidDueCount', { paid: paidEvents.length, due: events.length })
+                  : t('calendar.eventCount', { count: events.length + paidEvents.length })}
+              </FluentBadge>
+            </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 w-full pt-2.5 border-t border-[var(--border)] sm:border-t-0 sm:pt-0 sm:w-auto sm:flex sm:items-center sm:gap-4 text-left sm:text-right tabular-nums">
-            <div className="min-w-0">
-              <div className="text-[10px] leading-tight text-[var(--text-muted)] whitespace-normal">
+          <div className="grid grid-cols-3 gap-2 w-full sm:w-auto sm:flex sm:items-center sm:gap-4 text-left sm:text-right tabular-nums">
+            <div className="min-w-0 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border)]/70 px-2.5 py-1.5 sm:bg-transparent sm:border-0 sm:p-0">
+              <div className="text-[10px] leading-tight text-[var(--text-muted)] truncate">
                 {t('calendar.paidLocked')}
               </div>
-              <div className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400 truncate">
+              <div className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400 truncate mt-0.5 sm:mt-0">
                 {fmtMoney(paidTotal, baseCur, lang)}
               </div>
             </div>
-            <div className="min-w-0">
-              <div className="text-[10px] leading-tight text-[var(--text-muted)] whitespace-normal">
+            <div className="min-w-0 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border)]/70 px-2.5 py-1.5 sm:bg-transparent sm:border-0 sm:p-0">
+              <div className="text-[10px] leading-tight text-[var(--text-muted)] truncate">
                 {t('calendar.pendingLive')}
               </div>
-              <div className="text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400 truncate">
+              <div className="text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400 truncate mt-0.5 sm:mt-0">
                 {fmtMoney(pendingTotal, baseCur, lang)}
               </div>
             </div>
-            <div className="min-w-0 sm:pl-3 sm:border-l sm:border-[var(--border)]">
-              <div className="text-[10px] leading-tight text-[var(--text-muted)] whitespace-normal">
+            <div className="min-w-0 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border)]/70 px-2.5 py-1.5 sm:bg-transparent sm:border-0 sm:p-0 sm:pl-3.5 sm:border-l sm:border-[var(--border)] sm:rounded-none">
+              <div className="text-[10px] leading-tight text-[var(--text-muted)] truncate">
                 {t('calendar.monthTotal')}
               </div>
-              <div className="text-sm sm:text-base font-bold text-[var(--accent)] truncate">
+              <div className="text-xs sm:text-[15px] font-bold text-[var(--accent)] truncate mt-0.5 sm:mt-0">
                 {fmtMoney(monthTotal, baseCur, lang)}
               </div>
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 sm:pt-3 text-[11px] sm:text-xs text-[var(--text-muted)]">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/80" />
-              <span>{t('calendar.legendPaid')}</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-red-500/70" />
-              <span>{t('calendar.legendUrgent')}</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-blue-500/70" />
-              <span>{t('calendar.legendManual')}</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-cyan-500/70" />
-              <span>{t('calendar.legendAuto')}</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-violet-500/70" />
-              <span>{t('calendar.legendDomain')}</span>
-            </span>
-          </div>
-          <span className="text-[11px] opacity-80">{t('calendar.legendHint')}</span>
+        <div className="flex flex-wrap items-center justify-between sm:justify-start gap-x-3 gap-y-1 border-t border-[var(--border)] pt-2.5 text-[10.5px] sm:text-xs text-[var(--text-muted)]">
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-sm bg-emerald-500/80 shrink-0" />
+            <span>{t('calendar.legendPaid')}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-sm bg-red-500/70 shrink-0" />
+            <span>{t('calendar.legendUrgent')}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-sm bg-blue-500/70 shrink-0" />
+            <span>{t('calendar.legendManual')}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-sm bg-cyan-500/70 shrink-0" />
+            <span>{t('calendar.legendAuto')}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-sm bg-violet-500/70 shrink-0" />
+            <span>{t('calendar.legendDomain')}</span>
+          </span>
         </div>
       </div>
 
@@ -315,7 +317,6 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
         <FluentInfoBar
           intent="success"
           title={quietTitles[(year * 12 + month) % quietTitles.length]}
-          message={t('calendar.quietDesc', { ym })}
         />
       )}
 
@@ -324,7 +325,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
         <div className="sm:hidden">
           <div className="grid grid-cols-7 border-b border-[var(--border)] bg-[var(--surface-2)]/80 text-[10px] font-semibold text-[var(--text-muted)]">
             {weekdays.map((w) => (
-              <div key={w} className="py-2 text-center truncate px-0.5">
+              <div key={w} className="py-1.5 text-center truncate px-0.5">
                 {w}
               </div>
             ))}
@@ -332,7 +333,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
           <div className="grid grid-cols-7 divide-x divide-y divide-[var(--border)]">
             {cells.map((day, idx) => {
               if (day === null) {
-                return <div key={`m-empty-${idx}`} className="min-h-[48px] bg-[var(--surface-2)]/25" />
+                return <div key={`m-empty-${idx}`} className="min-h-[42px] bg-[var(--surface-2)]/25" />
               }
               const ds = `${ym}-${String(day).padStart(2, '0')}`
               const evs = eventsByDate[ds] || []
@@ -344,8 +345,12 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                   key={`m-${ds}`}
                   type="button"
                   onClick={() => handleDayClick(ds, combinedEvs)}
-                  className={`min-h-[48px] p-1 flex flex-col items-center justify-between gap-0.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 ${
-                    isToday ? 'bg-[var(--accent-soft)]/55' : 'active:bg-[var(--surface-2)]/60'
+                  className={`min-h-[42px] p-1 flex flex-col items-center justify-between gap-0.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 ${
+                    isToday
+                      ? 'bg-[var(--accent-soft)]/55'
+                      : combinedEvs.length > 0
+                        ? 'bg-[var(--surface-2)]/25 active:bg-[var(--surface-2)]/60'
+                        : 'active:bg-[var(--surface-2)]/60'
                   }`}
                 >
                   <span
@@ -379,7 +384,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
           <div className="min-w-[640px]">
             <div className="grid grid-cols-7 border-b border-[var(--border)] bg-[var(--surface-2)]/80 text-xs font-semibold text-[var(--text-muted)]">
               {weekdays.map((w) => (
-                <div key={w} className="py-2.5 text-center">
+                <div key={w} className="py-2 text-center">
                   {w}
                 </div>
               ))}
@@ -387,7 +392,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
             <div className="grid grid-cols-7 divide-x divide-y divide-[var(--border)]">
               {cells.map((day, idx) => {
                 if (day === null) {
-                  return <div key={idx} className="min-h-[104px] bg-[var(--surface-2)]/25" />
+                  return <div key={idx} className="min-h-[92px] lg:min-h-[96px] bg-[var(--surface-2)]/25" />
                 }
                 const ds = `${ym}-${String(day).padStart(2, '0')}`
                 const evs = eventsByDate[ds] || []
@@ -400,7 +405,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                     key={ds}
                     type="button"
                     onClick={() => handleDayClick(ds, combinedEvs)}
-                    className={`min-h-[104px] p-2 text-left align-top flex flex-col gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 ${
+                    className={`min-h-[92px] lg:min-h-[96px] p-1.5 text-left align-top flex flex-col gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 ${
                       combinedEvs.length > 0
                         ? 'hover:bg-[var(--surface-2)]/70'
                         : 'hover:bg-[var(--surface-2)]/35'
@@ -479,9 +484,9 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                 key={`tl-${ev._paid ? 'paid' : ev.kind}-${ev.id}-${idx}`}
                 type="button"
                 onClick={() => setSelectedDay({ date: ds, events: dayCombined })}
-                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left active:bg-[var(--surface-2)]/60 transition-colors cursor-pointer"
+                className="w-full px-3 py-2 flex items-center justify-between gap-2.5 text-left active:bg-[var(--surface-2)]/60 transition-colors cursor-pointer"
               >
-                <div className="min-w-0 flex-1 space-y-1">
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className={`w-2 h-2 rounded-full shrink-0 ${eventDotClass(ev)}`} />
                     <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
@@ -554,13 +559,13 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
         }
         maxWidth="max-w-lg"
       >
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {(selectedDay?.events || []).map((ev) => {
             if (ev._paid) {
               return (
                 <div
                   key={`paid-${ev.id}`}
-                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 border border-emerald-500/30 bg-emerald-500/6 rounded-xl p-3.5"
+                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 border border-emerald-500/30 bg-emerald-500/6 rounded-lg p-2.5 sm:p-3"
                 >
                   <div className="min-w-[140px] sm:min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -617,7 +622,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
             return (
               <div
                 key={`${ev.kind}-${ev.id}`}
-                className="border border-[var(--border)] bg-[var(--surface-2)]/35 rounded-xl p-3.5 space-y-2.5"
+                className="border border-[var(--border)] bg-[var(--surface-2)]/35 rounded-lg p-2.5 sm:p-3 space-y-2"
               >
                 <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                   <div className="min-w-[140px] sm:min-w-0 flex-1 space-y-1">
@@ -675,7 +680,7 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                         type="button"
                         onClick={() => void checkRenewalAdvice(ev.id)}
                         disabled={Boolean(adviceLoadingIds[ev.id])}
-                        className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center"
+                        className="btn-secondary !h-7 !w-7 !min-h-0 !p-0 justify-center shrink-0"
                         title={t('subs.renew.adviceBtn')}
                         aria-label={t('subs.renew.adviceBtn')}
                       >
@@ -690,10 +695,10 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                       <button
                         onClick={() => renewFromCalendar(ev)}
                         disabled={renewingId === ev.id}
-                        className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs"
+                        className="btn-primary !h-7 !min-h-0 !py-0 px-2.5 text-xs whitespace-nowrap shrink-0"
                       >
                         <RefreshCw
-                          className={`w-3 h-3 ${renewingId === ev.id ? 'animate-spin' : ''}`}
+                          className={`w-3.5 h-3.5 ${renewingId === ev.id ? 'animate-spin' : ''}`}
                         />
                         <span>{t('calendar.renewBtn')}</span>
                       </button>

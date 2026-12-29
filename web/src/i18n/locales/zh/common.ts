@@ -65,7 +65,7 @@ export const zhCommon = {
   daysLeft: '天后',
   overdueDays: '已逾期',
   dueToday: '今日到期',
-  chartTrend: '近 12 个月历史支出趋势',
+  chartTrend: '近 12 个月支出趋势',
 
   // Subscriptions Shared
   addSub: '新增订阅 / 资产',
@@ -87,7 +87,7 @@ export const zhCommon = {
 
   // Auth Existing Keys
   setupTitle: '初始化红茶账单',
-  setupDesc: '创建本地管理员账号，所有云厂密钥均采用 AES-256-GCM 加密落盘。',
+  setupDesc: '创建本地管理员账号',
   loginTitle: '登录红茶账单',
   username: '用户名',
   password: '密码',
@@ -171,14 +171,12 @@ export const zhCommon = {
   // AI Ledger Q&A
   'common.aiAsk.triggerBtn': 'AI 查账',
   'common.aiAsk.title': 'AI 查账',
-  'common.aiAsk.subtitle': '钱花哪去了、哪台机在吃灰，直接开口问',
-  'common.aiAsk.placeholder': '例如：今年域名一共花了多少钱？未来 30 天有哪些续费？',
+  'common.aiAsk.placeholder': '问问今年花费、续费或吃灰机器...',
   'common.aiAsk.send': '提问',
   'common.aiAsk.thinking': '翻账本中',
   'common.aiAsk.failedTitle': '查询失败',
   'common.aiAsk.failed': '查询失败，请稍后重试',
   'common.aiAsk.emptyTitle': '有啥想查的，尽管问',
-  'common.aiAsk.emptyDesc': '年度总账、近期续费、吃灰 VPS 或电费阶梯，直接问就行。',
   'common.aiAsk.starter1': '今年域名一共花了多少钱？',
   'common.aiAsk.starter2': '未来 30 天有哪些即将到期或续费？',
   'common.aiAsk.starter3': '支出最高的 5 个厂商是谁？',
@@ -199,7 +197,7 @@ export const zhCommon = {
   'common.aiAsk.whatIf.replaceable': '可平替下线',
   'common.aiAsk.whatIf.pros': '亮点',
   'common.aiAsk.whatIf.cons': '顾虑',
-  'common.aiAsk.action.title': '待确认操作（未写入数据库）',
+  'common.aiAsk.action.title': '待确认操作',
   'common.aiAsk.action.confirm': '确认执行',
   'common.aiAsk.action.saveDraft': '存入草稿',
   'common.aiAsk.action.cancel': '取消',

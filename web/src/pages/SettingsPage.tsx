@@ -233,7 +233,7 @@ export const SettingsPage: React.FC<{
   ]
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-4">
       <FluentPivot
         items={tabs}
         activeKey={activeSection}
@@ -264,7 +264,7 @@ export const SettingsPage: React.FC<{
       ) : (
         <>
           {activeSection === 'billing' && (
-            <div className="space-y-5">
+            <div className="space-y-3.5 sm:space-y-4">
               <GeneralTab
                 lang={lang}
                 isAdmin={isAdmin}
@@ -299,7 +299,7 @@ export const SettingsPage: React.FC<{
           )}
 
           {activeSection === 'sources' && (
-            <div className="space-y-5">
+            <div className="space-y-3.5 sm:space-y-4">
               <SourcesTab
                 lang={lang}
                 refreshTick={refreshTick}

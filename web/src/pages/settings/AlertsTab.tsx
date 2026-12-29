@@ -27,31 +27,13 @@ import {
 } from '../../components/FluentUI'
 import { SectionCard, SegmentedControl, FormField } from '../../components/PagePrimitives'
 
-const RULE_META_KEYS: Record<string, { titleKey: I18nKey; descKey: I18nKey }> = {
-  expiry_reminder: {
-    titleKey: 'settings.alerts.ruleExpiryTitle',
-    descKey: 'settings.alerts.ruleExpiryDesc',
-  },
-  cloud_low_balance: {
-    titleKey: 'settings.alerts.ruleCloudLowTitle',
-    descKey: 'settings.alerts.ruleCloudLowDesc',
-  },
-  ai_low_balance: {
-    titleKey: 'settings.alerts.ruleAILowTitle',
-    descKey: 'settings.alerts.ruleAILowDesc',
-  },
-  monthly_budget_exceeded: {
-    titleKey: 'settings.alerts.ruleBudgetTitle',
-    descKey: 'settings.alerts.ruleBudgetDesc',
-  },
-  sync_failure: {
-    titleKey: 'settings.alerts.ruleSyncFailTitle',
-    descKey: 'settings.alerts.ruleSyncFailDesc',
-  },
-  vps_traffic_high: {
-    titleKey: 'settings.alerts.ruleVpsHighTitle',
-    descKey: 'settings.alerts.ruleVpsHighDesc',
-  },
+const RULE_META_KEYS: Record<string, I18nKey> = {
+  expiry_reminder: 'settings.alerts.ruleExpiryTitle',
+  cloud_low_balance: 'settings.alerts.ruleCloudLowTitle',
+  ai_low_balance: 'settings.alerts.ruleAILowTitle',
+  monthly_budget_exceeded: 'settings.alerts.ruleBudgetTitle',
+  sync_failure: 'settings.alerts.ruleSyncFailTitle',
+  vps_traffic_high: 'settings.alerts.ruleVpsHighTitle',
 }
 
 function parseDaysText(raw: string): number[] {
@@ -442,7 +424,7 @@ export const AlertsTab: React.FC<{
               {t('settings.alerts.minBal')}
             </span>
             <input
-              className="input !w-24 !h-8 !min-h-0 !py-0 px-2.5 text-xs tabular-nums text-right"
+              className="input !w-20 sm:!w-24 !h-8 !min-h-0 !py-0 px-2 sm:px-2.5 text-xs tabular-nums text-right"
               type="number"
               step="any"
               min="0"
@@ -456,7 +438,7 @@ export const AlertsTab: React.FC<{
             />
             <FluentSelect
               size="sm"
-              className="!w-24 shrink-0"
+              className="!w-20 sm:!w-24 shrink-0"
               value={threshCur}
               onChange={(val) =>
                 updateRuleThreshold(idx, {
@@ -531,17 +513,16 @@ export const AlertsTab: React.FC<{
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-4">
       {/* Channels */}
       <SectionCard
         icon={BellRing}
         title={t('settings.alerts.chTitle')}
-        subtitle={t('settings.alerts.chSubtitle')}
         action={
           <button
             type="button"
             onClick={openCreateModal}
-            className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+            className="btn-primary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" /> {t('settings.alerts.addChannel')}
           </button>
@@ -559,7 +540,7 @@ export const AlertsTab: React.FC<{
             }
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-stretch">
             {channels.map((ch) => {
               const isTelegram = String(ch.type || '').toLowerCase() === 'telegram'
               const isEnabled = !!ch.enabled
@@ -595,7 +576,7 @@ export const AlertsTab: React.FC<{
               return (
                 <div
                   key={ch.id}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/30 p-3.5 xl:p-4 h-full flex flex-col gap-3 transition-shadow hover:shadow-sm"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/30 p-3 xl:p-4 h-full flex flex-col gap-2.5 transition-shadow hover:shadow-sm"
                 >
                   <div className="flex items-start justify-between gap-2.5">
                     <div
@@ -685,7 +666,7 @@ export const AlertsTab: React.FC<{
                         disabled={testingId === ch.id}
                         className="btn-secondary !h-7 !min-h-0 !py-0 !px-2 xl:!px-2.5 !gap-1 text-[11px] sm:text-xs whitespace-nowrap"
                       >
-                        <Send className={`w-3 h-3 ${testingId === ch.id ? 'animate-pulse' : ''}`} />
+                        <Send className={`w-3.5 h-3.5 ${testingId === ch.id ? 'animate-pulse' : ''}`} />
                         <span>
                           {testingId === ch.id ? t('testing') : t('settings.alerts.sendTest')}
                         </span>
@@ -721,23 +702,22 @@ export const AlertsTab: React.FC<{
       <SectionCard
         icon={SlidersHorizontal}
         title={t('settings.alerts.rulesTitle')}
-        subtitle={t('settings.alerts.rulesSubtitle')}
         action={
           <>
             <button
               type="button"
               onClick={evalNow}
               disabled={evaluating}
-              className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
+              className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
             >
-              <Play className={`w-3 h-3 ${evaluating ? 'animate-pulse' : ''}`} />
+              <Play className={`w-3.5 h-3.5 ${evaluating ? 'animate-pulse' : ''}`} />
               <span>{evaluating ? t('loading') : t('settings.alerts.evalNow')}</span>
             </button>
             <button
               type="button"
               onClick={saveRules}
               disabled={savingRules}
-              className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs"
+              className="btn-primary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
             >
               {savingRules ? t('loading') : t('save')}
             </button>
@@ -746,15 +726,14 @@ export const AlertsTab: React.FC<{
       >
         <div className="space-y-2.5">
           {rules.map((r, idx) => {
-            const meta = RULE_META_KEYS[r.rule_type]
-            const title = meta ? t(meta.titleKey) : r.rule_type
-            const desc = meta ? t(meta.descKey) : undefined
+            const titleKey = RULE_META_KEYS[r.rule_type]
+            const title = titleKey ? t(titleKey) : r.rule_type
             return (
               <div
                 key={r.rule_type}
-                className="flex flex-wrap items-center justify-between gap-3 border border-[var(--border)] rounded-xl px-3 py-2.5 sm:px-4 sm:py-3 bg-[var(--surface-2)]/25 hover:bg-[var(--surface-2)]/50 transition-colors"
+                className="flex flex-wrap items-center justify-between gap-2.5 border border-[var(--border)] rounded-lg px-3 py-2.5 sm:px-4 bg-[var(--surface-2)]/25 hover:bg-[var(--surface-2)]/50 transition-colors"
               >
-                <div className="min-w-[180px] flex-1">
+                <div className="min-w-[140px] flex-1">
                   <FluentToggle
                     id={`rule-${r.rule_type}`}
                     checked={!!r.enabled}
@@ -764,10 +743,9 @@ export const AlertsTab: React.FC<{
                       setRules(next)
                     }}
                     label={title}
-                    description={desc}
                   />
                 </div>
-                <div className="w-full sm:w-64 flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 shrink-0 sm:ml-auto">
+                <div className="w-full sm:w-auto sm:min-w-[240px] flex flex-nowrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2 shrink-0 sm:ml-auto">
                   {renderThresholdControl(r, idx)}
                 </div>
               </div>
@@ -780,7 +758,6 @@ export const AlertsTab: React.FC<{
       <SectionCard
         icon={History}
         title={t('settings.alerts.logsTitle')}
-        subtitle={t('settings.alerts.logsSubtitle')}
         action={
           logs.length > 0 ? (
             <FluentBadge appearance="outline" color="neutral" className="shrink-0">
@@ -800,7 +777,7 @@ export const AlertsTab: React.FC<{
             {logs.slice(0, 20).map((l) => (
               <div
                 key={l.id}
-                className="px-3.5 py-3 sm:px-4 text-xs flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2 sm:gap-3 hover:bg-[var(--surface-2)]/30 transition-colors"
+                className="px-3 py-2 sm:px-4 sm:py-2.5 text-xs flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2 sm:gap-3 hover:bg-[var(--surface-2)]/30 transition-colors"
               >
                 <div className="min-w-[160px] sm:min-w-0 flex-1">
                   <div className="font-medium break-words sm:truncate">{l.title}</div>
@@ -832,11 +809,6 @@ export const AlertsTab: React.FC<{
           editingChannel
             ? `${t('edit')} · ${editingChannel.name}`
             : t('settings.alerts.addChannel')
-        }
-        subtitle={
-          editingChannel
-            ? t('settings.alerts.modalEditSub')
-            : t('settings.alerts.modalCreateSub')
         }
         maxWidth="max-w-lg"
         footer={
@@ -881,7 +853,7 @@ export const AlertsTab: React.FC<{
 
           <FormField label={t('settings.alerts.chName')}>
             <input
-              className="input"
+              className="input !h-9 !min-h-0"
               value={chName}
               onChange={(e) => setChName(e.target.value)}
               placeholder={chType === 'telegram' ? 'My Telegram' : 'Feishu / Bark / Custom'}
@@ -899,7 +871,7 @@ export const AlertsTab: React.FC<{
             <>
               <FormField label={t('settings.alerts.botToken')}>
                 <input
-                  className="input font-mono"
+                  className="input !h-9 !min-h-0 font-mono"
                   type="password"
                   required={!editingChannel}
                   placeholder={
@@ -911,7 +883,7 @@ export const AlertsTab: React.FC<{
               </FormField>
               <FormField label={t('settings.alerts.chatId')}>
                 <input
-                  className="input font-mono"
+                  className="input !h-9 !min-h-0 font-mono"
                   required
                   value={tgChatID}
                   onChange={(e) => setTgChatID(e.target.value)}
@@ -922,7 +894,7 @@ export const AlertsTab: React.FC<{
             <>
               <FormField label={t('settings.alerts.whUrl')}>
                 <input
-                  className="input"
+                  className="input !h-9 !min-h-0"
                   required
                   value={whURL}
                   onChange={(e) => setWhURL(e.target.value)}
@@ -931,7 +903,7 @@ export const AlertsTab: React.FC<{
               </FormField>
               <FormField label={t('settings.alerts.whAuth')}>
                 <input
-                  className="input"
+                  className="input !h-9 !min-h-0"
                   type="password"
                   value={whAuthHdr}
                   onChange={(e) => setWhAuthHdr(e.target.value)}

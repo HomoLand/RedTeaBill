@@ -26,20 +26,26 @@ export const SectionCard: React.FC<SectionCardProps> = ({
   bodyClassName = '',
 }) => {
   return (
-    <section className={`card p-3.5 sm:p-6 space-y-3.5 sm:space-y-4 min-w-0 ${className}`}>
-      <div
-        className={`pb-3.5 sm:pb-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 ${headerClassName}`}
-      >
-        <div className="min-w-[150px] flex-1">
-          <div className="flex items-center gap-2 min-w-0">
+    <section className={`card p-3.5 sm:p-5 space-y-3.5 sm:space-y-4 min-w-0 ${className}`}>
+      <div className={`pb-3 border-b border-[var(--border)] ${headerClassName}`}>
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             {Icon && <Icon className="w-4 h-4 text-[var(--accent)] shrink-0" />}
-            <h2 className="text-sm font-semibold text-[var(--text)] truncate">{title}</h2>
+            <h2 className="text-sm font-semibold text-[var(--text)] whitespace-nowrap truncate">
+              {title}
+            </h2>
           </div>
-          {subtitle && (
-            <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">{subtitle}</p>
+          {action && (
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {action}
+            </div>
           )}
         </div>
-        {action && <div className="flex flex-wrap items-center gap-2 max-w-full">{action}</div>}
+        {subtitle && (
+          <p className="text-xs text-[var(--text-muted)] mt-1 leading-snug">
+            {subtitle}
+          </p>
+        )}
       </div>
       <div className={`min-w-0 ${bodyClassName}`}>{children}</div>
     </section>
@@ -77,7 +83,7 @@ export const KpiCard: React.FC<KpiCardProps> = ({
   onClick,
   className = '',
 }) => {
-  const baseClass = `card p-3.5 sm:p-4 h-full flex flex-col justify-between gap-2 text-left w-full min-w-0 ${
+  const baseClass = `card p-2.5 sm:p-4 h-full flex flex-col justify-between gap-1.5 sm:gap-2 text-left w-full min-w-0 ${
     onClick
       ? 'card-interactive cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60'
       : ''
@@ -85,24 +91,33 @@ export const KpiCard: React.FC<KpiCardProps> = ({
 
   const inner = (
     <>
-      <div className="flex items-start justify-between gap-2 min-w-0">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs font-medium text-[var(--text-muted)] truncate">{label}</span>
-            {badge}
+      <div className="space-y-1.5 sm:space-y-2 min-w-0">
+        <div className="flex items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <span className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)] truncate">
+              {label}
+            </span>
+            {badge && <span className="hidden sm:inline-flex shrink-0">{badge}</span>}
           </div>
-          <div className={`text-xl sm:text-2xl font-bold tabular-nums tracking-tight leading-tight break-words ${valueClassName}`}>
+          <div
+            className={`w-6 h-6 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center shrink-0 ${iconBgClass}`}
+          >
+            <Icon className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${iconClassName}`} />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+          <div
+            className={`text-[17px] sm:text-[22px] font-bold tabular-nums tracking-tight leading-tight break-words min-w-0 ${valueClassName}`}
+          >
             {value}
           </div>
-        </div>
-        <div
-          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${iconBgClass}`}
-        >
-          <Icon className={`w-4 h-4 ${iconClassName}`} />
+          {badge && <span className="sm:hidden inline-flex shrink-0">{badge}</span>}
         </div>
       </div>
+
       {sub && (
-        <div className="text-[11px] text-[var(--text-muted)] leading-snug tabular-nums">
+        <div className="text-[10.5px] sm:text-[11px] text-[var(--text-muted)] leading-snug tabular-nums min-w-0">
           {sub}
         </div>
       )}
@@ -139,6 +154,7 @@ export interface SegmentedControlProps<T extends string = string> {
   value: T
   onChange: (value: T) => void
   size?: 'sm' | 'md'
+  fullWidth?: boolean
   className?: string
 }
 
@@ -147,13 +163,14 @@ export function SegmentedControl<T extends string = string>({
   value,
   onChange,
   size = 'md',
+  fullWidth = false,
   className = '',
 }: SegmentedControlProps<T>) {
   return (
     <div
       role="group"
-      className={`inline-flex items-center gap-0.5 max-w-full overflow-x-auto no-scrollbar rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/60 p-0.5 ${
-        size === 'sm' ? 'h-7' : 'h-9'
+      className={`${fullWidth ? 'flex w-full' : 'inline-flex'} items-center gap-0.5 max-w-full overflow-x-auto no-scrollbar rounded-md border border-[var(--border)] bg-[var(--surface-2)]/60 p-0.5 ${
+        size === 'sm' ? 'h-7' : 'h-8'
       } ${className}`}
     >
       {items.map((item) => {
@@ -164,18 +181,18 @@ export function SegmentedControl<T extends string = string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(item.value)}
-            className={`inline-flex shrink-0 items-center justify-center gap-1 h-full whitespace-nowrap rounded-md transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
-              size === 'sm' ? 'px-2 text-[11.5px]' : 'px-3 text-xs'
+            className={`inline-flex ${fullWidth ? 'flex-1 min-w-0' : 'shrink-0'} items-center justify-center gap-1 h-full whitespace-nowrap rounded-[4px] transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
+              size === 'sm' ? 'px-2 text-[11.5px]' : 'px-2.5 text-xs'
             } ${
               active
                 ? 'bg-[var(--surface-solid)] text-[var(--text)] font-medium shadow-sm'
                 : 'text-[var(--text-muted)] hover:text-[var(--text)] font-normal'
             }`}
           >
-            <span>{item.label}</span>
+            <span className="truncate">{item.label}</span>
             {typeof item.count === 'number' && (
               <span
-                className={`tabular-nums rounded-full px-1.5 py-[0.5px] text-[10px] font-semibold leading-tight ${
+                className={`tabular-nums rounded-full px-1.5 py-[0.5px] text-[10px] font-semibold leading-tight shrink-0 ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                     : 'bg-[var(--surface-2)] text-[var(--text-muted)]'

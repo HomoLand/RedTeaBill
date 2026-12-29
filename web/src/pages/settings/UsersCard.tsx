@@ -202,12 +202,11 @@ export const UsersCard: React.FC<UsersCardProps> = ({
       <SectionCard
         icon={Users}
         title={t('settings.users.title')}
-        subtitle={t('settings.users.subtitle')}
         action={
           <button
             type="button"
             onClick={openCreate}
-            className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+            className="btn-primary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t('settings.users.addBtn')}</span>
@@ -233,7 +232,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
                     ? t('settings.users.lockedLastAdminTitle')
                     : undefined
                 return (
-                  <div key={u.id} className="p-3.5 space-y-2.5 text-xs">
+                  <div key={u.id} className="p-3 space-y-2 text-xs">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-7 h-7 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-subtle-border)] text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center shrink-0 uppercase">
@@ -375,7 +374,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
                         key={u.id}
                         className="hover:bg-[var(--surface-hover)] transition-colors"
                       >
-                        <td className="px-4 py-3">
+                        <td className="px-4 py-2.5">
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="w-7 h-7 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-subtle-border)] text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center shrink-0 uppercase">
                               {(u.username || 'U').slice(0, 1)}
@@ -397,7 +396,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
                             </div>
                           </div>
                         </td>
-                        <td className="px-3 py-3 whitespace-nowrap">
+                        <td className="px-3 py-2.5 whitespace-nowrap">
                           <FluentBadge
                             appearance="tint"
                             color={u.role === 'admin' ? 'brand' : 'neutral'}
@@ -410,14 +409,14 @@ export const UsersCard: React.FC<UsersCardProps> = ({
                             </span>
                           </FluentBadge>
                         </td>
-                        <td className="px-3 py-3 whitespace-nowrap">
+                        <td className="px-3 py-2.5 whitespace-nowrap">
                           <div className="flex items-center gap-1.5">
                             <FluentBadge appearance="outline" color="neutral">
                               {providerLabel(u.auth_provider)}
                             </FluentBadge>
                           </div>
                         </td>
-                        <td className="px-3 py-3 whitespace-nowrap">
+                        <td className="px-3 py-2.5 whitespace-nowrap">
                           <FluentBadge
                             appearance="tint"
                             color={u.enabled ? 'success' : 'danger'}
@@ -427,7 +426,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
                               : t('settings.users.statusDisabled')}
                           </FluentBadge>
                         </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -531,10 +530,7 @@ export const UsersCard: React.FC<UsersCardProps> = ({
             </FormField>
           )}
 
-          <FormField
-            label={t('settings.users.fieldEmail')}
-            hint={t('settings.users.fieldEmailHint')}
-          >
+          <FormField label={t('settings.users.fieldEmail')}>
             <input
               type="email"
               className="input !h-9 !min-h-0"
@@ -622,7 +618,6 @@ export const UsersCard: React.FC<UsersCardProps> = ({
               disabled={isEditingSelf || isEditingLastAdmin}
               onChange={(checked) => setForm({ ...form, enabled: checked })}
               label={t('settings.users.fieldEnabled')}
-              description={t('settings.users.fieldEnabledDesc')}
             />
           </div>
 

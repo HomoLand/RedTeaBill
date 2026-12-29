@@ -34,22 +34,23 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
     <SectionCard
       icon={Cloud}
       title={t('infra.cloud.title')}
-      subtitle={t('infra.cloud.subtitle')}
       action={
         <>
           <button
             type="button"
             onClick={() => onNavigate('settings', 'sources')}
-            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+            title={t('infra.cloud.manageSources')}
+            aria-label={t('infra.cloud.manageSources')}
+            className="btn-secondary !h-8 !w-8 sm:!w-auto !min-h-0 !p-0 sm:!px-3 text-xs shrink-0 justify-center whitespace-nowrap"
           >
             <Settings2 className="w-3.5 h-3.5" />
-            <span>{t('infra.cloud.manageSources')}</span>
+            <span className="hidden sm:inline">{t('infra.cloud.manageSources')}</span>
           </button>
           <button
             type="button"
             onClick={onSync}
             disabled={busy}
-            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
             <span>{t('infra.cloud.syncBtn')}</span>
@@ -73,7 +74,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
           }
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-stretch">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4 items-stretch">
           {cloudAccounts.map((acc: any) => {
             const cur = acc.currency || 'USD'
             const balance = Number(acc.balance) || 0
@@ -99,7 +100,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
             return (
               <div
                 key={acc.id || `${acc.source_id}-${acc.account_name}`}
-                className="h-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4 flex flex-col gap-3 min-w-0"
+                className="h-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 sm:p-4 flex flex-col gap-2.5 min-w-0"
               >
                 {/* Header */}
                 <div className="flex items-start justify-between gap-2 min-h-[38px]">

@@ -349,7 +349,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
         <div
           key={f.key}
           onClick={() => onCfgChange({ ...cfgValues, [f.key]: !checked })}
-          className={`rounded-xl border px-3 py-2.5 sm:px-3.5 flex items-center justify-between gap-3 transition-colors cursor-pointer select-none min-w-0 ${
+          className={`rounded-lg border px-3 py-2.5 sm:px-3.5 flex items-center justify-between gap-3 transition-colors cursor-pointer select-none min-w-0 ${
             checked
               ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]/15'
               : 'border-[var(--border)] bg-[var(--surface-2)]/35 hover:bg-[var(--surface-2)]/60'
@@ -459,7 +459,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
 
       {/* AI Auto-Adapt Panel for custom_ai */}
       {provider?.provider === 'custom_ai' && (
-        <div className="rounded-xl border border-violet-500/25 bg-violet-500/[0.04] px-3.5 py-2.5 space-y-2.5">
+        <div className="rounded-lg border border-violet-500/25 bg-violet-500/[0.04] px-3.5 py-2.5 space-y-2.5">
           <button
             type="button"
             onClick={() => setAdaptOpen((v) => !v)}
@@ -579,7 +579,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
 
           {inputOptions.length > 0 &&
             (allInputOptionsDependent ? (
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/30 p-3 sm:p-3.5">
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/30 p-3 sm:p-3.5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   {inputOptions.map((f) =>
                     renderField(

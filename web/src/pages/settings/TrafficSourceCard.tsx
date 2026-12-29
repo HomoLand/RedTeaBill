@@ -73,10 +73,9 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
     <SectionCard
       icon={Server}
       title={t('settings.traffic.title')}
-      subtitle={t('settings.traffic.subtitle')}
-      bodyClassName="space-y-4 text-xs"
+      bodyClassName="space-y-3.5 text-xs"
     >
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-2.5 items-stretch">
         {modeOptions.map((opt) => {
           const active = mode === opt.value
           return (
@@ -84,7 +83,7 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
               key={opt.value}
               type="button"
               onClick={() => setTrafficCfg({ ...trafficCfg, mode: opt.value })}
-              className={`text-left rounded-xl border px-3 py-2.5 sm:px-3.5 sm:py-3 transition-colors cursor-pointer min-w-0 ${
+              className={`h-full flex flex-col justify-start text-left rounded-lg border px-3 py-2 sm:px-3.5 sm:py-3 transition-colors cursor-pointer min-w-0 ${
                 active
                   ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/20'
                   : 'border-[var(--border)] bg-[var(--surface-2)]/35 hover:bg-[var(--surface-2)]/60'
@@ -109,15 +108,12 @@ export const TrafficSourceCard: React.FC<TrafficSourceCardProps> = ({
         />
       )}
 
-      <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
-          {t('settings.traffic.footerHint')}
-        </span>
+      <div className="pt-3.5 border-t border-[var(--border)] flex justify-end">
         <button
           type="button"
           onClick={saveTrafficSource}
           disabled={saving}
-          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0 ml-auto"
+          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0"
         >
           {saving ? t('loading') : t('save')}
         </button>

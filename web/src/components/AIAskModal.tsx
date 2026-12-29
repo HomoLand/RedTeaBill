@@ -384,10 +384,10 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
     const afterPct = Math.max(0, Math.min(100, Number(bi?.after_pct) || 0))
     const cur = wf.currency || 'CNY'
     return (
-      <div className="rounded-lg border border-violet-500/30 bg-violet-500/[0.04] p-3 space-y-2.5 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <FluentBadge color={color} appearance="tint" className="shrink-0">
+      <div className="rounded-lg border border-violet-500/30 bg-violet-500/[0.04] p-2.5 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <FluentBadge color={color} appearance="tint" className="shrink-0 !text-[10.5px]">
               {t(verdictKey)}
             </FluentBadge>
             <span className="font-semibold text-[var(--text)] break-words">
@@ -395,19 +395,19 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
             </span>
           </div>
           {wf.candidate?.annual_rtb ? (
-            <FluentBadge color="brand" appearance="outline" className="tabular-nums shrink-0 !text-[10.5px]">
+            <FluentBadge color="brand" appearance="outline" className="tabular-nums shrink-0 !text-[10px]">
               {t('common.aiAsk.whatIf.annualRtb', { rtb: Math.round(wf.candidate.annual_rtb) })}
             </FluentBadge>
           ) : null}
         </div>
 
-        <div className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+        <div className="text-[11.5px] text-[var(--text-secondary)] leading-snug">
           {wf.summary}
         </div>
 
         {bi && bi.monthly_budget > 0 && (
-          <div className="rounded-md border border-[var(--border)] bg-[var(--surface)]/70 p-2.5 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="rounded-md border border-[var(--border)] bg-[var(--surface)]/70 p-2 space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
               <span className="text-[var(--text-muted)]">
                 {t('common.aiAsk.whatIf.budgetImpact')}
               </span>
@@ -418,7 +418,7 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                 </span>
               </span>
             </div>
-            <div className="relative h-2 rounded-full bg-[var(--surface-2)] overflow-hidden">
+            <div className="relative h-1.5 rounded-full bg-[var(--surface-2)] overflow-hidden">
               <div
                 className={`absolute left-0 top-0 bottom-0 transition-all ${
                   bi.will_exceed_budget ? 'bg-red-500/80' : 'bg-violet-500/70'
@@ -435,9 +435,9 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
 
         {((wf.overlapping_assets && wf.overlapping_assets.length > 0) ||
           (wf.replaceable_candidates && wf.replaceable_candidates.length > 0)) && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
             {wf.overlapping_assets && wf.overlapping_assets.length > 0 && (
-              <div className="rounded-md border border-[var(--border)] bg-[var(--surface)]/60 p-2 space-y-1">
+              <div className="rounded-md border border-[var(--border)] bg-[var(--surface)]/60 p-2 space-y-0.5">
                 <div className="font-medium text-amber-600 dark:text-amber-400 inline-flex items-center gap-1">
                   <AlertTriangle className="w-3 h-3" />
                   <span>{t('common.aiAsk.whatIf.overlaps')}</span>
@@ -451,7 +451,7 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
               </div>
             )}
             {wf.replaceable_candidates && wf.replaceable_candidates.length > 0 && (
-              <div className="rounded-md border border-[var(--border)] bg-[var(--surface)]/60 p-2 space-y-1">
+              <div className="rounded-md border border-[var(--border)] bg-[var(--surface)]/60 p-2 space-y-0.5">
                 <div className="font-medium text-violet-600 dark:text-violet-400">
                   {t('common.aiAsk.whatIf.replaceable')}
                 </div>
@@ -467,7 +467,7 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
         )}
 
         {((wf.pros && wf.pros.length > 0) || (wf.cons && wf.cons.length > 0)) && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
             {wf.pros && wf.pros.length > 0 && (
               <div className="space-y-0.5">
                 <div className="font-medium text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
@@ -504,8 +504,8 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
     )
     const status = turn.actionStatus || 'pending'
     return (
-      <div className="rounded-lg border border-amber-500/35 bg-amber-500/[0.06] p-3 space-y-2.5 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="rounded-lg border border-amber-500/35 bg-amber-500/[0.06] p-2.5 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <span className="font-semibold text-amber-700 dark:text-amber-300">
             {t('common.aiAsk.action.title')}
           </span>
@@ -524,11 +524,11 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
           )}
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           {actions.map((act, idx) => (
             <div
               key={idx}
-              className="rounded-md border border-[var(--border)] bg-[var(--surface)]/75 p-2.5 space-y-1.5"
+              className="rounded-md border border-[var(--border)] bg-[var(--surface)]/75 p-2 space-y-1"
             >
               <div className="flex flex-wrap items-center gap-1.5">
                 <FluentBadge appearance="outline" color="warning" className="!text-[10px] font-mono">
@@ -603,43 +603,38 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
       open={open}
       onClose={() => !busy && onClose()}
       title={t('common.aiAsk.title')}
-      subtitle={t('common.aiAsk.subtitle')}
       maxWidth="max-w-3xl"
+      headerAction={
+        history.length > 0 ? (
+          <button
+            type="button"
+            onClick={handleReset}
+            disabled={busy}
+            className="btn-subtle !h-7 !py-0 !px-2 text-[11px] whitespace-nowrap shrink-0 border border-[var(--border)]/80 hover:border-[var(--border-strong)] disabled:opacity-50"
+            title={t('common.aiAsk.newChat')}
+          >
+            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('common.aiAsk.newChat')}</span>
+          </button>
+        ) : undefined
+      }
     >
-      <div className="space-y-3.5">
-        {/* Reset button (only when conversation has started) */}
-        {history.length > 0 && (
-          <div className="flex items-center justify-end">
-            <button
-              type="button"
-              onClick={handleReset}
-              disabled={busy}
-              className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>{t('common.aiAsk.newChat')}</span>
-            </button>
-          </div>
-        )}
-
+      <div className="space-y-2.5 sm:space-y-3">
         {/* Conversation turns */}
         {history.length === 0 && !busy && !err && (
-          <div className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-2)]/25 p-5 text-center space-y-2">
+          <div className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--surface-2)]/25 p-4 text-center space-y-2.5">
             <Sparkles className="w-5 h-5 text-violet-500 mx-auto" />
             <div className="text-xs font-medium text-[var(--text-secondary)]">
               {t('common.aiAsk.emptyTitle')}
             </div>
-            <div className="text-[11px] text-[var(--text-muted)]">
-              {t('common.aiAsk.emptyDesc')}
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5 text-left">
               {starters.map((s) => (
                 <button
                   key={s}
                   type="button"
                   disabled={busy}
                   onClick={() => void submitMessage(s)}
-                  className="px-3 py-1.5 rounded-lg text-[11px] leading-snug text-left border border-[var(--border)] bg-[var(--surface-2)]/50 hover:border-[var(--accent)]/50 hover:text-[var(--accent)] transition-colors cursor-pointer disabled:opacity-50"
+                  className="px-2.5 py-2 rounded-md text-[11px] leading-snug text-left border border-[var(--border)] bg-[var(--surface-2)]/50 hover:border-[var(--accent)]/50 hover:text-[var(--accent)] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {s}
                 </button>
@@ -649,15 +644,15 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
         )}
 
         {history.length > 0 && (
-          <div className="max-h-[52vh] overflow-y-auto space-y-3 pr-1">
+          <div className="max-h-[58vh] sm:max-h-[60vh] overflow-y-auto space-y-2.5 pr-1">
             {history.map((turn) => {
               const intentKey = `common.aiAsk.intent.${turn.result.intent}` as I18nKey
               const intentColor = INTENT_COLORS[turn.result.intent] || 'info'
               return (
-                <div key={turn.id} className="space-y-2">
+                <div key={turn.id} className="space-y-1.5">
                   {/* User bubble */}
                   <div className="flex justify-end">
-                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[var(--accent-soft)]/70 border border-[var(--accent)]/25 px-3.5 py-2 text-xs text-[var(--text)] break-words">
+                    <div className="max-w-[88%] rounded-2xl rounded-br-sm bg-[var(--accent-soft)]/70 border border-[var(--accent)]/25 px-3 py-1.5 text-xs text-[var(--text)] break-words">
                       <span>{turn.message}</span>
                       {turn.imageCount > 0 && (
                         <span className="ml-1.5 text-[10px] text-[var(--text-muted)]">
@@ -668,12 +663,12 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                   </div>
 
                   {/* Assistant bubble */}
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 space-y-2.5">
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-2.5 sm:p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <FluentBadge appearance="tint" color={intentColor} className="!text-[10px]">
                         {t(intentKey)}
                       </FluentBadge>
-                      <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                      <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0 truncate max-w-[60%]">
                         {turn.result.model}
                       </span>
                     </div>
@@ -704,7 +699,7 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                         {turn.result.matched_items.map((it, i) => (
                           <div
                             key={i}
-                            className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]"
+                            className="px-2.5 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]"
                           >
                             <div className="min-w-0 flex-1 break-words">
                               <span className="font-medium text-[var(--text)]">{it.name}</span>
@@ -803,7 +798,7 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                 onClick={() => fileRef.current?.click()}
                 title={t('common.aiAsk.attachImage')}
                 aria-label={t('common.aiAsk.attachImage')}
-                className="btn-secondary !h-10 !w-10 !min-h-0 !p-0 justify-center shrink-0"
+                className="btn-secondary !h-9 !w-9 !min-h-0 !p-0 justify-center shrink-0"
               >
                 <ImagePlus className="w-4 h-4" />
               </button>
@@ -813,7 +808,7 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
             ref={inputRef}
             type="text"
             maxLength={2000}
-            className="input !h-10 !min-h-0 flex-1 text-sm"
+            className="input !h-9 !min-h-0 flex-1 text-xs sm:text-sm"
             placeholder={t('common.aiAsk.placeholder')}
             value={message}
             disabled={busy}
@@ -822,12 +817,12 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
           <button
             type="submit"
             disabled={busy || (!message.trim() && images.length === 0)}
-            className="btn-primary !h-10 !min-h-0 !py-0 px-4 text-xs shrink-0"
+            className="btn-primary !h-9 !min-h-0 !py-0 px-3 sm:px-3.5 text-xs shrink-0 whitespace-nowrap"
           >
             {busy ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <Send className="w-4 h-4" />
+              <Send className="w-3.5 h-3.5" />
             )}
             <span>{busy ? t('common.aiAsk.thinking') : t('common.aiAsk.send')}</span>
           </button>

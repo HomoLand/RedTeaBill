@@ -110,12 +110,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoE
           backgroundColor: 'var(--surface-dialog)',
           boxShadow: 'var(--shadow-28)',
         }}
-        className="relative z-10 w-full max-w-[420px] rounded-2xl border border-[var(--border-strong)] backdrop-blur-2xl overflow-hidden animate-fluent-dialog"
+        className="relative z-10 w-full max-w-[420px] rounded-xl border border-[var(--border-strong)] backdrop-blur-2xl overflow-hidden animate-fluent-dialog"
       >
         {/* Subtle top crimson accent line */}
         <div className="h-[3px] w-full bg-gradient-to-r from-[var(--accent)] via-[#d96c3f] to-[var(--accent)]/60" />
 
-        <div className="p-5 sm:p-8 space-y-6">
+        <div className="p-4 sm:p-7 space-y-5">
           <div className="flex flex-col items-center text-center space-y-2.5">
             <button
               type="button"

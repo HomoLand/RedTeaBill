@@ -151,8 +151,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           count: toRedTeaBottles(budgetRemaining, redTeaPrice),
         })
 
+  const expiringDomainsCount = ((data.expiring_30d || []) as ExpiringItem[]).filter(
+    (item) => item.kind === 'domain',
+  ).length
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5 sm:space-y-4">
       <AttentionBanner
         lang={lang}
         expiring={data.expiring_30d || []}
@@ -162,14 +166,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         onNavigate={onNavigate}
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 items-stretch">
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-3.5 items-stretch">
         <KpiCard
           label={t('dashboard.kpiMonthlyTitle')}
           value={fmtMoney(k.total_monthly, cur, lang)}
           icon={Wallet}
           badge={
             budgetMood ? (
-              <FluentBadge color={budgetMood.color} appearance="tint" className="!text-[10px]">
+              <FluentBadge color={budgetMood.color} appearance="tint" className="!text-[9.5px] sm:!text-[10px] !px-1.5 !py-0">
                 {budgetMood.label}
               </FluentBadge>
             ) : undefined
@@ -177,9 +181,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           onClick={() => onNavigate('settings', 'billing')}
           title={t('dashboard.kpiMonthlyTooltip', { hint: totalRedTeaHint })}
           sub={
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               {budget > 0 && (
-                <div className="h-1.5 w-full rounded-full bg-[var(--surface-2)] overflow-hidden">
+                <div className="h-1 sm:h-1.5 w-full rounded-full bg-[var(--surface-2)] overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${
                       budgetPct > 100
@@ -195,7 +199,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 {k.mom_pct !== 0 && k.mom_pct !== undefined && (
                   <span
-                    className={`inline-flex items-center gap-0.5 font-medium ${
+                    className={`inline-flex items-center gap-0.5 font-medium whitespace-nowrap shrink-0 ${
                       k.mom_pct > 0 ? 'text-red-500' : 'text-emerald-600 dark:text-emerald-400'
                     }`}
                   >
@@ -223,7 +227,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           iconBgClass="bg-emerald-500/12"
           iconClassName="text-emerald-600 dark:text-emerald-400"
           badge={
-            <FluentBadge color="success" appearance="tint" className="!text-[10px]">
+            <FluentBadge color="success" appearance="tint" className="!text-[9.5px] sm:!text-[10px] !px-1.5 !py-0">
               {t('dashboard.kpiPaidBadge')}
             </FluentBadge>
           }
@@ -232,7 +236,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             count: toRedTeaBottles(monthCashProjected, redTeaPrice),
           })}
           sub={
-            <span className="block truncate">
+            <span className="block line-clamp-2 sm:truncate">
               {t('dashboard.kpiPaidSub', {
                 pending: fmtMoney(monthPendingEst, cur, lang),
                 projected: fmtMoney(monthCashProjected, cur, lang),
@@ -248,14 +252,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           iconBgClass="bg-blue-500/12"
           iconClassName="text-blue-600 dark:text-blue-400"
           badge={
-            <FluentBadge color="info" appearance="tint" className="!text-[10px]">
+            <FluentBadge color="info" appearance="tint" className="!text-[9.5px] sm:!text-[10px] !px-1.5 !py-0">
               {t('dashboard.kpiFixedBadge', { count: k.active_subs || 0 })}
             </FluentBadge>
           }
           onClick={() => onNavigate('subscriptions')}
           title={t('dashboard.kpiFixedTooltip')}
           sub={
-            <span className="block truncate">
+            <span className="block line-clamp-2 sm:truncate">
               {t('dashboard.kpiFixedSub', {
                 annual: fmtMoney(k.fixed_annual, cur, lang),
                 power: fmtMoney(k.electricity_30d_cost, cur, lang),
@@ -273,7 +277,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           iconClassName="text-violet-600 dark:text-violet-400"
           onClick={() => onNavigate('infra', 'cloud')}
           sub={
-            <span className="block truncate">
+            <span className="block line-clamp-2 sm:truncate">
               {t('dashboard.kpiBalanceSub', {
                 cloud: fmtMoney(cloudBal, cur, lang),
                 ai: fmtMoney(aiBal, cur, lang),
@@ -309,6 +313,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         cloudAccounts={data.cloud_accounts || []}
         aiAccounts={data.ai_accounts || []}
         domainsCount={Number(k.domains_count) || 0}
+        expiringDomainsCount={expiringDomainsCount}
         onNavigate={onNavigate}
       />
 

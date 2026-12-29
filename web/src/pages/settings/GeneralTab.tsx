@@ -71,14 +71,10 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
     <SectionCard
       icon={Coins}
       title={t('settings.general.title')}
-      subtitle={t('settings.general.subtitle')}
-      bodyClassName="space-y-5 text-xs"
+      bodyClassName="space-y-4 text-xs"
     >
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <FormField
-          label={t('settings.general.displayCurrency')}
-          hint={t('settings.general.displayCurrencyHint')}
-        >
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+        <FormField label={t('settings.general.displayCurrency')}>
           <FluentSelect
             value={displayCur}
             onChange={(val) => setGeneral({ ...general, display_currency: val })}
@@ -86,10 +82,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           />
         </FormField>
 
-        <FormField
-          label={t('settings.general.accountingCurrency')}
-          hint={t('settings.general.accountingCurrencyHint')}
-        >
+        <FormField label={t('settings.general.accountingCurrency')}>
           <FluentSelect
             value={accountingCur}
             onChange={(val) => setGeneral({ ...general, accounting_currency: val })}
@@ -102,7 +95,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           label={t('monthlyBudget')}
           hint={budgetConvertedPreview || undefined}
         >
-          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_190px] gap-2.5">
+          <div className="grid grid-cols-[minmax(0,1fr)_116px] sm:grid-cols-[minmax(0,1fr)_190px] gap-2 sm:gap-2.5">
             <input
               className="input !h-9 !min-h-0 tabular-nums"
               type="number"
@@ -148,15 +141,12 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         </FormField>
       </div>
 
-      <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
-          {t('settings.general.budgetHint')}
-        </span>
+      <div className="pt-3.5 border-t border-[var(--border)] flex justify-end">
         <button
           type="button"
           onClick={saveGeneral}
           disabled={saving}
-          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0 ml-auto"
+          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0"
         >
           {saving ? t('loading') : t('save')}
         </button>

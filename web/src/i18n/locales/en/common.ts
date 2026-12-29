@@ -67,7 +67,7 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
   daysLeft: 'd left',
   overdueDays: 'overdue',
   dueToday: 'Due today',
-  chartTrend: '12-Month Spend Trend',
+  chartTrend: '12-Month Spend',
 
   // Subscriptions Shared
   addSub: 'Add Asset / Sub',
@@ -89,7 +89,7 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
 
   // Auth Existing Keys
   setupTitle: 'Set up RedTeaBill',
-  setupDesc: 'Create your administrator account. All credentials are stored with AES-256-GCM encryption.',
+  setupDesc: 'Create local admin account',
   loginTitle: 'Sign in to RedTeaBill',
   username: 'Username',
   password: 'Password',
@@ -173,14 +173,12 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
   // AI Ledger Q&A
   'common.aiAsk.triggerBtn': 'Ask AI',
   'common.aiAsk.title': 'Ledger Q&A',
-  'common.aiAsk.subtitle': 'Ask where the budget went or which box is gathering dust',
-  'common.aiAsk.placeholder': 'e.g. How much did I spend on domains this year?',
+  'common.aiAsk.placeholder': 'Ask about spend, renewals, or idle nodes...',
   'common.aiAsk.send': 'Ask',
   'common.aiAsk.thinking': 'Checking',
   'common.aiAsk.failedTitle': 'Query Failed',
   'common.aiAsk.failed': 'Query failed',
   'common.aiAsk.emptyTitle': 'Ask about your ledger',
-  'common.aiAsk.emptyDesc': 'Query yearly spend, upcoming renewals, idle VPS nodes, or power tiers.',
   'common.aiAsk.starter1': 'How much did I spend on domains this year?',
   'common.aiAsk.starter2': 'What renews in the next 30 days?',
   'common.aiAsk.starter3': 'Who are my top 5 vendors by spend?',
@@ -201,7 +199,7 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
   'common.aiAsk.whatIf.replaceable': 'Replaceable',
   'common.aiAsk.whatIf.pros': 'Pros',
   'common.aiAsk.whatIf.cons': 'Cons',
-  'common.aiAsk.action.title': 'Pending Actions (Not yet applied)',
+  'common.aiAsk.action.title': 'Pending Actions',
   'common.aiAsk.action.confirm': 'Confirm & Apply',
   'common.aiAsk.action.saveDraft': 'Save to Drafts',
   'common.aiAsk.action.cancel': 'Cancel',

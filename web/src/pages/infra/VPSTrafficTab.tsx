@@ -1,5 +1,5 @@
 import React from 'react'
-import { Server, RefreshCw, AlertTriangle, Settings2 } from 'lucide-react'
+import { Server, RefreshCw, AlertTriangle, Settings2, ChevronRight } from 'lucide-react'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
@@ -53,11 +53,14 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
   return (
     <SectionCard
       icon={Server}
-      title={t('infra.vps.title')}
-      subtitle={
-        <span className="inline-flex flex-wrap items-center gap-2">
-          <span>{t('infra.vps.subtitle')}</span>
-          <FluentBadge appearance="tint" color="brand">
+      title={
+        <span className="inline-flex items-center gap-2 min-w-0 max-w-full">
+          <span className="truncate">{t('infra.vps.title')}</span>
+          <FluentBadge
+            appearance="tint"
+            color="brand"
+            className="hidden sm:inline-flex text-[10.5px] shrink-0"
+          >
             {strategyLabel}
           </FluentBadge>
         </span>
@@ -67,16 +70,18 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('settings', 'sources')}
-            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+            title={t('infra.vps.collection')}
+            aria-label={t('infra.vps.collection')}
+            className="btn-secondary !h-8 !w-8 sm:!w-auto !min-h-0 !p-0 sm:!px-3 text-xs shrink-0 justify-center whitespace-nowrap"
           >
             <Settings2 className="w-3.5 h-3.5" />
-            <span>{t('infra.vps.collection')}</span>
+            <span className="hidden sm:inline">{t('infra.vps.collection')}</span>
           </button>
           <button
             type="button"
             onClick={onSync}
             disabled={busy}
-            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
             <span>{t('infra.vps.syncBtn')}</span>
@@ -84,6 +89,21 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
         </>
       }
     >
+      {vpsList.length > 0 && (
+        <button
+          type="button"
+          onClick={() => onNavigate('settings', 'sources')}
+          className="sm:hidden w-full h-7 px-2.5 mb-3 rounded-md border border-[var(--border)] bg-[var(--surface-2)]/45 hover:bg-[var(--surface-hover)] flex items-center justify-between gap-2 text-[11px] transition-colors cursor-pointer"
+        >
+          <span className="font-medium text-[var(--accent-text)] truncate min-w-0">
+            {strategyLabel}
+          </span>
+          <span className="inline-flex items-center gap-0.5 text-[var(--text-muted)] shrink-0 whitespace-nowrap">
+            <span>{t('infra.vps.collection')}</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </span>
+        </button>
+      )}
       {vpsList.length === 0 ? (
         <EmptyState
           icon={Server}
@@ -91,7 +111,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
           description={t('infra.vps.emptyDesc')}
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 items-stretch">
           {vpsList.map((v: any) => {
             const unlimited = Number(v.quota_gb) <= 0
             const trafficCollected = v.traffic_collected !== false
@@ -144,11 +164,11 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
             return (
               <div
                 key={v.subscription_id}
-                className={`h-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4 flex flex-col gap-3 min-w-0 ${
+                className={`h-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 sm:p-4 flex flex-col gap-2.5 min-w-0 ${
                   high ? 'border-red-500/50 shadow-sm shadow-red-500/10' : ''
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start justify-between gap-2 min-h-[42px]">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                       <span className="font-semibold text-sm truncate max-w-full">

@@ -116,14 +116,14 @@ export const DraftsTab: React.FC<DraftsTabProps> = ({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5 sm:space-y-4">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 py-2">
         <button
           type="button"
           onClick={toggleAll}
           disabled={busy}
-          className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+          className="inline-flex items-center gap-1.5 h-8 px-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer whitespace-nowrap rounded-md"
         >
           {allSelected ? (
             <CheckSquare className="w-4 h-4 text-[var(--accent)]" />
@@ -143,7 +143,7 @@ export const DraftsTab: React.FC<DraftsTabProps> = ({
             onApplyBatch(selectedIds)
             setSelected({})
           }}
-          className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs"
+          className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs whitespace-nowrap shrink-0"
         >
           <Check className="w-3.5 h-3.5" />
           <span>{t('subs.draft.batchApply', { count: selectedIds.length })}</span>
@@ -170,9 +170,9 @@ export const DraftsTab: React.FC<DraftsTabProps> = ({
           return (
             <div
               key={d.id}
-              className="px-3.5 py-3 sm:px-4 flex flex-wrap items-start sm:items-center justify-between gap-3 hover:bg-[var(--surface-2)]/30 transition-colors"
+              className="px-3 py-2.5 sm:px-3.5 flex flex-wrap items-start sm:items-center justify-between gap-2 sm:gap-3 hover:bg-[var(--surface-2)]/30 transition-colors"
             >
-              <div className="flex items-start gap-2.5 min-w-[200px] flex-1">
+              <div className="flex items-start gap-2 min-w-[180px] flex-1">
                 <button
                   type="button"
                   onClick={() => toggleOne(d.id)}
@@ -185,22 +185,22 @@ export const DraftsTab: React.FC<DraftsTabProps> = ({
                     <Square className="w-4 h-4" />
                   )}
                 </button>
-                <div className="min-w-0 flex-1 space-y-1">
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-semibold text-sm text-[var(--text)] break-words">
+                    <span className="font-semibold text-[13px] text-[var(--text)] break-words">
                       {d.title}
                     </span>
                     <FluentBadge
                       appearance="tint"
                       color={ACTION_COLOR[d.action] || 'info'}
-                      className="!text-[10px]"
+                      className="!text-[10px] !px-1.5 !py-0 whitespace-nowrap shrink-0"
                     >
                       {t(actionKey)}
                     </FluentBadge>
                     <FluentBadge
                       appearance="outline"
                       color={SOURCE_COLOR[d.source] || 'neutral'}
-                      className="!text-[10px]"
+                      className="!text-[10px] !px-1.5 !py-0 whitespace-nowrap shrink-0"
                     >
                       {t(sourceKey)}
                     </FluentBadge>
@@ -225,12 +225,12 @@ export const DraftsTab: React.FC<DraftsTabProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+              <div className="flex items-center gap-1 shrink-0 ml-auto">
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => onApplyOne(d)}
-                  className="btn-primary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px]"
+                  className="btn-primary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] whitespace-nowrap"
                 >
                   <Check className="w-3 h-3" />
                   <span>{t('subs.draft.applyOne')}</span>

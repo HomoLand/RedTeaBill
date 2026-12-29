@@ -78,14 +78,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       open={open}
       onClose={() => !busy && onClose()}
       title={t('importBtn')}
-      subtitle={t('subs.import.subtitle')}
       footer={
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:w-auto sm:items-center sm:justify-end">
           <button
             type="button"
             onClick={onClose}
             disabled={busy}
-            className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
           >
             {t('cancel')}
           </button>
@@ -93,19 +92,20 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             type="button"
             onClick={runImport}
             disabled={busy || !data.trim()}
-            className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            className="btn-primary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
           >
-            <Upload className="w-3.5 h-3.5" />
+            <Upload className="w-3.5 h-3.5 shrink-0" />
             <span>{busy ? t('loading') : t('importBtn')}</span>
           </button>
         </div>
       }
     >
-      <div className="space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
           <SegmentedControl
             value={format}
             onChange={setFormat}
+            className="!h-8"
             items={[
               { value: 'json', label: 'JSON' },
               { value: 'csv', label: 'CSV' },
@@ -122,7 +122,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="btn-secondary h-9 text-xs"
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs whitespace-nowrap shrink-0"
           >
             <FileUp className="w-3.5 h-3.5" />
             <span>{t('subs.import.chooseFile')}</span>
@@ -153,7 +153,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
         <textarea
           className="input font-mono text-xs"
-          rows={8}
+          rows={7}
           placeholder={
             format === 'json'
               ? '[{"name":"...","category":"vps","currency":"USD","amount":10,"billing_cycle":"monthly"}]'

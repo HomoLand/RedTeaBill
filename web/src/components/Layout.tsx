@@ -327,7 +327,7 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Docked Windows 11 NavigationView Sidebar (md+ only; mobile uses bottom tab bar) */}
       <aside
         className={`hidden md:flex flex-col shrink-0 border-r border-[var(--border)] acrylic transition-[width] duration-180 ease-out ${
-          isCompact ? 'w-[60px] lg:w-[64px]' : 'w-[260px]'
+          isCompact ? 'w-[60px] lg:w-[64px]' : 'w-[236px]'
         }`}
       >
         {renderSidebarContent()}
@@ -336,7 +336,7 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Acrylic Header Bar */}
-        <header className="h-14 border-b border-[var(--border)] acrylic flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 lg:px-6 shrink-0 z-20">
+        <header className="h-12 sm:h-14 border-b border-[var(--border)] acrylic flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-4 lg:px-6 shrink-0 z-20">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
             <button
               type="button"
@@ -441,8 +441,8 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto overflow-x-hidden main-scroll px-3 py-3.5 sm:px-4 sm:py-5 lg:px-7 lg:py-6">
-          <div className="max-w-7xl mx-auto space-y-4 sm:space-y-5 min-w-0">{children}</div>
+        <main className="flex-1 overflow-y-auto overflow-x-hidden main-scroll px-2.5 py-2.5 sm:px-4 sm:py-4 lg:px-6 lg:py-5">
+          <div className="max-w-7xl mx-auto space-y-3.5 sm:space-y-4 min-w-0">{children}</div>
         </main>
 
         {/* Mobile Bottom Navigation Bar */}
@@ -450,7 +450,7 @@ export const Layout: React.FC<LayoutProps> = ({
           aria-label="Primary"
           className="md:hidden shrink-0 border-t border-[var(--border)] acrylic pb-[env(safe-area-inset-bottom)] z-10"
         >
-          <div className="grid grid-cols-5 h-14">
+          <div className="grid grid-cols-5 h-[52px]">
             {navItems.map((item) => {
               const Icon = item.icon
               const active = page === item.key

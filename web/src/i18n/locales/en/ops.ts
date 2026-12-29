@@ -13,8 +13,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
 
   // CloudAccountsTab
   'infra.cloud.title': 'Cloud Accounts',
-  'infra.cloud.subtitle':
-    'Full view of balances, credits/vouchers, MTD spend, top services, and traffic quotas across synced cloud accounts.',
   'infra.cloud.manageSources': 'Manage Sources',
   'infra.cloud.syncBtn': 'Sync Cloud',
   'infra.cloud.emptyTitle': 'No cloud account snapshots',
@@ -36,8 +34,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
 
   // AICreditsTab
   'infra.ai.title': 'Model Provider Credits',
-  'infra.ai.subtitle':
-    'Track remaining balances and cumulative usage across model providers.',
   'infra.ai.manageSources': 'Manage Sources',
   'infra.ai.syncBtn': 'Sync Credits',
   'infra.ai.emptyTitle': 'No model provider snapshots',
@@ -59,8 +55,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.vps.strategyProviderOnly': 'Provider / Panel Only',
   'infra.vps.strategyProviderFirst': 'Provider / Panel First',
   'infra.vps.title': 'VPS Traffic & Resources',
-  'infra.vps.subtitle':
-    'Track monthly traffic quotas plus node CPU, memory, and disk usage; ≥85% flags warning.',
   'infra.vps.collection': 'Collection',
   'infra.vps.syncBtn': 'Sync Now',
   'infra.vps.cycleRange': 'Cycle {start} → {end}',
@@ -128,13 +122,9 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.power.promDisabledMsg':
     'Configure a read-only Prometheus endpoint in Settings → Data Sources to estimate 30d electricity cost automatically.',
   'infra.power.configureProm': 'Configure Prometheus',
-  'infra.power.activeTariff': 'Active tariff:',
-  'infra.power.dataSource': 'Data source:',
   'infra.power.usage30d': '30d Usage',
   'infra.power.cost30d': '30d Est. Cost',
   'infra.power.billsTitle': 'Actual Electricity Bills',
-  'infra.power.billsSubtitle':
-    'Archived in Subscriptions & Bills → Actual Bills; shown here to reconcile Prometheus estimates.',
   'infra.power.addBill': 'Add Electricity Bill',
   'infra.power.billsEmptyTitle': 'No electricity bills recorded',
   'infra.power.billsEmptyDesc':
@@ -142,8 +132,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
 
   // DomainsTab
   'infra.domains.title': 'Domains & RDAP Expiry',
-  'infra.domains.subtitle':
-    'Domain expiries and auto-renew status across registrars, Cloudflare, and RDAP.',
   'infra.domains.syncBtn': 'Sync Domains',
   'infra.domains.emptyTitle': 'No domains found',
   'infra.domains.emptyDesc':
@@ -169,16 +157,12 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.general.saved': 'General settings saved',
   'settings.general.saveFailed': 'Save failed',
   'settings.general.title': 'Currency & Budget',
-  'settings.general.subtitle': 'Separate display currency, accounting currency, and budget currency.',
   'settings.general.displayCurrency': 'Display Currency',
-  'settings.general.displayCurrencyHint': 'Controls dashboard, chart, and summary display only, including RTB.',
   'settings.general.accountingCurrency': 'Accounting Currency',
-  'settings.general.accountingCurrencyHint': 'Used to lock bill settlement FX and historical rollups, fiat only.',
   'settings.general.rtbPriceLabel': 'RedTea Unit Price (CNY / bottle)',
   'settings.general.rtbConvLabel': 'RedTea Rate',
   'settings.general.rtbConvText':
     '1 RTB = ¥{price} CNY · 1 USD ≈ {rate} RTB',
-  'settings.general.budgetHint': 'Set to 0 to disable the monthly cap.',
   'settings.general.rtbAdminOnlyHint': 'Global price is editable by admins only.',
 
   // FXTab
@@ -189,9 +173,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.fx.overrideSaved': 'Override saved: 1 USD = {num} {cur}',
   'settings.fx.overrideFailed': 'Failed to save override',
   'settings.fx.title': 'Exchange Rates',
-  'settings.fx.subtitle':
-    'Auto-synced against 1 USD; leave override blank to reset.',
-  'settings.fx.subtitleReadOnly': 'Managed by administrators · read-only.',
   'settings.fx.syncBtn': 'Sync Rates',
   'settings.fx.colCurrency': 'Currency',
   'settings.fx.colSynced': 'Synced (1 USD)',
@@ -208,7 +189,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.tariff.saved': 'Tariff saved & recalculated',
   'settings.tariff.saveFailed': 'Failed to save tariff',
   'settings.tariff.title': 'Electricity Tariff',
-  'settings.tariff.subtitle': 'Flat or tiered rates with live preview.',
   'settings.tariff.modeTiered': 'Tiered',
   'settings.tariff.modeFlat': 'Flat Rate',
   'settings.tariff.cycleLabel': 'Tier Cycle',
@@ -243,8 +223,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.prom.testFailed': 'Test failed',
   'settings.prom.testReqFailed': 'Test failed',
   'settings.prom.title': 'Prometheus',
-  'settings.prom.subtitle':
-    'Read-only connection and unified PromQL queries for power, traffic, and node resources.',
   'settings.prom.disabled': 'Disabled',
   'settings.prom.url': 'Prometheus URL',
   'settings.prom.authType': 'Auth Type',
@@ -264,10 +242,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.prom.tabPower': 'Power',
   'settings.prom.tabTraffic': 'VPS Traffic',
   'settings.prom.tabNode': 'Node Resources',
-  'settings.prom.trafficPromqlHint':
-    'Uses {{node}} and {{window}} placeholders; leave blank to restore default interface traffic queries.',
-  'settings.prom.nodeMetricsHint':
-    'Collects node CPU, memory, and disk usage with {{node}}; leave blank for defaults.',
   'settings.prom.nodeCpuLabel': 'CPU 7d Avg PromQL',
   'settings.prom.nodeMemLabel': 'Memory 7d Avg PromQL',
   'settings.prom.nodeDiskLabel': 'Disk Usage PromQL',
@@ -279,7 +253,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.prom.queryOkCoresNoNode': '{cores} vCPU',
   'settings.prom.queryOkCapGb': '{value} · {node}',
   'settings.prom.queryOkCapGbNoNode': '{value}',
-  'settings.prom.footerHint': 'Credentials are encrypted at rest; test before saving.',
   'settings.prom.aiAssistBtn': 'AI Assist',
   'settings.prom.aiGoalPower30d': '30d Power kWh',
   'settings.prom.aiGoalPowerYtd': 'Annual YTD kWh',
@@ -334,27 +307,17 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.power.saved': 'Power collection settings saved',
   'settings.power.saveFailed': 'Failed to save power settings',
   'settings.power.title': 'Power Collection',
-  'settings.power.subtitle': 'Choose a power source; applies your active tariff.',
   'settings.power.promDisabledTitle': 'Prometheus Disabled',
   'settings.power.promDisabledMsg':
     'Enable the Prometheus connection above to test or sync PromQL.',
   'settings.power.exprLabel': 'Power PromQL',
-  'settings.power.exprHint':
-    'Expression should return a scalar 30-day cumulative usage (kWh).',
   'settings.power.ytdExprLabel': 'YTD Cumulative PromQL',
-  'settings.power.ytdExprHint':
-    'When using annual tiered rates, provide total current-year kWh to auto-compute tier offset; leave blank to use baseline + bills.',
   'settings.power.ytdExprPlaceholder': 'e.g. sgcc_year_ele_num',
   'settings.power.presetsLabel': 'Presets:',
   'settings.power.testOkMsg': '{kwh} kWh/30d · est. {cost}',
   'settings.power.staticLabel': 'Static Wattage',
   'settings.power.fallbackLabel': 'Fallback Wattage',
-  'settings.power.staticHint':
-    'Estimates monthly usage as W × 720h (0 leaves empty).',
-  'settings.power.fallbackHint':
-    'Used as W × 720h only when Prometheus has no data and no bill exists (0 disables).',
   'settings.power.previewPrefix': 'Preview at active tariff: ',
-  'settings.power.footerHint': 'Saving immediately refreshes monthly totals and active source.',
 
   // TrafficSourceCard
   'settings.traffic.modeProviderFirstTitle': 'Provider / Panel First',
@@ -369,14 +332,11 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.traffic.saved': 'Traffic collection settings saved',
   'settings.traffic.saveFailed': 'Failed to save traffic settings',
   'settings.traffic.title': 'Traffic Collection',
-  'settings.traffic.subtitle': 'Priority between provider/panel APIs and Prometheus.',
   'settings.traffic.promDisabledTitle': 'Prometheus Disabled',
   'settings.traffic.promDisabledMsg':
     'Enable the Prometheus connection above to sync node traffic.',
   'settings.traffic.txLabel': 'VPS TX PromQL',
   'settings.traffic.rxLabel': 'VPS RX PromQL',
-  'settings.traffic.footerHint':
-    'Usage & Quotas → VPS Traffic will immediately reflect this strategy.',
 
   // SourcesTab & SourceWizardForm
   'settings.sources.hlCredits': 'Credits {amount}',
@@ -429,8 +389,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.sources.inlineFailTitle': 'Test failed · {time}',
   'settings.sources.inlineVerified': 'Credentials verified',
   'settings.sources.viewLastErr': 'View last sync error',
-  'settings.sources.modalPickSub':
-    'Pick a cloud, VPS panel, registrar/RDAP, or model provider to connect',
   'settings.sources.modalEditSub': 'Provider: {name}',
   'settings.sources.back': 'Back',
   'settings.sources.stepPick': 'Choose Provider',
@@ -462,20 +420,11 @@ export const enOps: Record<keyof typeof zhOps, string> = {
 
   // AlertsTab
   'settings.alerts.ruleExpiryTitle': 'Upcoming Expiry',
-  'settings.alerts.ruleExpiryDesc': 'Comma-separated lead days, e.g. 30, 7, 1',
   'settings.alerts.ruleCloudLowTitle': 'Cloud Low Balance',
-  'settings.alerts.ruleCloudLowDesc':
-    'Alert when balance converted to the selected threshold currency falls below this value',
   'settings.alerts.ruleAILowTitle': 'Model Low Balance',
-  'settings.alerts.ruleAILowDesc':
-    'Alert when balance converted to the selected threshold currency falls below this value',
   'settings.alerts.ruleBudgetTitle': 'Budget Exceeded',
-  'settings.alerts.ruleBudgetDesc': 'Percent of monthly budget threshold',
   'settings.alerts.ruleSyncFailTitle': 'Source Sync Failed',
-  'settings.alerts.ruleSyncFailDesc':
-    'Trigger after N consecutive failed billing source syncs',
   'settings.alerts.ruleVpsHighTitle': 'VPS Traffic High',
-  'settings.alerts.ruleVpsHighDesc': 'Percent of monthly VPS traffic quota',
   'settings.alerts.loadFailed': 'Failed to load alerts',
   'settings.alerts.invalidHeaders': 'Custom Headers must be a valid JSON object',
   'settings.alerts.chUpdated': 'Updated channel "{name}"',
@@ -501,7 +450,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.alerts.consecutiveFailures': 'Failures',
   'settings.alerts.unitTimes': '×',
   'settings.alerts.chTitle': 'Notification Channels',
-  'settings.alerts.chSubtitle': 'Telegram & Webhook channels with encrypted credentials.',
   'settings.alerts.addChannel': 'Add Channel',
   'settings.alerts.chEmptyTitle': 'No notification channels yet',
   'settings.alerts.chEmptyDesc':
@@ -513,17 +461,12 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.alerts.viewLastErr': 'View last test error',
   'settings.alerts.sendTest': 'Send Test',
   'settings.alerts.rulesTitle': 'Alert Rules',
-  'settings.alerts.rulesSubtitle': 'Deduplicated per rule & entity per day.',
   'settings.alerts.evalNow': 'Evaluate Now',
   'settings.alerts.logsTitle': 'Alert History',
-  'settings.alerts.logsSubtitle': 'Latest 20 alert deliveries.',
   'settings.alerts.logsEmptyTitle': 'No alert history yet',
   'settings.alerts.logsEmptyDesc': 'All quiet on the alert front.',
   'settings.alerts.logSent': 'sent',
   'settings.alerts.logFailed': 'failed',
-  'settings.alerts.modalEditSub':
-    'Leave secret fields blank to keep existing encrypted values',
-  'settings.alerts.modalCreateSub': 'Supports Telegram Bot and generic webhooks',
   'settings.alerts.typeWebhook': 'Generic Webhook',
   'settings.alerts.typeLockedMsg': 'Channel type is locked when editing.',
   'settings.alerts.chName': 'Name',
@@ -548,11 +491,8 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.llm.manualOpt': 'Manual standalone credentials',
   'settings.llm.reuseOpt': 'Reuse model provider · {name} · {provider}',
   'settings.llm.title': 'AI Assistant',
-  'settings.llm.subtitle': 'Configure one model connection and toggle AI features as needed.',
   'settings.llm.disabled': 'Disabled',
   'settings.llm.sourceLabel': 'Credential Source',
-  'settings.llm.sourceHint':
-    'Optionally reuse a connected model provider key. OpenAI requires a standard api_key.',
   'settings.llm.providerLabel': 'Provider',
   'settings.llm.providerOpenAI': 'OpenAI / Compatible',
   'settings.llm.modelLabel': 'Model',
@@ -569,14 +509,8 @@ export const enOps: Record<keyof typeof zhOps, string> = {
     'The billing admin_api_key cannot call chat completions. Add a standard api_key to this OpenAI source in Settings → Data Sources, or switch to standalone credentials.',
   'settings.llm.featuresTitle': 'Features',
   'settings.llm.smartEntryLabel': 'Smart Entry',
-  'settings.llm.smartEntryDesc':
-    'Enable AI text and receipt parsing inside Subscriptions & Bills.',
   'settings.llm.visionLabel': 'Screenshot Vision',
-  'settings.llm.visionDesc':
-    'Allow pasting Ctrl+V or uploading receipt screenshots on multimodal models.',
   'settings.llm.insightsLabel': 'Cost & Utilization Insights',
-  'settings.llm.insightsDesc':
-    'Audit traffic and node utilization on demand or on a schedule to spot savings.',
   'settings.llm.insightsManual': 'Manual only',
   'settings.llm.insightsDaily': 'Daily',
   'settings.llm.insightsWeekly': 'Weekly',
@@ -590,7 +524,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.llm.scopeAi': 'Model Credits',
   'settings.llm.scopePower': 'Electricity',
   'settings.llm.digestLabel': 'Periodic Digest Push',
-  'settings.llm.digestDesc': 'Send monthly or weekly summaries through enabled Telegram / Webhook channels.',
   'settings.llm.digestMonthly': 'Monthly',
   'settings.llm.digestWeekly': 'Weekly',
   'settings.llm.digestLangZh': '中文',
@@ -601,15 +534,10 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.llm.digestNoDelivery': 'Digest generated, but no channel accepted delivery',
   'settings.llm.digestSendFailed': 'Failed to send digest',
   'settings.llm.renewalAdviceLabel': 'Renewal Advisor',
-  'settings.llm.renewalAdviceDesc': 'Weigh whether a subscription is worth renewing in the renew modal and calendar.',
   'settings.llm.promqlAssistLabel': 'PromQL Assistant',
-  'settings.llm.promqlAssistDesc': 'Help draft and troubleshoot PromQL in Prometheus settings.',
   'settings.llm.qaLabel': 'Ledger Q&A Console',
-  'settings.llm.qaDesc': 'Enable multi-turn natural-language console (Q&A, What-If, and confirmed proposals).',
   'settings.llm.alertAttrLabel': 'AI Alert Attribution',
-  'settings.llm.alertAttrDesc': 'Append concise root-cause and stop-loss tips to outgoing alert messages.',
   'settings.llm.tgBotLabel': 'Telegram Two-way AI Bot',
-  'settings.llm.tgBotDesc': 'Reuse a configured Telegram channel for text/screenshot Q&A, What-If checks, and button-confirmed entries.',
   'settings.llm.tgBotChannel': 'Telegram Channel',
   'settings.llm.tgBotChannelAuto': 'Auto (first Telegram channel)',
   'settings.llm.tgBotAllowedChats': 'Allowed Chat IDs',
@@ -626,10 +554,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.wizard.aiAdaptFail': 'Auto-adapt failed',
   'settings.llm.testOkTitle': 'Parse Test OK',
   'settings.llm.testFailTitle': 'Test Failed',
-  'settings.llm.footerReused':
-    'Reusing a connected model provider stores only a reference ID.',
-  'settings.llm.footerManual':
-    'Leave API key blank to keep the saved key; compatible with OpenAI-style models.',
 
   // SecurityTab
   'settings.security.copiedLabel': 'Copied {label}',
@@ -647,8 +571,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.security.pwUpdated': 'Password updated',
   'settings.security.pwUpdateFailed': 'Password update failed',
   'settings.security.title': 'SSO & System Metrics',
-  'settings.security.subtitle':
-    'External SSO login and /metrics protection, instance telemetry only.',
   'settings.security.ssoMode': 'SSO Mode',
   'settings.security.ssoDisabled': 'Local Login Only',
   'settings.security.ssoHeader': 'Trusted Proxy Header',
@@ -666,11 +588,9 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.security.oidcClientId': 'Client ID',
   'settings.security.oidcClientSecret': 'Client Secret',
   'settings.security.oidcRedirectUrl': 'Callback URL',
-  'settings.security.oidcRedirectHint': 'Register this exact URL in your SSO provider. Fill explicitly if reverse-proxy detection differs.',
   'settings.security.oidcCopyRedirect': 'Copy callback URL',
   'settings.security.oidcScopes': 'OIDC Scopes',
   'settings.security.autoRegisterLabel': 'SSO Auto-Register',
-  'settings.security.autoRegisterHint': 'When off, only pre-created active users can sign in via SSO.',
   'settings.security.autoRegisterWarning': 'New SSO users automatically receive an isolated standard account.',
   'settings.security.autoRegisterWarnTitle': 'Security Note',
   'settings.security.secretKeep': 'Leave blank to keep existing',
@@ -684,24 +604,18 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.security.mcpDesc': 'Connect external AI clients & agents using a Personal API Token (rtb_...).',
   'settings.security.copyJson': 'Copy JSON',
   'settings.security.copyYaml': 'Copy YAML',
-  'settings.security.authFooterHint':
-    'Changes to SSO and metrics auth take effect immediately after saving.',
   'settings.security.pwTitle': 'Change Password',
-  'settings.security.pwSubtitle': 'Other active sessions will be signed out.',
   'settings.security.pwCurrent': 'Current Password',
   'settings.security.pwCurrentPlaceholder': 'Current Password',
   'settings.security.pwNew': 'New Password',
   'settings.security.pwNewPlaceholder': 'At least 6 characters',
   'settings.security.pwUpdateBtn': 'Update Password',
   'settings.security.pwSetTitle': 'Set Password',
-  'settings.security.pwSetSubtitle': 'Set a sign-in password for this local account.',
   'settings.security.pwSetBtn': 'Set Password',
   'settings.security.pwManagedBySsoTitle': 'Managed by SSO',
   'settings.security.pwManagedBySsoDesc':
     'This account signs in via external SSO and cannot set or use a local password.',
   'settings.security.tokensTitle': 'API Tokens & Metrics',
-  'settings.security.tokensSubtitle':
-    'For REST API calls and /api/v1/metrics scraping; personal API token required.',
   'settings.security.openApiDocs': 'API Docs',
   'settings.security.copyEndpoint': 'Copy endpoint URL',
   'settings.security.userMetricsSnippetTitle': '/api/v1/metrics Scrape Config',
@@ -720,7 +634,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
 
   // UsersCard
   'settings.users.title': 'Users',
-  'settings.users.subtitle': 'Isolated per-user workspaces. Unregistered SSO logins are denied by default.',
   'settings.users.addBtn': 'Add User',
   'settings.users.empty': 'No users found',
   'settings.users.colUser': 'User',
@@ -744,7 +657,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.users.fieldUsernamePlaceholder': 'e.g. alice, matched on SSO login',
   'settings.users.fieldEmail': 'Email',
   'settings.users.fieldEmailPlaceholder': 'alice@example.com',
-  'settings.users.fieldEmailHint': 'SSO logins with a matching email will also map to this user.',
   'settings.users.fieldRole': 'Role',
   'settings.users.fieldProvider': 'Primary Sign-in Method',
   'settings.users.fieldPassword': 'Password',
@@ -756,7 +668,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.users.switchToSsoWarnMsg':
     'Saving will clear this user’s local password and revoke all active sessions. They will only be able to sign in via SSO.',
   'settings.users.fieldEnabled': 'Account Enabled',
-  'settings.users.fieldEnabledDesc': 'Disabling revokes all active sessions and blocks local, SSO, and API token access.',
   'settings.users.enableBtn': 'Enable',
   'settings.users.disableBtn': 'Disable',
   'settings.users.editBtn': 'Edit',

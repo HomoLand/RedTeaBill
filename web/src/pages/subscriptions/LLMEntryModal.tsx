@@ -649,15 +649,14 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
       onClose={() => !busy && !saving && onClose()}
       maxWidth={step === 'review' ? 'max-w-3xl' : 'max-w-2xl'}
       title={t('llmEntry')}
-      subtitle={t('subs.llm.subtitle')}
       footer={
         step === 'input' ? (
-          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+          <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:w-auto sm:items-center sm:justify-end">
             <button
               type="button"
               onClick={onClose}
               disabled={busy}
-              className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+              className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
             >
               {t('cancel')}
             </button>
@@ -666,9 +665,9 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                 type="button"
                 onClick={() => void runBulkParse()}
                 disabled={busy || !bulkText.trim()}
-                className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+                className="btn-primary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
               >
-                <Sparkles className={`w-4 h-4 ${busy ? 'animate-pulse' : ''}`} />
+                <Sparkles className={`w-3.5 h-3.5 shrink-0 ${busy ? 'animate-pulse' : ''}`} />
                 <span>
                   {busy ? t('subs.import.aiBulkParsing') : t('subs.import.aiBulkSubmit')}
                 </span>
@@ -678,24 +677,24 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                 type="button"
                 onClick={runParse}
                 disabled={!canParse}
-                className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+                className="btn-primary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
               >
-                <Sparkles className={`w-4 h-4 ${busy ? 'animate-pulse' : ''}`} />
+                <Sparkles className={`w-3.5 h-3.5 shrink-0 ${busy ? 'animate-pulse' : ''}`} />
                 <span>{busy ? t('subs.llm.parsing') : t('subs.llm.parseBtn')}</span>
               </button>
             )}
           </div>
         ) : (
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <div className="flex w-full flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
             <button
               type="button"
               onClick={() => setStep('input')}
               disabled={saving}
-              className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+              className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center w-full sm:w-auto"
             >
               {t('subs.llm.back')}
             </button>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
               {singleDraft &&
                 singleDraft.execStatus !== 'saved' &&
                 (singleDraft.action === 'create_subscription' ||
@@ -704,7 +703,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                     type="button"
                     onClick={() => openFullFormForDraft(singleDraft)}
                     disabled={saving}
-                    className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+                    className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-3.5 text-xs whitespace-nowrap rounded-md justify-center flex-1 sm:flex-none"
                   >
                     {singleDraft.action === 'add_bill'
                       ? t('subs.llm.editBillBtn')
@@ -716,9 +715,9 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                   type="button"
                   onClick={() => void saveSelectedToDrafts()}
                   disabled={saving}
-                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs"
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3 text-xs whitespace-nowrap rounded-md justify-center flex-1 sm:flex-none"
                 >
-                  <Inbox className="w-3.5 h-3.5" />
+                  <Inbox className="w-3.5 h-3.5 shrink-0" />
                   <span>{t('subs.draft.saveSelected', { count: selectedDrafts.length })}</span>
                 </button>
               )}
@@ -726,9 +725,9 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                 type="button"
                 onClick={handleSaveSelected}
                 disabled={saving || selectedDrafts.length === 0}
-                className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+                className="btn-primary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center flex-1 sm:flex-none"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>{primaryBtnLabel}</span>
               </button>
             </div>
@@ -736,7 +735,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
         )
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-3">
         <FluentStepper
           steps={[
             { key: 'input', label: t('subs.llm.stepInput') },
@@ -747,7 +746,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
 
         {step === 'input' && (
           <div
-            className={`space-y-3.5 rounded-xl transition-all ${
+            className={`space-y-3 rounded-xl transition-all ${
               dragOver && supportsVision
                 ? 'p-2.5 -m-2.5 border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft)]/50'
                 : ''
@@ -773,6 +772,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
             <SegmentedControl
               value={inputMode}
               onChange={setInputMode}
+              className="!h-8 w-full [&>button]:flex-1 [&>button]:justify-center sm:w-auto sm:[&>button]:flex-none"
               items={[
                 { value: 'single', label: t('subs.import.aiModeSingle') },
                 { value: 'bulk', label: t('subs.import.aiModeBulk') },
@@ -783,7 +783,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               <div className="space-y-3">
                 <textarea
                   className="input font-mono text-xs"
-                  rows={8}
+                  rows={7}
                   placeholder={t('subs.import.aiBulkPlaceholder')}
                   value={bulkText}
                   onChange={(e) => setBulkText(e.target.value)}
@@ -836,15 +836,9 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               </div>
             ) : (
               <>
-            <FluentInfoBar
-              intent="info"
-              title={t('subs.llm.infoTitle')}
-              message={t('subs.llm.infoDesc')}
-            />
-
             <textarea
               className="input"
-              rows={5}
+              rows={4}
               placeholder={t('subs.llm.placeholder')}
               value={text}
               onChange={(e) => setText(e.target.value)}
@@ -961,13 +955,13 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
         )}
 
         {step === 'review' && rawResult && (
-          <div className="space-y-3.5">
+          <div className="space-y-2.5">
             <FluentInfoBar
               intent="info"
               title={t('subs.llm.reviewTitle', { count: drafts.length })}
               message={
                 <div className="space-y-1.5">
-                  <div>{rawResult.summary || t('subs.llm.reviewSummaryFallback')}</div>
+                  {rawResult.summary && <div>{rawResult.summary}</div>}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {actionCounts.create_subscription > 0 && (
                       <FluentBadge color="violet" appearance="tint" className="!text-[10px]">
@@ -1044,7 +1038,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               </button>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               {drafts.map((d) => (
                 <LLMDraftCard
                   key={d.localId}

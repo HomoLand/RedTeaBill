@@ -116,7 +116,7 @@ export function FluentPivot<T extends string>({
   return (
     <div
       role="tablist"
-      className={`flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar border-b border-[var(--border)] ${className}`}
+      className={`flex items-center gap-0.5 sm:gap-1 max-w-full overflow-x-auto no-scrollbar border-b border-[var(--border)] ${className}`}
     >
       {items.map((item) => {
         const Icon = item.icon
@@ -128,7 +128,7 @@ export function FluentPivot<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(item.key)}
-            className={`relative shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2.5 text-[13px] rounded-md transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
+            className={`relative shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap px-2 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-[13px] rounded-md transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
               active
                 ? 'font-semibold text-[var(--text)]'
                 : 'font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
@@ -144,7 +144,7 @@ export function FluentPivot<T extends string>({
             <span>{item.label}</span>
             {typeof item.count === 'number' && (
               <span
-                className={`tabular-nums rounded-full px-1.5 py-[1px] text-[10px] font-semibold leading-tight ${
+                className={`tabular-nums rounded-full px-1.5 py-[0.5px] text-[10px] font-semibold leading-tight ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                     : 'bg-[var(--surface-2)] text-[var(--text-muted)]'
@@ -156,7 +156,7 @@ export function FluentPivot<T extends string>({
             {active && (
               <span
                 aria-hidden="true"
-                className="absolute bottom-0 left-2.5 right-2.5 h-[3px] rounded-full bg-[var(--accent)]"
+                className="absolute bottom-0 left-2 right-2 sm:left-2.5 sm:right-2.5 h-[2.5px] sm:h-[3px] rounded-full bg-[var(--accent)]"
               />
             )}
           </button>
@@ -542,25 +542,31 @@ export const FluentInfoBar: React.FC<FluentInfoBarProps> = ({
   return (
     <div
       role={intent === 'error' ? 'alert' : 'status'}
-      className={`rounded-lg border px-3.5 py-2.5 text-[13px] backdrop-blur-md ${container} ${className}`}
+      className={`rounded-lg border px-3 py-2 sm:px-3.5 sm:py-2.5 text-[13px] backdrop-blur-md ${container} ${className}`}
     >
       {/* Top header row: icon + title + action + dismiss on one aligned midline, wraps cleanly on narrow mobile */}
-      <div className="flex flex-wrap items-start sm:items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-start sm:items-center gap-2 min-w-[160px] flex-1">
-          <Icon className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${iconColor}`} />
-          <div className="font-semibold text-[13px] leading-snug text-[var(--text)] min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 min-w-[140px] flex-1">
+          <Icon className={`w-4 h-4 shrink-0 ${iconColor}`} />
+          <div className="font-semibold text-xs sm:text-[13px] leading-snug text-[var(--text)] min-w-0">
             {title}
           </div>
         </div>
         {(action || onDismiss) && (
-          <div className="flex flex-wrap items-center gap-2 max-w-full ml-auto">
+          <div
+            className={`flex items-center gap-1.5 sm:gap-2 ${
+              action
+                ? 'w-full sm:w-auto sm:shrink-0 justify-between sm:justify-end'
+                : 'shrink-0 ml-auto'
+            }`}
+          >
             {action}
             {onDismiss && (
               <button
                 type="button"
                 onClick={onDismiss}
                 aria-label="Dismiss"
-                className="p-1 -mr-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                className="p-1 -mr-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -571,7 +577,7 @@ export const FluentInfoBar: React.FC<FluentInfoBarProps> = ({
 
       {/* Full-width message body underneath */}
       {message && (
-        <div className="mt-2.5 text-xs text-[var(--text-secondary)] w-full">
+        <div className="mt-1.5 sm:mt-2 text-xs text-[var(--text-secondary)] w-full">
           {message}
         </div>
       )}
@@ -682,10 +688,10 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       }}
       maxWidth="max-w-md"
       footer={
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:flex sm:items-center sm:justify-end">
           <button
             type="button"
-            className="btn-secondary text-xs !h-8 !py-1 !px-3.5"
+            className="btn-secondary text-xs !h-8 !py-0 !px-3.5 justify-center"
             disabled={busy}
             onClick={onCancel}
           >
@@ -695,7 +701,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md border px-3.5 py-1 text-xs font-medium text-white transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md border px-3.5 py-0 text-xs font-medium text-white transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               danger
                 ? 'border-red-500/40 bg-red-600 hover:bg-red-700 active:bg-red-800 dark:bg-red-500 dark:hover:bg-red-600'
                 : 'border-white/15 bg-[var(--accent)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)]'
@@ -739,7 +745,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   className = '',
 }) => {
   return (
-    <div className={`w-full flex flex-col items-center justify-center text-center px-4 py-8 sm:px-6 sm:py-12 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)] ${className}`}>
+    <div className={`w-full flex flex-col items-center justify-center text-center px-4 py-6 sm:px-6 sm:py-9 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)] ${className}`}>
       {Icon && (
         <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-subtle-border)]">
           <Icon className="w-5 h-5" />

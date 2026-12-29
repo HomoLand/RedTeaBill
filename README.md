@@ -44,15 +44,15 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 - **Domains, AI credits, and electricity**
   Registrar APIs (Spaceship, Dynadot, Sav, Cloudflare) plus zero-key RDAP expiry checks; OpenAI, OpenRouter, DeepSeek, SiliconFlow, and Moonshot/Kimi balances; flat, monthly tiered, and annual cumulative tiered electricity tariffs with last-known-good hold and static wattage fallback.
 - **Web-configured, single Go binary**
-  Fluent UI 2 Dark/Light responsive UI where accounts, connection tests, notifications, and alert rules are all managed in the browser. Credentials are encrypted with AES-256-GCM; supports K8s `restricted` PSS, ForwardAuth/OIDC SSO, user management, Personal API Tokens, and daily-dedup alerts.
+  Responsive Fluent UI 2 Dark/Light interface with installable PWA support and mobile-friendly navigation. Accounts, connection tests, notifications, and alert rules are all managed in the browser. Credentials are encrypted with AES-256-GCM; supports K8s `restricted` PSS, ForwardAuth/OIDC SSO, user management, Personal API Tokens, and daily-dedup alerts.
 
 ## 📸 Screenshots
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/demo-insights.png" alt="AI Cost Insights & Resource Usage" width="100%" /><br />
-      <sub><b>AI Cost Insights &amp; Resource Usage</b> · Periodic audits, VPS traffic &amp; cloud/AI balance overview</sub>
+      <img src="docs/demo-insights.png" alt="AI Cost Insights & Cloud/AI Balances" width="100%" /><br />
+      <sub><b>AI Cost Insights &amp; Cloud/AI Balances</b> · Periodic audits &amp; multi-cloud/AI quota overview</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/demo-infra.png" alt="Usage & Quotas · VPS Traffic" width="100%" /><br />

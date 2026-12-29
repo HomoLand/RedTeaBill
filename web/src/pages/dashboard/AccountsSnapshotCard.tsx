@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Cloud, Cpu, Globe } from 'lucide-react'
+import { Cloud, Cpu, Globe, ChevronRight } from 'lucide-react'
 import { fmtMoney, fmtDateTime, safeJsonParse } from '../../lib/api'
 import { formatProviderBadge, isPostPaidCloud } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
@@ -12,6 +12,7 @@ interface AccountsSnapshotCardProps {
   cloudAccounts: any[]
   aiAccounts: any[]
   domainsCount: number
+  expiringDomainsCount?: number
   onNavigate: (p: PageKey, subTab?: SettingsSection | InfraSection) => void
 }
 
@@ -20,6 +21,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
   cloudAccounts,
   aiAccounts,
   domainsCount,
+  expiringDomainsCount = 0,
   onNavigate,
 }) => {
   const { t } = createTranslator(lang)
@@ -68,43 +70,68 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
     return picked
   })()
 
+  const filterItems = [
+    { value: 'all' as const, label: t('dashboard.accounts.filterAll'), count: totalAccounts },
+    { value: 'cloud' as const, label: t('dashboard.accounts.filterCloud'), count: cloudAccounts.length },
+    { value: 'ai' as const, label: t('dashboard.accounts.filterAi'), count: aiAccounts.length },
+  ]
+
+  const gridColsClass =
+    unifiedAccounts.length === 1
+      ? 'grid-cols-1'
+      : unifiedAccounts.length === 2
+        ? 'grid-cols-1 sm:grid-cols-2'
+        : unifiedAccounts.length === 3
+          ? 'grid-cols-1 sm:grid-cols-3'
+          : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'
+
   return (
     <div className="card p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
-      <div className="pb-3 sm:pb-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 max-w-full">
-          <div className="flex items-center gap-2">
+      <div className="pb-3 border-b border-[var(--border)] space-y-2.5 sm:space-y-0 sm:flex sm:items-center sm:justify-between sm:gap-3">
+        {/* Row 1: [icon] Title (+ desktop SegmentedControl) + primary action (always non-wrapping) */}
+        <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <Cloud className="w-4 h-4 text-[var(--accent)] shrink-0" />
-            <h3 className="text-sm font-semibold">{t('dashboard.accounts.title')}</h3>
+            <h3 className="text-sm font-semibold whitespace-nowrap truncate">
+              {t('dashboard.accounts.title')}
+            </h3>
           </div>
-          <SegmentedControl
-            size="sm"
-            value={accountFilter}
-            onChange={setAccountFilter}
-            items={[
-              { value: 'all', label: t('dashboard.accounts.filterAll'), count: totalAccounts },
-              { value: 'cloud', label: t('dashboard.accounts.filterCloud'), count: cloudAccounts.length },
-              { value: 'ai', label: t('dashboard.accounts.filterAi'), count: aiAccounts.length },
-            ]}
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => onNavigate('infra', 'domains')}
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-2)]/50 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/45 hover:text-[var(--accent)] transition-colors cursor-pointer tabular-nums"
-          >
-            <Globe className="w-3 h-3" />
-            <span>{t('dashboard.accounts.domainsPill', { count: domainsCount })}</span>
-          </button>
           <button
             type="button"
             onClick={() => onNavigate('infra', accountFilter === 'ai' ? 'ai' : 'cloud')}
-            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer tabular-nums"
+            className="sm:hidden inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer tabular-nums whitespace-nowrap shrink-0"
           >
             {t('dashboard.accounts.viewAll', { count: filteredTotal })}
           </button>
+          <div className="hidden sm:block shrink-0">
+            <SegmentedControl
+              size="sm"
+              value={accountFilter}
+              onChange={setAccountFilter}
+              items={filterItems}
+            />
+          </div>
         </div>
+
+        {/* Mobile Row 2: full-width equal-segment filter control */}
+        <div className="sm:hidden">
+          <SegmentedControl
+            size="sm"
+            fullWidth
+            value={accountFilter}
+            onChange={setAccountFilter}
+            items={filterItems}
+          />
+        </div>
+
+        {/* Desktop Row 1 right: View All */}
+        <button
+          type="button"
+          onClick={() => onNavigate('infra', accountFilter === 'ai' ? 'ai' : 'cloud')}
+          className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer tabular-nums whitespace-nowrap shrink-0"
+        >
+          {t('dashboard.accounts.viewAll', { count: filteredTotal })}
+        </button>
       </div>
 
       {unifiedAccounts.length === 0 ? (
@@ -115,15 +142,14 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
               ? t('dashboard.accounts.emptyAiTitle')
               : t('dashboard.accounts.emptyTitle')
           }
-          description={t('dashboard.accounts.emptyDesc')}
           action={
-            <button type="button" onClick={() => onNavigate('settings', 'sources')} className="btn-secondary text-xs h-8">
+            <button type="button" onClick={() => onNavigate('settings', 'sources')} className="btn-secondary text-xs !h-8 whitespace-nowrap">
               {t('connectSource')}
             </button>
           }
         />
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-3 items-stretch">
+        <div className={`grid ${gridColsClass} gap-2.5 sm:gap-3 items-stretch`}>
           {unifiedAccounts.map(({ kind, key, raw: acc }) => {
             if (kind === 'cloud') {
               const hasTraffic = acc.traffic_total_gb > 0
@@ -142,9 +168,9 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
               return (
                 <div
                   key={key}
-                  className="h-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 flex flex-col gap-2.5 hover:border-[var(--accent)]/35 transition-colors"
+                  className="h-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 flex flex-col gap-2 hover:border-[var(--accent)]/35 transition-colors"
                 >
-                  <div className="flex items-start justify-between gap-2 min-h-[34px]">
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="font-semibold text-xs truncate" title={acc.account_name}>
                         {acc.account_name}
@@ -160,7 +186,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                     </FluentBadge>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-[var(--border)]/70">
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)]/70">
                     <div>
                       <div className="text-[10px] text-[var(--text-muted)]">
                         {t('dashboard.accounts.balance')}
@@ -231,9 +257,9 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
             return (
               <div
                 key={key}
-                className="h-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 flex flex-col gap-2.5 hover:border-violet-500/40 transition-colors"
+                className="h-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 flex flex-col gap-2 hover:border-violet-500/40 transition-colors"
               >
-                <div className="flex items-start justify-between gap-2 min-h-[34px]">
+                <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-semibold text-xs truncate" title={acc.account_name}>
                       {acc.account_name}
@@ -261,7 +287,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                 </div>
 
                 {usageOnly ? (
-                  <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-[var(--border)]/70">
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)]/70">
                     <div>
                       <div className="text-[10px] text-[var(--text-muted)]">
                         {t('dashboard.accounts.mtdSpend')}
@@ -280,7 +306,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-[var(--border)]/70">
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)]/70">
                     <div>
                       <div className="text-[10px] text-[var(--text-muted)]">
                         {t('dashboard.accounts.remaining')}
@@ -310,6 +336,33 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
           })}
         </div>
       )}
+
+      {/* Option B: Full-width clickable domains summary strip */}
+      <button
+        type="button"
+        onClick={() => onNavigate('infra', 'domains')}
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-xs"
+      >
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <Globe className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+          <span className="font-medium text-[var(--text)] whitespace-nowrap">
+            {t('dashboard.accounts.domainsLabel')}
+          </span>
+          {expiringDomainsCount > 0 && (
+            <FluentBadge
+              color="warning"
+              appearance="tint"
+              className="!h-5 !py-0 !px-1.5 !text-[10px] tabular-nums shrink-0"
+            >
+              {t('dashboard.accounts.domainsExpiring', { count: expiringDomainsCount })}
+            </FluentBadge>
+          )}
+        </span>
+        <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
+          <span className="font-semibold text-[var(--text)]">{domainsCount}</span>
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        </span>
+      </button>
     </div>
   )
 }

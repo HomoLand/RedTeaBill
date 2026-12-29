@@ -245,7 +245,6 @@ export const LLMTab: React.FC<LLMTabProps> = ({
     <SectionCard
       icon={Sparkles}
       title={t('settings.llm.title')}
-      subtitle={t('settings.llm.subtitle')}
       action={
         <FluentToggle
           id="llm-enabled"
@@ -254,13 +253,12 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           label={llmCfg.enabled ? t('enabled') : t('settings.llm.disabled')}
         />
       }
-      bodyClassName="space-y-5 text-xs"
+      bodyClassName="space-y-4 text-xs"
     >
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
         <FormField
           className="sm:col-span-2"
           label={t('settings.llm.sourceLabel')}
-          hint={t('settings.llm.sourceHint')}
         >
           <FluentSelect
             value={boundSourceId || 'manual'}
@@ -307,7 +305,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
         </FormField>
         {isReusingSource ? (
           <FormField label={t('settings.llm.apiKeyReusedLabel')}>
-            <div className="min-h-9 py-1.5 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 text-[11.5px] text-[var(--text-secondary)]">
+            <div className="min-h-9 py-1.5 px-3 rounded-md border border-[var(--border)] bg-[var(--surface-2)]/50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 text-[11.5px] text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1.5 min-w-[140px] sm:min-w-0 flex-1">
                 <Link2 className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                 <span className="min-w-0 break-words sm:truncate">
@@ -359,7 +357,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           {t('settings.llm.featuresTitle')}
         </div>
         <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 divide-y divide-[var(--border)]">
-          <div className="px-4 py-3 space-y-2.5">
+          <div className="px-3 py-2.5 sm:px-4 space-y-2">
             <FluentToggle
               id="llm-smart-entry-enabled"
               checked={llmCfg.smart_entry_enabled !== false}
@@ -367,7 +365,6 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 setLlmCfg({ ...llmCfg, smart_entry_enabled: checked })
               }
               label={t('settings.llm.smartEntryLabel')}
-              description={t('settings.llm.smartEntryDesc')}
             />
             {llmCfg.smart_entry_enabled !== false && (
               <div className="pt-2 border-t border-[var(--border)]/60 sm:pl-[50px]">
@@ -378,12 +375,11 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                     setLlmCfg({ ...llmCfg, supports_vision: checked })
                   }
                   label={t('settings.llm.visionLabel')}
-                  description={t('settings.llm.visionDesc')}
                 />
               </div>
             )}
           </div>
-          <div className="px-4 py-3">
+          <div className="px-3 py-2.5 sm:px-4">
             <FluentToggle
               id="llm-qa-enabled"
               checked={llmCfg.qa_enabled !== false}
@@ -391,10 +387,9 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 setLlmCfg({ ...llmCfg, qa_enabled: checked })
               }
               label={t('settings.llm.qaLabel')}
-              description={t('settings.llm.qaDesc')}
             />
           </div>
-          <div className="px-4 py-3">
+          <div className="px-3 py-2.5 sm:px-4">
             <FluentToggle
               id="llm-renewal-advice-enabled"
               checked={llmCfg.renewal_advice_enabled !== false}
@@ -402,10 +397,9 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 setLlmCfg({ ...llmCfg, renewal_advice_enabled: checked })
               }
               label={t('settings.llm.renewalAdviceLabel')}
-              description={t('settings.llm.renewalAdviceDesc')}
             />
           </div>
-          <div className="px-4 py-3 space-y-2.5">
+          <div className="px-3 py-2.5 sm:px-4 space-y-2">
             <FluentToggle
               id="llm-insights-enabled"
               checked={!!llmCfg.insights_enabled}
@@ -413,13 +407,12 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 setLlmCfg({ ...llmCfg, insights_enabled: checked })
               }
               label={t('settings.llm.insightsLabel')}
-              description={t('settings.llm.insightsDesc')}
             />
             {!!llmCfg.insights_enabled && (
-              <div className="flex flex-wrap items-center gap-2 pt-1 sm:pl-[50px]">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 pt-1 sm:pl-[50px]">
                 <FluentSelect
                   size="sm"
-                  className="!w-32"
+                  className="w-full sm:!w-32 shrink-0"
                   value={llmCfg.insights_schedule || 'weekly'}
                   onChange={(val) =>
                     setLlmCfg({ ...llmCfg, insights_schedule: val })
@@ -434,7 +427,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 {(llmCfg.insights_schedule || 'weekly') !== 'manual' && (
                   <FluentSelect
                     size="sm"
-                    className="!w-28"
+                    className="w-full sm:!w-28 shrink-0"
                     value={llmCfg.insights_lang === 'en' ? 'en' : 'zh'}
                     onChange={(val) =>
                       setLlmCfg({ ...llmCfg, insights_lang: val })
@@ -448,7 +441,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               </div>
             )}
           </div>
-          <div className="px-4 py-3 space-y-2.5">
+          <div className="px-3 py-2.5 sm:px-4 space-y-2">
             <FluentToggle
               id="llm-digest-enabled"
               checked={!!llmCfg.digest_enabled}
@@ -456,13 +449,12 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 setLlmCfg({ ...llmCfg, digest_enabled: checked })
               }
               label={t('settings.llm.digestLabel')}
-              description={t('settings.llm.digestDesc')}
             />
             {!!llmCfg.digest_enabled && (
-              <div className="flex flex-wrap items-center gap-2 pt-1 sm:pl-[50px]">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 pt-1 sm:pl-[50px]">
                 <FluentSelect
                   size="sm"
-                  className="!w-32"
+                  className="w-full sm:!w-32 shrink-0"
                   value={llmCfg.digest_schedule === 'weekly' ? 'weekly' : 'monthly'}
                   onChange={(val) =>
                     setLlmCfg({ ...llmCfg, digest_schedule: val })
@@ -474,7 +466,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 />
                 <FluentSelect
                   size="sm"
-                  className="!w-28"
+                  className="w-full sm:!w-28 shrink-0"
                   value={llmCfg.digest_lang === 'en' ? 'en' : 'zh'}
                   onChange={(val) => setLlmCfg({ ...llmCfg, digest_lang: val })}
                   options={[
@@ -486,7 +478,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                   type="button"
                   onClick={sendDigestNow}
                   disabled={sendingDigest || !llmCfg.enabled || !hasLLMKey}
-                  className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+                  className="btn-secondary col-span-2 sm:col-span-1 justify-center !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0 whitespace-nowrap"
                 >
                   {sendingDigest
                     ? t('settings.llm.digestSending')
@@ -495,7 +487,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               </div>
             )}
           </div>
-          <div className="px-4 py-3">
+          <div className="px-3 py-2.5 sm:px-4">
             <FluentToggle
               id="llm-promql-assist-enabled"
               checked={llmCfg.promql_assist_enabled !== false}
@@ -503,10 +495,9 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 setLlmCfg({ ...llmCfg, promql_assist_enabled: checked })
               }
               label={t('settings.llm.promqlAssistLabel')}
-              description={t('settings.llm.promqlAssistDesc')}
             />
           </div>
-          <div className="px-4 py-3">
+          <div className="px-3 py-2.5 sm:px-4">
             <FluentToggle
               id="llm-alert-attr-enabled"
               checked={llmCfg.alert_attribution_enabled !== false}
@@ -514,10 +505,9 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 setLlmCfg({ ...llmCfg, alert_attribution_enabled: checked })
               }
               label={t('settings.llm.alertAttrLabel')}
-              description={t('settings.llm.alertAttrDesc')}
             />
           </div>
-          <div className="px-4 py-3 space-y-2.5">
+          <div className="px-3 py-2.5 sm:px-4 space-y-2">
             <FluentToggle
               id="llm-tg-bot-enabled"
               checked={!!llmCfg.telegram_bot_enabled}
@@ -525,7 +515,6 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 setLlmCfg({ ...llmCfg, telegram_bot_enabled: checked })
               }
               label={t('settings.llm.tgBotLabel')}
-              description={t('settings.llm.tgBotDesc')}
             />
             {!!llmCfg.telegram_bot_enabled && (
               <div className="pt-1 sm:pl-[50px] space-y-2.5">
@@ -601,16 +590,19 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               {t('settings.llm.scopesHint')}
             </span>
           </div>
-          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 flex flex-wrap gap-2">
-            {SCOPE_ITEMS.map((item) => {
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-2.5 sm:p-3 grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2">
+            {SCOPE_ITEMS.map((item, idx) => {
               const active = !!scopes[item.key]
+              const isOddLast = idx === SCOPE_ITEMS.length - 1 && SCOPE_ITEMS.length % 2 === 1
               return (
                 <button
                   key={item.key}
                   type="button"
                   aria-pressed={active}
                   onClick={() => toggleScope(item.key)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                  className={`h-8 inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md text-[11.5px] font-medium border transition-colors cursor-pointer min-w-0 ${
+                    isOddLast ? 'col-span-2 sm:col-span-1' : ''
+                  } ${
                     active
                       ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/35 text-[var(--accent-text)]'
                       : 'border-[var(--border)] bg-[var(--surface)]/60 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]/70'
@@ -649,30 +641,23 @@ export const LLMTab: React.FC<LLMTabProps> = ({
         />
       )}
 
-      <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
-          {isReusingSource
-            ? t('settings.llm.footerReused')
-            : t('settings.llm.footerManual')}
-        </span>
-        <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
-          <button
-            type="button"
-            onClick={testLLM}
-            disabled={testing}
-            className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
-          >
-            {testing ? t('testing') : t('testConn')}
-          </button>
-          <button
-            type="button"
-            onClick={saveLLM}
-            disabled={saving}
-            className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs"
-          >
-            {saving ? t('loading') : t('save')}
-          </button>
-        </div>
+      <div className="pt-3.5 border-t border-[var(--border)] flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={testLLM}
+          disabled={testing}
+          className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs whitespace-nowrap"
+        >
+          {testing ? t('testing') : t('testConn')}
+        </button>
+        <button
+          type="button"
+          onClick={saveLLM}
+          disabled={saving}
+          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs whitespace-nowrap"
+        >
+          {saving ? t('loading') : t('save')}
+        </button>
       </div>
     </SectionCard>
   )

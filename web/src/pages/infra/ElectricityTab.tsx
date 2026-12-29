@@ -125,7 +125,7 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
   })()
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-4">
       {/* Card 1: Prometheus 30d Estimate */}
       <SectionCard
         icon={Zap}
@@ -142,33 +142,15 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
           </span>
         }
         action={
-          <>
-            <button
-              type="button"
-              onClick={() => onNavigate('settings', 'sources')}
-              className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0"
-            >
-              <Settings2 className="w-3.5 h-3.5" />
-              <span>{t('infra.power.collection')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('settings', 'billing')}
-              className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>{t('infra.power.tariffSettings')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onSyncProm}
-              disabled={busy}
-              className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-              <span>{t('infra.power.syncProm')}</span>
-            </button>
-          </>
+          <button
+            type="button"
+            onClick={onSyncProm}
+            disabled={busy}
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+            <span>{t('infra.power.syncProm')}</span>
+          </button>
         }
       >
         <div className="space-y-4">
@@ -201,63 +183,73 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
               message={staleMessage}
             />
           )}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-            {tariffSummary && (
-              <div className="flex items-center gap-2">
-                <span className="text-[var(--text-muted)]">
-                  {t('infra.power.activeTariff')}
-                </span>
-                <FluentBadge appearance="tint" color="brand" className="tabular-nums">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+              {tariffSummary && (
+                <FluentBadge appearance="tint" color="brand" className="h-7 px-2.5 text-[11px] tabular-nums">
                   {tariffSummary}
                 </FluentBadge>
-              </div>
-            )}
-            {isAnnualTiered && (
-              <FluentBadge appearance="tint" color="warning" className="tabular-nums">
-                {t('infra.power.priorYtdBadge', {
-                  kwh: Number(elec?.prior_ytd_kwh || 0).toFixed(0),
-                  src: priorYtdSourceLabel,
-                })}
-              </FluentBadge>
-            )}
-            <div className="flex items-center gap-2">
-              <span className="text-[var(--text-muted)]">
-                {t('infra.power.dataSource')}
-              </span>
-              <FluentBadge appearance="tint" color={sourceBadge.color} className="tabular-nums">
+              )}
+              {isAnnualTiered && (
+                <FluentBadge appearance="tint" color="warning" className="h-7 px-2.5 text-[11px] tabular-nums">
+                  {t('infra.power.priorYtdBadge', {
+                    kwh: Number(elec?.prior_ytd_kwh || 0).toFixed(0),
+                    src: priorYtdSourceLabel,
+                  })}
+                </FluentBadge>
+              )}
+              <FluentBadge appearance="tint" color={sourceBadge.color} className="h-7 px-2.5 text-[11px] tabular-nums">
                 {sourceBadge.label}
               </FluentBadge>
             </div>
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 shrink-0 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => onNavigate('settings', 'sources')}
+                className="btn-secondary !h-7 !min-h-0 !py-0 px-2.5 text-[11px] justify-center whitespace-nowrap rounded-md"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                <span>{t('infra.power.collection')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('settings', 'billing')}
+                className="btn-secondary !h-7 !min-h-0 !py-0 px-2.5 text-[11px] justify-center whitespace-nowrap rounded-md"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>{t('infra.power.tariffSettings')}</span>
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-            <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-3 sm:p-3.5 min-w-0">
-              <div className="text-xs text-[var(--text-muted)]">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-4 items-stretch">
+            <div className="rounded-lg bg-[var(--surface-2)] border border-[var(--border)] p-3 sm:p-3.5 min-w-0 flex flex-col justify-between">
+              <div className="text-[11px] sm:text-xs text-[var(--text-muted)] truncate">
                 {t('infra.power.usage30d')}
               </div>
-              <div className="text-xl sm:text-2xl font-bold tabular-nums mt-0.5 truncate">
+              <div className="text-lg sm:text-2xl font-bold tabular-nums mt-0.5 truncate">
                 {(elec.kwh_30d || 0).toFixed(2)} kWh
               </div>
             </div>
-            <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-3 sm:p-3.5 min-w-0">
-              <div className="text-xs text-[var(--text-muted)]">
+            <div className="rounded-lg bg-[var(--surface-2)] border border-[var(--border)] p-3 sm:p-3.5 min-w-0 flex flex-col justify-between">
+              <div className="text-[11px] sm:text-xs text-[var(--text-muted)] truncate">
                 {t('infra.power.cost30d')}
               </div>
-              <div className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-0.5 truncate">
+              <div className="text-lg sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-0.5 truncate">
                 {fmtMoney(elec.cost_30d || 0, cur, lang)}
               </div>
               {tariffCur !== cur && Number(elec.cost_30d_native || 0) > 0 && (
-                <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5 truncate">
                   ≈ {fmtMoney(elec.cost_30d_native, tariffCur, lang)}
                 </div>
               )}
             </div>
           </div>
           {Array.isArray(elec.breakdown) && elec.breakdown.length > 0 && (
-            <div className="space-y-1 text-xs">
+            <div className="space-y-1 text-[11px] sm:text-xs">
               {elec.breakdown.map((b: any, i: number) => (
                 <div
                   key={i}
-                  className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-3 py-1.5 rounded-lg bg-[var(--surface-2)]/60 tabular-nums"
+                  className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-2.5 py-1.5 sm:px-3 rounded-lg bg-[var(--surface-2)]/60 tabular-nums"
                 >
                   <span>{localizeBreakdownLabel(b.label)}</span>
                   <span className="text-[var(--text-secondary)]">
@@ -274,7 +266,6 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
       <SectionCard
         icon={Receipt}
         title={t('infra.power.billsTitle')}
-        subtitle={t('infra.power.billsSubtitle')}
         action={
           onQuickAddBill ? (
             <button
@@ -314,7 +305,7 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
               return (
                 <div
                   key={b.id}
-                  className="px-3.5 py-3 sm:px-4 flex flex-wrap items-start sm:items-center justify-between gap-x-3 gap-y-1.5 text-xs hover:bg-[var(--surface-2)]/30 transition-colors"
+                  className="px-3 py-2.5 sm:px-4 sm:py-3 flex flex-wrap items-start sm:items-center justify-between gap-x-3 gap-y-1 text-xs hover:bg-[var(--surface-2)]/30 transition-colors"
                 >
                   <div className="min-w-[150px] sm:min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums shrink-0">

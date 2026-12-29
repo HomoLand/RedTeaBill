@@ -170,10 +170,11 @@ export const BillsTab: React.FC<BillsTabProps> = ({
   }
 
   return (
-    <div className="space-y-4">
-      {/* Row 1: 3 Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 items-stretch">
+    <div className="space-y-3.5 sm:space-y-4">
+      {/* Row 1: 3 Summary KPI Cards (compact 1+2 grid on mobile) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3.5 items-stretch">
         <KpiCard
+          className="col-span-2 sm:col-span-1"
           label={t('bills.kpiMonthPaid')}
           value={fmtMoney(summary.month_paid, baseCur, lang)}
           icon={Wallet}
@@ -227,36 +228,39 @@ export const BillsTab: React.FC<BillsTabProps> = ({
         />
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3">
+        <div
+          className={`gap-2 sm:flex sm:w-auto ${
+            showSmartEntry ? 'grid grid-cols-2' : 'grid grid-cols-1'
+          }`}
+        >
           <button
             type="button"
             onClick={() => onCreateBill(subFilter !== 'all' && subFilter !== 'standalone' ? subFilter : '')}
-            className="btn-primary h-9 text-xs"
+            className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs whitespace-nowrap rounded-md justify-center"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5 shrink-0" />
             <span>{t('bills.addBtn')}</span>
           </button>
           {showSmartEntry && (
             <button
               type="button"
               onClick={onOpenLLM}
-              className="btn-secondary h-9 text-xs !border-violet-500/40 !text-violet-600 dark:!text-violet-400 hover:!bg-violet-500/10"
+              className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs whitespace-nowrap rounded-md justify-center !border-violet-500/40 !text-violet-600 dark:!text-violet-400 hover:!bg-violet-500/10"
             >
-              <Sparkles className="w-4 h-4" />
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
               <span>{t('llmEntry')}</span>
             </button>
           )}
         </div>
-        <span className="text-xs text-[var(--text-muted)]">{t('bills.toolbarHint')}</span>
       </div>
 
-      <div className="card p-3.5 sm:p-4 space-y-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative w-full sm:flex-1 sm:min-w-[200px]">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+      <div className="card p-3 sm:p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:flex-1 sm:min-w-[180px]">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
             <input
-              className="input h-9 !pl-9 !pr-8"
+              className="input !h-8 !min-h-0 !pl-8 !pr-7 text-xs"
               placeholder={t('bills.searchPlaceholder')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -265,7 +269,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                className="p-1 rounded-md absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] cursor-pointer"
+                className="p-0.5 rounded-md absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] cursor-pointer"
                 aria-label={t('bills.clearSearch')}
               >
                 <X className="w-3.5 h-3.5" />
@@ -276,8 +280,8 @@ export const BillsTab: React.FC<BillsTabProps> = ({
           <FluentSelect
             value={subFilter}
             onChange={onSubFilterChange}
-            size="md"
-            className="w-full sm:w-[180px] shrink-0"
+            size="sm"
+            className="w-full sm:w-[172px] shrink-0"
             options={[
               { value: 'all', label: t('bills.allBills') },
               { value: 'standalone', label: t('bills.standaloneOnly') },
@@ -285,32 +289,34 @@ export const BillsTab: React.FC<BillsTabProps> = ({
             ]}
           />
 
-          <FluentSelect
-            value={categoryFilter}
-            onChange={setCategoryFilter}
-            size="md"
-            className="w-[calc(50%-5px)] sm:w-[144px] shrink-0"
-            options={categoryFilterOptions}
-          />
+          <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:w-auto sm:shrink-0">
+            <FluentSelect
+              value={categoryFilter}
+              onChange={setCategoryFilter}
+              size="sm"
+              className="w-full sm:w-[136px] shrink-0"
+              options={categoryFilterOptions}
+            />
 
-          <FluentSelect
-            value={monthFilter}
-            onChange={setMonthFilter}
-            size="md"
-            className="w-[calc(50%-5px)] sm:w-[144px] shrink-0"
-            options={monthFilterOptions}
-          />
+            <FluentSelect
+              value={monthFilter}
+              onChange={setMonthFilter}
+              size="sm"
+              className="w-full sm:w-[136px] shrink-0"
+              options={monthFilterOptions}
+            />
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[var(--border)]/70 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pt-2 border-t border-[var(--border)]/70 text-xs">
           <div className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
-            <span>
+            <span className="whitespace-nowrap">
               {t('bills.showing')}{' '}
               <strong className="text-[var(--text)] tabular-nums">{filteredBills.length}</strong>{' '}
               {t('bills.unit')}
             </span>
             {filteredSubName && (
-              <FluentBadge color="brand" appearance="tint">
+              <FluentBadge color="brand" appearance="tint" className="whitespace-nowrap">
                 <span>{filteredSubName}</span>
                 <button
                   type="button"
@@ -326,15 +332,15 @@ export const BillsTab: React.FC<BillsTabProps> = ({
               <button
                 type="button"
                 onClick={clearFilters}
-                className="text-[var(--accent)] hover:underline cursor-pointer"
+                className="text-[var(--accent)] hover:underline cursor-pointer whitespace-nowrap"
               >
                 {t('bills.clearFilters')}
               </button>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-4 tabular-nums">
-            <div>
-              <span className="text-[var(--text-muted)] mr-1.5">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 tabular-nums">
+            <div className="whitespace-nowrap">
+              <span className="text-[var(--text-muted)] mr-1">
                 {t('bills.paidSubtotal')}:
               </span>
               <span className="font-bold text-[var(--accent)]">
@@ -342,8 +348,8 @@ export const BillsTab: React.FC<BillsTabProps> = ({
               </span>
             </div>
             {filteredDiscount > 0 && (
-              <div>
-                <span className="text-[var(--text-muted)] mr-1.5">
+              <div className="whitespace-nowrap">
+                <span className="text-[var(--text-muted)] mr-1">
                   {t('bills.discountSubtotal')}:
                 </span>
                 <span className="font-bold text-emerald-600 dark:text-emerald-400">
@@ -381,7 +387,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
               const hasDisc = Number(b.discount_amount) > 0
               const paidDate = b.paid_date || b.created_at?.slice(0, 10) || '—'
               return (
-                <div key={`m-${b.id}`} className="p-3.5 space-y-2">
+                <div key={`m-${b.id}`} className="p-3 space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1 min-w-0">
@@ -425,7 +431,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)]/60">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-[120px] max-w-full flex-1">
                       {b.usage_kwh && b.usage_kwh > 0 ? (
                         <span className="shrink-0 px-1.5 py-0 rounded text-[10px] font-medium tabular-nums bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/20">
@@ -433,7 +439,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                         </span>
                       ) : null}
                       {b.promo_note && (
-                        <FluentBadge color="warning" appearance="tint" className="!text-[10px] shrink-0">
+                        <FluentBadge color="warning" appearance="tint" className="!text-[10px] shrink-0 whitespace-nowrap">
                           <Tag className="w-2.5 h-2.5" />
                           <span>{b.promo_note}</span>
                         </FluentBadge>
@@ -448,7 +454,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                       <button
                         type="button"
                         onClick={() => onEditBill(b)}
-                        className="!h-8 !min-h-0 w-8 !p-0 inline-flex items-center justify-center rounded-md hover:bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                        className="!h-7 !min-h-0 w-7 !p-0 inline-flex items-center justify-center rounded-md hover:bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                         title={t('edit')}
                         aria-label={t('edit')}
                       >
@@ -457,7 +463,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                       <button
                         type="button"
                         onClick={() => onDeleteBill(b)}
-                        className="!h-8 !min-h-0 w-8 !p-0 inline-flex items-center justify-center rounded-md hover:bg-red-500/15 text-red-500 cursor-pointer"
+                        className="!h-7 !min-h-0 w-7 !p-0 inline-flex items-center justify-center rounded-md hover:bg-red-500/15 text-red-500 cursor-pointer"
                         title={t('delete')}
                         aria-label={t('delete')}
                       >
@@ -472,16 +478,16 @@ export const BillsTab: React.FC<BillsTabProps> = ({
         </div>
 
         <div className="hidden sm:block overflow-x-auto">
-          <table className="w-full min-w-[840px] text-sm">
+          <table className="w-full min-w-[800px] text-sm">
             <thead className="bg-[var(--surface-2)]/80 text-xs text-[var(--text-muted)]">
               <tr>
-                <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">{t('bills.colPaidDate')}</th>
-                <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">{t('bills.colTitle')}</th>
-                <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">{t('bills.colPeriod')}</th>
-                <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">{t('bills.colListDiscount')}</th>
-                <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">{t('bills.colPaid')}</th>
-                <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">{t('bills.colNotes')}</th>
-                <th className="text-right px-4 py-2.5 font-medium whitespace-nowrap">{t('bills.colActions')}</th>
+                <th className="text-left px-3.5 py-2 font-medium whitespace-nowrap">{t('bills.colPaidDate')}</th>
+                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">{t('bills.colTitle')}</th>
+                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">{t('bills.colPeriod')}</th>
+                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">{t('bills.colListDiscount')}</th>
+                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">{t('bills.colPaid')}</th>
+                <th className="text-left px-3 py-2 font-medium whitespace-nowrap">{t('bills.colNotes')}</th>
+                <th className="text-right px-3.5 py-2 font-medium whitespace-nowrap">{t('bills.colActions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
@@ -519,10 +525,10 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                     .join(' · ')
                   return (
                     <tr key={b.id} className="hover:bg-[var(--surface-2)]/45 transition-colors">
-                      <td className="px-4 py-2.5 text-xs tabular-nums whitespace-nowrap font-medium">
+                      <td className="px-3.5 py-2 text-xs tabular-nums whitespace-nowrap font-medium">
                         {b.paid_date || b.created_at?.slice(0, 10) || '—'}
                       </td>
-                      <td className="px-3 py-2.5 min-w-[185px] max-w-[230px]">
+                      <td className="px-3 py-2 min-w-[180px] max-w-[230px]">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             className="font-semibold text-[13px] text-[var(--text)] truncate"
@@ -556,12 +562,12 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-[11.5px] tabular-nums text-[var(--text-muted)] whitespace-nowrap">
+                      <td className="px-3 py-2 text-[11.5px] tabular-nums text-[var(--text-muted)] whitespace-nowrap">
                         {b.period_start && b.period_end
                           ? `${b.period_start} → ${b.period_end}`
                           : b.period_start || b.period_end || '—'}
                       </td>
-                      <td className="px-3 py-2.5 text-right text-xs tabular-nums whitespace-nowrap">
+                      <td className="px-3 py-2 text-right text-xs tabular-nums whitespace-nowrap">
                         {hasDisc ? (
                           <div className="inline-flex flex-col items-end gap-0.5">
                             <span className="line-through text-[var(--text-muted)] text-[11px]">
@@ -575,13 +581,13 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                           <span className="text-[var(--text-muted)]">—</span>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-right text-xs tabular-nums whitespace-nowrap">
+                      <td className="px-3 py-2 text-right text-xs tabular-nums whitespace-nowrap">
                         <div className="font-bold text-[13px]">{fmtMoney(b.paid_amount, b.currency, lang)}</div>
                         {b.currency &&
                           b.currency.toUpperCase() !== (b.base_currency || baseCur).toUpperCase() &&
                           Number(b.base_amount) > 0 && (
                             <div
-                              className="text-[10px] text-[var(--text-muted)] mt-0.5"
+                              className="text-[10px] text-[var(--text-muted)]"
                               title={
                                 b.fx_source === 'manual'
                                   ? t('bills.fxManualHint')
@@ -593,7 +599,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-xs max-w-[185px]">
+                      <td className="px-3 py-2 text-xs max-w-[185px]">
                         <div className="flex items-center gap-1.5 min-w-0">
                           {b.promo_note && (
                             <FluentBadge color="warning" appearance="tint" className="!text-[10px] shrink-0 whitespace-nowrap">
@@ -611,7 +617,7 @@ export const BillsTab: React.FC<BillsTabProps> = ({
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                      <td className="px-3.5 py-2 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"

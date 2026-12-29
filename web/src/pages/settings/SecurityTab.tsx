@@ -273,7 +273,7 @@ spec:
           key: token`
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-4">
       {isAdmin && (
         <UsersCard
           lang={lang}
@@ -289,7 +289,6 @@ spec:
       <SectionCard
         icon={Shield}
         title={t('settings.security.title')}
-        subtitle={t('settings.security.subtitle')}
         action={
           <a
             href="/metrics"
@@ -435,7 +434,6 @@ spec:
               <FormField
                 className="sm:col-span-2"
                 label={t('settings.security.oidcRedirectUrl')}
-                hint={t('settings.security.oidcRedirectHint')}
               >
                 <div className="flex items-center gap-2">
                   <input
@@ -487,7 +485,6 @@ spec:
                   })
                 }
                 label={t('settings.security.autoRegisterLabel')}
-                description={t('settings.security.autoRegisterHint')}
               />
               {authCfg.sso?.auto_register && (
                 <FluentInfoBar
@@ -550,13 +547,26 @@ spec:
 
         {/* Single-border YAML code card */}
         <div className="rounded-lg border border-[var(--border)] overflow-hidden bg-[var(--surface-solid)]">
-          <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-[160px] sm:min-w-0 max-w-full">
-              <span className="font-semibold text-xs text-[var(--text)]">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0">
+              <span className="font-semibold text-xs text-[var(--text)] whitespace-nowrap">
                 {t('settings.security.snippetTitle')}
               </span>
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(
+                    snippetTab === 'scrape' ? scrapeConfigYaml : serviceMonitorYaml,
+                    snippetTab === 'scrape' ? 'system scrape_config' : 'system ServiceMonitor'
+                  )
+                }
+                className="sm:hidden btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" /> {t('settings.security.copyYaml')}
+              </button>
               <SegmentedControl
                 size="sm"
+                className="hidden sm:inline-flex"
                 value={snippetTab}
                 onChange={setSnippetTab}
                 items={[
@@ -565,6 +575,16 @@ spec:
                 ]}
               />
             </div>
+            <SegmentedControl
+              size="sm"
+              className="sm:hidden w-full [&>button]:flex-1 [&>button]:justify-center"
+              value={snippetTab}
+              onChange={setSnippetTab}
+              items={[
+                { value: 'scrape', label: 'scrape_config' },
+                { value: 'servicemonitor', label: 'ServiceMonitor' },
+              ]}
+            />
             <button
               type="button"
               onClick={() =>
@@ -573,9 +593,9 @@ spec:
                   snippetTab === 'scrape' ? 'system scrape_config' : 'system ServiceMonitor'
                 )
               }
-              className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
+              className="hidden sm:inline-flex btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
             >
-              <Copy className="w-3 h-3" /> {t('settings.security.copyYaml')}
+              <Copy className="w-3.5 h-3.5" /> {t('settings.security.copyYaml')}
             </button>
           </div>
           <pre className="p-3 sm:p-4 text-[11px] sm:text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">
@@ -583,14 +603,11 @@ spec:
           </pre>
         </div>
 
-        <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
-            {t('settings.security.authFooterHint')}
-          </span>
+        <div className="pt-3.5 border-t border-[var(--border)] flex justify-end">
           <button
             type="button"
             onClick={saveAuth}
-            className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0 ml-auto"
+            className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0"
           >
             {t('save')}
           </button>
@@ -607,11 +624,6 @@ spec:
               hasPassword
                 ? t('settings.security.pwTitle')
                 : t('settings.security.pwSetTitle')
-            }
-            subtitle={
-              hasPassword
-                ? t('settings.security.pwSubtitle')
-                : t('settings.security.pwSetSubtitle')
             }
             bodyClassName="text-xs"
           >
@@ -675,14 +687,13 @@ spec:
       <SectionCard
         icon={Key}
         title={t('settings.security.tokensTitle')}
-        subtitle={t('settings.security.tokensSubtitle')}
         action={
           <>
             <a
               href="/api/docs"
               target="_blank"
               rel="noreferrer"
-              className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
+              className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs whitespace-nowrap"
             >
               <ExternalLink className="w-3.5 h-3.5" /> {t('settings.security.openApiDocs')}
             </a>
@@ -690,9 +701,10 @@ spec:
               type="button"
               onClick={() => copyText(userMetricsUrl, '/api/v1/metrics')}
               title={t('settings.security.copyEndpoint')}
-              className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
+              className="btn-secondary !h-8 !w-8 sm:!w-auto !min-h-0 !p-0 sm:!px-3 text-xs justify-center whitespace-nowrap"
             >
-              <Copy className="w-3.5 h-3.5" /> /api/v1/metrics
+              <Copy className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">/api/v1/metrics</span>
             </button>
           </>
         }
@@ -727,7 +739,7 @@ spec:
                 onClick={() => copyText(issuedToken, 'API Token')}
                 className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 shrink-0 text-xs"
               >
-                <Copy className="w-3 h-3" /> {t('common.copy')}
+                <Copy className="w-3.5 h-3.5" /> {t('common.copy')}
               </button>
             }
             onDismiss={() => setIssuedToken('')}
@@ -743,7 +755,7 @@ spec:
             {tokens.map((tok) => (
               <div
                 key={tok.id}
-                className="px-3.5 py-3 sm:px-4 flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2 sm:gap-3"
+                className="px-3 py-2.5 sm:px-4 flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2 sm:gap-3"
               >
                 <div className="flex flex-wrap items-center gap-2 min-w-[150px] sm:min-w-0 flex-1">
                   <span className="font-medium text-[var(--text)] break-all">{tok.name}</span>
@@ -773,13 +785,34 @@ spec:
 
         {/* Per-user billing & quota Prometheus scrape snippet */}
         <div className="rounded-lg border border-[var(--border)] overflow-hidden bg-[var(--surface-solid)]">
-          <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-[160px] sm:min-w-0 max-w-full">
-              <span className="font-semibold text-xs text-[var(--text)]">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0">
+              <span className="font-semibold text-xs text-[var(--text)] whitespace-nowrap">
                 {t('settings.security.userMetricsSnippetTitle')}
               </span>
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(
+                    userSnippetTab === 'scrape'
+                      ? userScrapeConfigYaml
+                      : userSnippetTab === 'servicemonitor'
+                        ? userServiceMonitorYaml
+                        : userCurlSnippet,
+                    userSnippetTab === 'scrape'
+                      ? 'user scrape_config'
+                      : userSnippetTab === 'servicemonitor'
+                        ? 'user ServiceMonitor'
+                        : 'curl'
+                  )
+                }
+                className="sm:hidden btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" /> {t('settings.security.copyYaml')}
+              </button>
               <SegmentedControl
                 size="sm"
+                className="hidden sm:inline-flex"
                 value={userSnippetTab}
                 onChange={setUserSnippetTab}
                 items={[
@@ -789,6 +822,17 @@ spec:
                 ]}
               />
             </div>
+            <SegmentedControl
+              size="sm"
+              className="sm:hidden w-full [&>button]:flex-1 [&>button]:justify-center"
+              value={userSnippetTab}
+              onChange={setUserSnippetTab}
+              items={[
+                { value: 'scrape', label: 'scrape_config' },
+                { value: 'servicemonitor', label: 'ServiceMonitor' },
+                { value: 'curl', label: 'curl' },
+              ]}
+            />
             <button
               type="button"
               onClick={() =>
@@ -805,9 +849,9 @@ spec:
                       : 'curl'
                 )
               }
-              className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
+              className="hidden sm:inline-flex btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
             >
-              <Copy className="w-3 h-3" /> {t('settings.security.copyYaml')}
+              <Copy className="w-3.5 h-3.5" /> {t('settings.security.copyYaml')}
             </button>
           </div>
           <div className="px-3 sm:px-4 pt-3 text-[11px] text-[var(--text-muted)]">
@@ -838,7 +882,7 @@ spec:
               onClick={() => copyText(mcpConfigJson, 'MCP JSON')}
               className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
             >
-              <Copy className="w-3 h-3" /> {t('settings.security.copyJson')}
+              <Copy className="w-3.5 h-3.5" /> {t('settings.security.copyJson')}
             </button>
           </div>
           <pre className="p-3 sm:p-4 text-[11px] sm:text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">

@@ -726,7 +726,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-4">
       <FluentPivot
         items={[
           { key: 'plans', label: t('subs.tabPlans'), icon: Layers, count: items.length },

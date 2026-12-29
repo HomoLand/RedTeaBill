@@ -3,7 +3,7 @@ import { RefreshCw, Sparkles, Loader2 } from 'lucide-react'
 import { api, fmtMoney } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
-import { FluentBadge, FluentInfoBar, FluentToggle } from '../../components/FluentUI'
+import { FluentBadge, FluentToggle } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
 import { formatRateInput, round2, roundRate, type RenewFormState, type SubscriptionItem } from './types'
 
@@ -165,12 +165,12 @@ export const RenewModal: React.FC<RenewModalProps> = ({
       }
       maxWidth="max-w-lg"
       footer={
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:w-auto sm:items-center sm:justify-end">
           <button
             type="button"
             onClick={onClose}
             disabled={busy}
-            className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
           >
             {t('cancel')}
           </button>
@@ -178,34 +178,28 @@ export const RenewModal: React.FC<RenewModalProps> = ({
             type="submit"
             form="renew-confirm-form"
             disabled={busy}
-            className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            className="btn-primary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${busy ? 'animate-spin' : ''}`} />
             <span>{busy ? t('renewing') : t('subs.renew.confirmBtn')}</span>
           </button>
         </div>
       }
     >
       {target && (
-        <form id="renew-confirm-form" onSubmit={onSubmit} className="space-y-3.5 text-sm">
-          <FluentInfoBar
-            intent="info"
-            title={t('subs.renew.infoTitle', { cycle: t(`cyc_${target.billing_cycle}`) })}
-            message={t('subs.renew.infoMsg')}
-          />
-
+        <form id="renew-confirm-form" onSubmit={onSubmit} className="space-y-3 text-sm">
           {aiRenewalEnabled && (
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 space-y-2.5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-                  <Sparkles className="w-3.5 h-3.5 text-violet-500" />
-                  <span>{t('subs.renew.adviceTitle')}</span>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-2.5 sm:p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)] whitespace-nowrap min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                  <span className="truncate">{t('subs.renew.adviceTitle')}</span>
                 </div>
                 <button
                   type="button"
                   onClick={loadAdvice}
                   disabled={adviceBusy}
-                  className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] inline-flex items-center gap-1"
+                  className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   {adviceBusy ? (
                     <Loader2 className="w-3 h-3 animate-spin" />
@@ -265,7 +259,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
             <FormField label={t('subs.renew.listLabel', { cur: target.currency })}>
               <input
                 className="input tabular-nums"
@@ -286,7 +280,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                 onChange={(e) => handleDiscountChange(e.target.value)}
               />
             </FormField>
-            <FormField label={t('subs.renew.paidLabel', { cur: target.currency })}>
+            <FormField className="col-span-2 sm:col-span-1" label={t('subs.renew.paidLabel', { cur: target.currency })}>
               <input
                 className="input tabular-nums font-semibold"
                 type="number"
@@ -299,11 +293,11 @@ export const RenewModal: React.FC<RenewModalProps> = ({
           </div>
 
           {target.currency !== baseCur && (
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 p-3 space-y-2.5">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 p-2.5 sm:p-3 space-y-2">
               <div className="text-[11px] font-medium text-[var(--text-secondary)]">
                 {t('bills.modal.fxTitle')}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                 <div>
                   <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                     {t('bills.modal.fxRateLabel', { from: target.currency, to: baseCur })}
@@ -331,7 +325,6 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                   />
                 </div>
               </div>
-              <div className="text-[10.5px] text-[var(--text-muted)]">{t('bills.modal.fxHint')}</div>
             </div>
           )}
 
@@ -363,13 +356,12 @@ export const RenewModal: React.FC<RenewModalProps> = ({
             />
           </FormField>
 
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 px-3 py-2">
             <FluentToggle
               id="renew-update-default"
               checked={form.update_default_amount}
               onChange={(checked) => onFormChange({ ...form, update_default_amount: checked })}
               label={t('subs.renew.updateDefault')}
-              description={t('subs.renew.updateDefaultDesc')}
             />
           </div>
         </form>

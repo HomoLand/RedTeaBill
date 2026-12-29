@@ -44,15 +44,15 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 - **域名到期、AI 额度与电费计算**
   支持 Spaceship、Dynadot、Sav、Cloudflare 注册商 API 和零密钥 RDAP 到期追踪；汇总 OpenAI、OpenRouter、DeepSeek、硅基流动、Moonshot/Kimi 额度；内置单一、月度阶梯和年度累计阶梯电价，断线时保持上次读数或按静态功率估算。
 - **全网页配置，单二进制部署**
-  Fluent UI 2 暗色/亮色响应式界面，账号、连接测试、通知与告警规则都在网页操作。敏感凭证 AES-256-GCM 加密存库，兼容 K8s `restricted` PSS，支持 ForwardAuth / OIDC SSO、用户管理、Personal API Token 与按日去重告警。
+  Fluent UI 2 暗色/亮色响应式界面，支持 PWA 安装与移动端导航；账号、连接测试、通知与告警规则都在网页操作。敏感凭证 AES-256-GCM 加密存库，兼容 K8s `restricted` PSS，支持 ForwardAuth / OIDC SSO、用户管理、Personal API Token 与按日去重告警。
 
 ## 📸 界面预览
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/demo-insights.png" alt="AI 成本巡检与资源用量概览" width="100%" /><br />
-      <sub><b>AI 成本巡检</b> · 定期巡检、资源用量概览与多云/模型余额</sub>
+      <img src="docs/demo-insights.png" alt="AI 成本巡检与多云/模型额度" width="100%" /><br />
+      <sub><b>AI 成本巡检与额度概览</b> · 定期巡检、可省金额建议与多云/模型余额</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/demo-infra.png" alt="用量与资源 · VPS 用量" width="100%" /><br />

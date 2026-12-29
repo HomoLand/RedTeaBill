@@ -169,15 +169,18 @@ export const BillModal: React.FC<BillModalProps> = ({
       open={open}
       onClose={() => !saving && onClose()}
       title={editingId ? t('bills.modal.editTitle') : t('bills.modal.addTitle')}
-      subtitle={t('bills.modal.subtitle')}
       maxWidth="max-w-xl"
       footer={
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div
+          className={`gap-2 w-full sm:flex sm:w-auto sm:items-center sm:justify-end ${
+            !editingId && onSaveDraft ? 'grid grid-cols-3' : 'grid grid-cols-2'
+          }`}
+        >
           <button
             type="button"
             onClick={onClose}
             disabled={saving}
-            className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
           >
             {t('cancel')}
           </button>
@@ -186,7 +189,7 @@ export const BillModal: React.FC<BillModalProps> = ({
               type="button"
               onClick={onSaveDraft}
               disabled={saving}
-              className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+              className="btn-secondary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
             >
               {t('subs.draft.saveBtn')}
             </button>
@@ -195,7 +198,7 @@ export const BillModal: React.FC<BillModalProps> = ({
             type="submit"
             form="bill-edit-form"
             disabled={saving}
-            className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            className="btn-primary !h-9 !min-h-0 !py-0 px-3 sm:px-4 text-xs whitespace-nowrap rounded-md justify-center"
           >
             {saving ? t('loading') : t('save')}
           </button>
@@ -205,7 +208,7 @@ export const BillModal: React.FC<BillModalProps> = ({
       <form
         id="bill-edit-form"
         onSubmit={onSubmit}
-        className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-sm"
+        className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 text-sm"
       >
         <FormField className="sm:col-span-2" label={t('bills.modal.linkedSub')}>
           <FluentSelect
@@ -274,7 +277,7 @@ export const BillModal: React.FC<BillModalProps> = ({
           </FormField>
         )}
 
-        <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="sm:col-span-2 grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
           <FormField label={t('bills.modal.listAmount')}>
             <input
               className="input tabular-nums"
@@ -295,7 +298,7 @@ export const BillModal: React.FC<BillModalProps> = ({
               onChange={(e) => handleDiscountChange(e.target.value)}
             />
           </FormField>
-          <FormField label={t('bills.modal.paidAmount')}>
+          <FormField className="col-span-2 sm:col-span-1" label={t('bills.modal.paidAmount')}>
             <input
               className="input tabular-nums font-semibold"
               type="number"
@@ -308,11 +311,11 @@ export const BillModal: React.FC<BillModalProps> = ({
         </div>
 
         {form.currency !== baseCur && (
-          <div className="sm:col-span-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 p-3 space-y-2.5">
+          <div className="sm:col-span-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 p-2.5 sm:p-3 space-y-2">
             <div className="text-[11px] font-medium text-[var(--text-secondary)]">
               {t('bills.modal.fxTitle')}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
               <div>
                 <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                   {t('bills.modal.fxRateLabel', { from: form.currency, to: baseCur })}
@@ -340,7 +343,6 @@ export const BillModal: React.FC<BillModalProps> = ({
                 />
               </div>
             </div>
-            <div className="text-[10.5px] text-[var(--text-muted)]">{t('bills.modal.fxHint')}</div>
           </div>
         )}
 

@@ -521,13 +521,13 @@ export const SourcesTab: React.FC<{
           <button
             type="button"
             onClick={openWizardNew}
-            className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+            className="btn-primary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t('settings.sources.connectBtn')}</span>
           </button>
         }
-        bodyClassName="space-y-4 text-xs"
+        bodyClassName="space-y-3.5 text-xs"
       >
         {showVaultNotice && (
           <FluentInfoBar
@@ -540,6 +540,7 @@ export const SourcesTab: React.FC<{
 
         {!loading && sources.length > 0 && (
           <SegmentedControl
+            className="w-full sm:w-auto"
             value={srcCatFilter}
             onChange={setSrcCatFilter}
             items={filterPills.map((p) => ({
@@ -575,7 +576,7 @@ export const SourcesTab: React.FC<{
             }
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-3.5 items-stretch">
             {visibleSources.map((src) => {
               const isErr = src.last_status === 'error'
               const isOk = src.last_status === 'ok'
@@ -625,7 +626,7 @@ export const SourcesTab: React.FC<{
               return (
                 <div
                   key={src.id}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/30 p-3.5 xl:p-4 h-full flex flex-col gap-3 transition-shadow hover:shadow-sm"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/30 p-3 xl:p-4 h-full flex flex-col gap-2.5 transition-shadow hover:shadow-sm"
                 >
                   <div className="flex items-start justify-between gap-2.5">
                     <div
@@ -775,7 +776,7 @@ export const SourcesTab: React.FC<{
                         title={t('testConn')}
                       >
                         <Zap
-                          className={`w-3 h-3 ${testingCardIds[src.id] ? 'animate-pulse text-amber-500' : ''}`}
+                          className={`w-3.5 h-3.5 ${testingCardIds[src.id] ? 'animate-pulse text-amber-500' : ''}`}
                         />
                         <span>{testingCardIds[src.id] ? t('testing') : t('settings.sources.btnTest')}</span>
                       </button>
@@ -787,7 +788,7 @@ export const SourcesTab: React.FC<{
                         title={t('manualSync')}
                       >
                         <RefreshCw
-                          className={`w-3 h-3 ${syncingIds[src.id] ? 'animate-spin' : ''}`}
+                          className={`w-3.5 h-3.5 ${syncingIds[src.id] ? 'animate-spin' : ''}`}
                         />
                         <span>{t('settings.sources.btnSync')}</span>
                       </button>
@@ -830,11 +831,11 @@ export const SourcesTab: React.FC<{
             : t('connectSource')
         }
         subtitle={
-          !selectedProvider
-            ? t('settings.sources.modalPickSub')
-            : t('settings.sources.modalEditSub', {
+          selectedProvider
+            ? t('settings.sources.modalEditSub', {
                 name: providerDisplayName(selectedProvider, isZh),
               })
+            : undefined
         }
         maxWidth={selectedProvider ? 'max-w-2xl' : 'max-w-3xl'}
         footer={
@@ -910,13 +911,13 @@ export const SourcesTab: React.FC<{
               activeKey={catTab}
               onChange={(k) => setCatTab(k)}
             />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
               {filteredProviders.map((p) => (
                 <button
                   key={p.provider}
                   type="button"
                   onClick={() => pickProvider(p)}
-                  className="text-left h-full flex flex-col justify-between border border-[var(--border)] rounded-xl p-3.5 bg-[var(--surface-2)]/40 hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/30 transition-all cursor-pointer group"
+                  className="text-left h-full flex flex-col justify-between border border-[var(--border)] rounded-lg p-3.5 bg-[var(--surface-2)]/40 hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/30 transition-all cursor-pointer group"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 w-full">
                     <div className="font-semibold text-sm group-hover:text-[var(--accent)] transition-colors min-w-[120px] sm:min-w-0 max-w-full break-words">

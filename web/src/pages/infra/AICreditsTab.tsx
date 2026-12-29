@@ -64,22 +64,23 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
     <SectionCard
       icon={Cpu}
       title={t('infra.ai.title')}
-      subtitle={t('infra.ai.subtitle')}
       action={
         <>
           <button
             type="button"
             onClick={() => onNavigate('settings', 'sources')}
-            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+            title={t('infra.ai.manageSources')}
+            aria-label={t('infra.ai.manageSources')}
+            className="btn-secondary !h-8 !w-8 sm:!w-auto !min-h-0 !p-0 sm:!px-3 text-xs shrink-0 justify-center whitespace-nowrap"
           >
             <Settings2 className="w-3.5 h-3.5" />
-            <span>{t('infra.ai.manageSources')}</span>
+            <span className="hidden sm:inline">{t('infra.ai.manageSources')}</span>
           </button>
           <button
             type="button"
             onClick={onSync}
             disabled={busy}
-            className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
             <span>{t('infra.ai.syncBtn')}</span>
@@ -103,7 +104,7 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
           }
         />
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4 items-stretch">
           {aiCredits.map((a: any) => {
             const extra = safeJsonParse<Record<string, any>>(a.extra_json, {})
             const usageOnly = !!extra?.usage_only
@@ -121,11 +122,11 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
             return (
               <div
                 key={a.id}
-                className={`h-full flex flex-col rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4 space-y-2.5 min-w-0 ${
+                className={`h-full flex flex-col rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 sm:p-4 space-y-2 min-w-0 ${
                   low ? 'border-amber-500/40' : ''
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center justify-between gap-2 min-w-0 min-h-[24px]">
                   <span className="font-semibold text-sm truncate min-w-0">
                     {a.account_name}
                   </span>

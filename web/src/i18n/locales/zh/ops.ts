@@ -11,8 +11,6 @@ export const zhOps = {
 
   // CloudAccountsTab
   'infra.cloud.title': '公有云账号',
-  'infra.cloud.subtitle':
-    '完整展示所有已同步公有云账号的余额、赠金/代金券、当月消耗、分服务明细与流量包余量。',
   'infra.cloud.manageSources': '管理数据源',
   'infra.cloud.syncBtn': '同步公有云',
   'infra.cloud.emptyTitle': '暂无公有云账号快照',
@@ -34,8 +32,6 @@ export const zhOps = {
 
   // AICreditsTab
   'infra.ai.title': '模型厂商额度',
-  'infra.ai.subtitle':
-    '实时跟踪 OpenRouter、DeepSeek、SiliconFlow 等模型厂商剩余额度与累计消耗。',
   'infra.ai.manageSources': '管理数据源',
   'infra.ai.syncBtn': '同步额度',
   'infra.ai.emptyTitle': '暂无模型厂商额度快照',
@@ -57,7 +53,6 @@ export const zhOps = {
   'infra.vps.strategyProviderOnly': '仅云厂 / 面板 API',
   'infra.vps.strategyProviderFirst': '云厂 / 面板 API 优先',
   'infra.vps.title': 'VPS 流量与资源',
-  'infra.vps.subtitle': '追踪月流量配额及节点 CPU、内存与磁盘利用率，≥85% 自动标记告急。',
   'infra.vps.collection': '采集设置',
   'infra.vps.syncBtn': '立即同步',
   'infra.vps.cycleRange': '周期 {start} → {end}',
@@ -125,13 +120,9 @@ export const zhOps = {
   'infra.power.promDisabledMsg':
     '前往「系统设置 → 数据源接入」配置只读采集地址与电表 PromQL，即可自动估算机房 30d 电费。',
   'infra.power.configureProm': '配置 Prometheus',
-  'infra.power.activeTariff': '当前电价方案：',
-  'infra.power.dataSource': '数据来源：',
   'infra.power.usage30d': '近 30 天耗电量',
   'infra.power.cost30d': '近 30 天估算电费',
   'infra.power.billsTitle': '电费实付账单',
-  'infra.power.billsSubtitle':
-    '统一归档在「订阅与账单 → 实付账单」，此处展示电费类实付记录用于核对 Prometheus 估算。',
   'infra.power.addBill': '记一笔电费',
   'infra.power.billsEmptyTitle': '暂无电费实付账单',
   'infra.power.billsEmptyDesc':
@@ -139,8 +130,6 @@ export const zhOps = {
 
   // DomainsTab
   'infra.domains.title': '域名与 RDAP 到期追踪',
-  'infra.domains.subtitle':
-    '汇总注册商、Cloudflare 与 RDAP 查询到的域名到期日和自动续费状态。',
   'infra.domains.syncBtn': '同步域名',
   'infra.domains.emptyTitle': '尚未发现域名资产',
   'infra.domains.emptyDesc':
@@ -166,16 +155,12 @@ export const zhOps = {
   'settings.general.saved': '常规与预算设置已保存',
   'settings.general.saveFailed': '保存失败',
   'settings.general.title': '货币与预算',
-  'settings.general.subtitle': '分离设置显示币种、记账结算币种与独立预算币种。',
   'settings.general.displayCurrency': '显示币种',
-  'settings.general.displayCurrencyHint': '仅影响看板、图表与汇总折算，支持 RTB。',
   'settings.general.accountingCurrency': '记账结算币种',
-  'settings.general.accountingCurrencyHint': '用于账单汇率锁定与历史快照基准，仅法币。',
   'settings.general.rtbPriceLabel': '红茶单价 (CNY / 瓶)',
   'settings.general.rtbConvLabel': '红茶汇率',
   'settings.general.rtbConvText':
     '1 瓶红茶 = ¥{price} CNY · 1 USD ≈ {rate} 瓶红茶',
-  'settings.general.budgetHint': '设为 0 关闭月度预算上限。',
   'settings.general.rtbAdminOnlyHint': '全局单价仅管理员可改。',
 
   // FXTab
@@ -186,8 +171,6 @@ export const zhOps = {
   'settings.fx.overrideSaved': '已设置 1 USD = {num} {cur}',
   'settings.fx.overrideFailed': '设置覆盖汇率失败',
   'settings.fx.title': '汇率表',
-  'settings.fx.subtitle': '以 1 USD 为基准自动同步，留空覆写可恢复自动汇率。',
-  'settings.fx.subtitleReadOnly': '由管理员统一维护 · 只读。',
   'settings.fx.syncBtn': '同步汇率',
   'settings.fx.colCurrency': '币种',
   'settings.fx.colSynced': '自动汇率 (1 USD)',
@@ -204,7 +187,6 @@ export const zhOps = {
   'settings.tariff.saved': '电价模型已保存并重算完成',
   'settings.tariff.saveFailed': '保存电价模型失败',
   'settings.tariff.title': '电价方案',
-  'settings.tariff.subtitle': '支持单一与阶梯电价，右侧可实时试算。',
   'settings.tariff.modeTiered': '阶梯电价',
   'settings.tariff.modeFlat': '单一电价',
   'settings.tariff.cycleLabel': '阶梯周期',
@@ -239,7 +221,6 @@ export const zhOps = {
   'settings.prom.testFailed': '测试失败',
   'settings.prom.testReqFailed': '测试请求失败',
   'settings.prom.title': 'Prometheus',
-  'settings.prom.subtitle': '只读连接与电量、流量、节点资源的统一 PromQL 配置。',
   'settings.prom.disabled': '未启用',
   'settings.prom.url': 'Prometheus 地址',
   'settings.prom.authType': '鉴权方式',
@@ -259,10 +240,6 @@ export const zhOps = {
   'settings.prom.tabPower': '机房电量',
   'settings.prom.tabTraffic': 'VPS 流量',
   'settings.prom.tabNode': '节点资源',
-  'settings.prom.trafficPromqlHint':
-    '使用 {{node}} 与 {{window}} 占位符，留空恢复默认网卡流量表达式。',
-  'settings.prom.nodeMetricsHint':
-    '采集节点的 CPU、内存与磁盘使用率，支持 {{node}} 占位符，留空使用默认表达式。',
   'settings.prom.nodeCpuLabel': 'CPU 7 天均值 PromQL',
   'settings.prom.nodeMemLabel': '内存 7 天均值 PromQL',
   'settings.prom.nodeDiskLabel': '磁盘使用率 PromQL',
@@ -274,7 +251,6 @@ export const zhOps = {
   'settings.prom.queryOkCoresNoNode': '{cores} vCPU',
   'settings.prom.queryOkCapGb': '{value} · {node}',
   'settings.prom.queryOkCapGbNoNode': '{value}',
-  'settings.prom.footerHint': '凭据加密存库，保存前建议先测试连通性。',
   'settings.prom.aiAssistBtn': 'AI 帮写',
   'settings.prom.aiGoalPower30d': '30 天耗电量',
   'settings.prom.aiGoalPowerYtd': '年度累计电量',
@@ -327,25 +303,17 @@ export const zhOps = {
   'settings.power.saved': '机房电量采集策略已保存',
   'settings.power.saveFailed': '保存电量采集策略失败',
   'settings.power.title': '电量采集',
-  'settings.power.subtitle': '选择电量来源，自动套用当前电价方案。',
   'settings.power.promDisabledTitle': '未启用 Prometheus',
   'settings.power.promDisabledMsg':
     '请先在上方开启「Prometheus 连接」后再测试或同步 PromQL。',
   'settings.power.exprLabel': '电量 PromQL',
-  'settings.power.exprHint': '表达式需返回近 30 天累计耗电量（kWh）标量值。',
   'settings.power.ytdExprLabel': '年累计电量 PromQL',
-  'settings.power.ytdExprHint':
-    '开启「年度阶梯」时可填入本年总用电量表达式，自动扣除本期用量计算当前阶梯位置；留空则使用基准 + 账单累计。',
   'settings.power.ytdExprPlaceholder': '例如：sgcc_year_ele_num',
   'settings.power.presetsLabel': '常用预设：',
   'settings.power.testOkMsg': '{kwh} kWh/30d · 估算 {cost}',
   'settings.power.staticLabel': '静态功耗',
   'settings.power.fallbackLabel': '保底功耗',
-  'settings.power.staticHint': '按 W × 720h 估算月度电费；填 0 表示暂无数据。',
-  'settings.power.fallbackHint':
-    '当 Prometheus 无样本且当月无实付账单时，按 W × 720h 估算保底电费；填 0 关闭。',
   'settings.power.previewPrefix': '当前电价折算：',
-  'settings.power.footerHint': '保存后立即刷新月度汇总与电量来源。',
 
   // TrafficSourceCard
   'settings.traffic.modeProviderFirstTitle': '云厂 / 面板 API 优先',
@@ -359,13 +327,11 @@ export const zhOps = {
   'settings.traffic.saved': 'VPS 流量采集策略已保存',
   'settings.traffic.saveFailed': '保存流量采集策略失败',
   'settings.traffic.title': '流量采集',
-  'settings.traffic.subtitle': '设置云厂/面板 API 与 Prometheus 的取数优先级。',
   'settings.traffic.promDisabledTitle': '未启用 Prometheus',
   'settings.traffic.promDisabledMsg':
     '请先在上方开启「Prometheus 连接」后再同步节点流量。',
   'settings.traffic.txLabel': 'VPS 出站 PromQL',
   'settings.traffic.rxLabel': 'VPS 入站 PromQL',
-  'settings.traffic.footerHint': '保存后「用量与资源 → VPS 月流量」立即生效。',
 
   // SourcesTab & SourceWizardForm
   'settings.sources.hlCredits': '赠金/代金券余额 {amount}',
@@ -418,8 +384,6 @@ export const zhOps = {
   'settings.sources.inlineFailTitle': '测试未通过 · {time}',
   'settings.sources.inlineVerified': '鉴权与接口响应均正常',
   'settings.sources.viewLastErr': '查看最近同步错误详情',
-  'settings.sources.modalPickSub':
-    '选择要接入的公有云 / VPS 面板 / 域名注册商 / 模型厂商，密钥将自动加密保存',
   'settings.sources.modalEditSub':
     '平台：{name} · 修改密钥留空将保留原加密值',
   'settings.sources.back': '上一步',
@@ -452,17 +416,11 @@ export const zhOps = {
 
   // AlertsTab
   'settings.alerts.ruleExpiryTitle': '到期提醒',
-  'settings.alerts.ruleExpiryDesc': '按提前天数阶梯提醒，逗号分隔如 30, 7, 1',
   'settings.alerts.ruleCloudLowTitle': '云账号低余额',
-  'settings.alerts.ruleCloudLowDesc': '折算为所选阈值币种后，余额低于该值时提醒',
   'settings.alerts.ruleAILowTitle': '模型额度偏低',
-  'settings.alerts.ruleAILowDesc': '折算为所选阈值币种后，模型额度低于该值时提醒',
   'settings.alerts.ruleBudgetTitle': '超出月预算',
-  'settings.alerts.ruleBudgetDesc': '占月度预算的百分比阈值',
   'settings.alerts.ruleSyncFailTitle': '数据源同步失败',
-  'settings.alerts.ruleSyncFailDesc': '账单/额度数据源连续同步失败达到该次数后提醒',
   'settings.alerts.ruleVpsHighTitle': 'VPS 流量告急',
-  'settings.alerts.ruleVpsHighDesc': '达到月流量配额的百分比时提醒',
   'settings.alerts.loadFailed': '加载告警配置失败',
   'settings.alerts.invalidHeaders': '自定义 Headers 必须是合法 JSON 对象',
   'settings.alerts.chUpdated': '已更新通知渠道「{name}」',
@@ -488,7 +446,6 @@ export const zhOps = {
   'settings.alerts.consecutiveFailures': '连续失败',
   'settings.alerts.unitTimes': '次',
   'settings.alerts.chTitle': '通知渠道',
-  'settings.alerts.chSubtitle': '支持 Telegram 与 Webhook，密钥加密存储。',
   'settings.alerts.addChannel': '新增渠道',
   'settings.alerts.chEmptyTitle': '尚未配置任何通知渠道',
   'settings.alerts.chEmptyDesc':
@@ -500,16 +457,12 @@ export const zhOps = {
   'settings.alerts.viewLastErr': '查看最近测试错误详情',
   'settings.alerts.sendTest': '发送测试',
   'settings.alerts.rulesTitle': '预警规则',
-  'settings.alerts.rulesSubtitle': '按日去重，同一资产每项规则每天最多推送一次。',
   'settings.alerts.evalNow': '立即评估',
   'settings.alerts.logsTitle': '推送记录',
-  'settings.alerts.logsSubtitle': '最近 20 条告警推送状态。',
   'settings.alerts.logsEmptyTitle': '暂无告警记录',
   'settings.alerts.logsEmptyDesc': '暂无告警记录，一切平稳。',
   'settings.alerts.logSent': '已发送',
   'settings.alerts.logFailed': '失败',
-  'settings.alerts.modalEditSub': '密钥留空将保留原加密值，仅更新填写的字段',
-  'settings.alerts.modalCreateSub': '支持 Telegram Bot 与飞书 / Bark / 自定义 Webhook',
   'settings.alerts.typeWebhook': '通用 Webhook',
   'settings.alerts.typeLockedMsg':
     '编辑模式下平台类型不可更改；如需切换类型请新建渠道。',
@@ -535,10 +488,8 @@ export const zhOps = {
   'settings.llm.manualOpt': '手动填写独立配置',
   'settings.llm.reuseOpt': '复用已接入模型厂商 · {name} · {provider}',
   'settings.llm.title': 'AI 助手',
-  'settings.llm.subtitle': '配置模型接口，按需开启各项 AI 能力。',
   'settings.llm.disabled': '未启用',
   'settings.llm.sourceLabel': '凭据来源',
-  'settings.llm.sourceHint': '可复用已接入的模型厂商密钥，OpenAI 需填写标准 api_key。',
   'settings.llm.providerLabel': '模型服务商',
   'settings.llm.providerOpenAI': 'OpenAI / 兼容接口',
   'settings.llm.modelLabel': '模型名称',
@@ -555,11 +506,8 @@ export const zhOps = {
     '账单统计使用的 Admin Key 无法调用对话接口。请前往「系统设置 → 数据源接入」为该 OpenAI 数据源补充标准 api_key 后再复用，或点击上方「改用独立密钥」。',
   'settings.llm.featuresTitle': '功能开关',
   'settings.llm.smartEntryLabel': '智能录入',
-  'settings.llm.smartEntryDesc': '在「订阅与账单」中启用文本与账单解析录入。',
   'settings.llm.visionLabel': '截图识别',
-  'settings.llm.visionDesc': '允许 Ctrl+V 粘贴或上传账单截图，需多模态模型支持。',
   'settings.llm.insightsLabel': '成本与利用率建议',
-  'settings.llm.insightsDesc': '结合流量与节点用量，让 AI 先辈按需或定期巡检吃灰与省钱机会。',
   'settings.llm.insightsManual': '仅手动',
   'settings.llm.insightsDaily': '每天更新',
   'settings.llm.insightsWeekly': '每周更新',
@@ -573,7 +521,6 @@ export const zhOps = {
   'settings.llm.scopeAi': '模型厂商额度',
   'settings.llm.scopePower': '机房电费',
   'settings.llm.digestLabel': '定期摘要推送',
-  'settings.llm.digestDesc': '通过已启用的 Telegram / Webhook 渠道定时推送月报或周报。',
   'settings.llm.digestMonthly': '每月推送',
   'settings.llm.digestWeekly': '每周推送',
   'settings.llm.digestLangZh': '中文',
@@ -584,15 +531,10 @@ export const zhOps = {
   'settings.llm.digestNoDelivery': '摘要已生成，但未能成功投递到任何渠道',
   'settings.llm.digestSendFailed': '推送摘要失败',
   'settings.llm.renewalAdviceLabel': '续费决策评估',
-  'settings.llm.renewalAdviceDesc': '在续费弹窗与日历中按需评估当前订阅值不值得续。',
   'settings.llm.promqlAssistLabel': 'PromQL 助手',
-  'settings.llm.promqlAssistDesc': '在 Prometheus 设置中辅助编写和排查 PromQL。',
   'settings.llm.qaLabel': '查账问答',
-  'settings.llm.qaDesc': '在顶部栏提供多轮自然语言操作台（查账、买前推演、带确认的变更提案）。',
   'settings.llm.alertAttrLabel': '告警智能归因',
-  'settings.llm.alertAttrDesc': '触发预算、余额、流量或续费告警时，附带简短根因与止损建议。',
   'settings.llm.tgBotLabel': 'Telegram 双向 AI Bot',
-  'settings.llm.tgBotDesc': '使用已配置的 Telegram 渠道接收文字或截图，支持查账、推演与按钮确认入账。',
   'settings.llm.tgBotChannel': '复用 Telegram 渠道',
   'settings.llm.tgBotChannelAuto': '自动选择首个渠道',
   'settings.llm.tgBotAllowedChats': '允许对话的 Chat ID',
@@ -609,10 +551,6 @@ export const zhOps = {
   'settings.wizard.aiAdaptFail': '自动适配失败',
   'settings.llm.testOkTitle': '解析测试通过',
   'settings.llm.testFailTitle': '测试失败',
-  'settings.llm.footerReused':
-    '已绑定模型厂商数据源，保存时仅记录引用，不重复存储明文密钥。',
-  'settings.llm.footerManual':
-    '密钥留空将保留已加密值，支持兼容 OpenAI 接口的本地或云端模型。',
 
   // SecurityTab
   'settings.security.copiedLabel': '已复制 {label}',
@@ -630,8 +568,6 @@ export const zhOps = {
   'settings.security.pwUpdated': '本地登录密码已更新',
   'settings.security.pwUpdateFailed': '密码更新失败',
   'settings.security.title': 'SSO 与系统指标',
-  'settings.security.subtitle':
-    '配置单点登录与系统级 /metrics 鉴权，仅含运行态。',
   'settings.security.ssoMode': '单点登录模式',
   'settings.security.ssoDisabled': '仅本地登录',
   'settings.security.ssoHeader': '反代请求头',
@@ -649,11 +585,9 @@ export const zhOps = {
   'settings.security.oidcClientId': '客户端 ID',
   'settings.security.oidcClientSecret': '客户端密钥',
   'settings.security.oidcRedirectUrl': '回调地址',
-  'settings.security.oidcRedirectHint': '请在 SSO 平台将上述完全一致的 URL 加入允许的回调地址，反代识别有误时可手动填写。',
   'settings.security.oidcCopyRedirect': '复制回调地址',
   'settings.security.oidcScopes': 'OIDC Scopes',
   'settings.security.autoRegisterLabel': '允许 SSO 自动注册',
-  'settings.security.autoRegisterHint': '关闭时仅允许「用户管理」中预建且启用的账号登录。',
   'settings.security.autoRegisterWarning': '开启后，通过身份源认证的新用户将自动创建为普通用户。',
   'settings.security.autoRegisterWarnTitle': '安全提示',
   'settings.security.secretKeep': '留空保持原密钥',
@@ -667,23 +601,18 @@ export const zhOps = {
   'settings.security.mcpDesc': '使用 Personal API Token（rtb_...）接入外部 AI 客户端与 Agent。',
   'settings.security.copyJson': '复制 JSON',
   'settings.security.copyYaml': '复制 YAML',
-  'settings.security.authFooterHint': '修改鉴权或 SSO 设置后点击保存立即生效。',
   'settings.security.pwTitle': '修改密码',
-  'settings.security.pwSubtitle': '修改后其他设备的登录会话将自动失效。',
   'settings.security.pwCurrent': '当前密码',
   'settings.security.pwCurrentPlaceholder': '请输入当前密码',
   'settings.security.pwNew': '新密码',
   'settings.security.pwNewPlaceholder': '至少 6 位字符',
   'settings.security.pwUpdateBtn': '更新密码',
   'settings.security.pwSetTitle': '设置密码',
-  'settings.security.pwSetSubtitle': '为当前本地账号设置登录密码。',
   'settings.security.pwSetBtn': '设置密码',
   'settings.security.pwManagedBySsoTitle': '密码由 SSO 平台管理',
   'settings.security.pwManagedBySsoDesc':
     '当前账号通过外部单点登录认证，不支持设置或使用本地密码。',
   'settings.security.tokensTitle': 'API 令牌与指标',
-  'settings.security.tokensSubtitle':
-    '用于调用 REST API 或抓取个人 /api/v1/metrics，仅支持 API Token 鉴权。',
   'settings.security.openApiDocs': 'API 文档',
   'settings.security.copyEndpoint': '复制端点 URL',
   'settings.security.userMetricsSnippetTitle': '/api/v1/metrics 抓取配置',
@@ -702,7 +631,6 @@ export const zhOps = {
 
   // UsersCard
   'settings.users.title': '用户管理',
-  'settings.users.subtitle': '各用户工作区完全隔离；未登记账号默认无法通过 SSO 登录。',
   'settings.users.addBtn': '新增用户',
   'settings.users.empty': '暂无用户记录',
   'settings.users.colUser': '用户',
@@ -726,7 +654,6 @@ export const zhOps = {
   'settings.users.fieldUsernamePlaceholder': '如 alice，SSO 登录按用户名或邮箱匹配',
   'settings.users.fieldEmail': '邮箱',
   'settings.users.fieldEmailPlaceholder': 'alice@example.com',
-  'settings.users.fieldEmailHint': 'SSO 回调返回相同邮箱时也会自动关联到此账号。',
   'settings.users.fieldRole': '角色权限',
   'settings.users.fieldProvider': '主要登录方式',
   'settings.users.fieldPassword': '登录密码',
@@ -738,7 +665,6 @@ export const zhOps = {
   'settings.users.switchToSsoWarnMsg':
     '保存后将清除该用户的本地密码并立即吊销所有活跃会话，用户只能通过 SSO 重新登录。',
   'settings.users.fieldEnabled': '账号状态',
-  'settings.users.fieldEnabledDesc': '停用后将立即吊销该用户的所有会话并拒绝本地/SSO/Token 登录。',
   'settings.users.enableBtn': '启用',
   'settings.users.disableBtn': '停用',
   'settings.users.editBtn': '编辑',

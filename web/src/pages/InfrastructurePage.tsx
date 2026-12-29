@@ -179,7 +179,7 @@ export const InfrastructurePage: React.FC<{
   ]
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-4">
       <FluentPivot items={pivotItems} activeKey={tab} onChange={setTab} />
 
       {loadError && (

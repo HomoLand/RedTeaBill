@@ -102,10 +102,9 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
     <SectionCard
       icon={Zap}
       title={t('settings.power.title')}
-      subtitle={t('settings.power.subtitle')}
-      bodyClassName="space-y-4 text-xs"
+      bodyClassName="space-y-3.5 text-xs"
     >
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 items-stretch">
         {modeOptions.map((opt) => {
           const active = mode === opt.value
           return (
@@ -113,13 +112,13 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
               key={opt.value}
               type="button"
               onClick={() => setPowerCfg({ ...powerCfg, mode: opt.value })}
-              className={`text-left rounded-xl border px-3 py-2.5 sm:px-3.5 sm:py-3 transition-colors cursor-pointer min-w-0 ${
+              className={`h-full flex flex-col justify-start text-left rounded-lg border px-2.5 py-2 sm:px-3.5 sm:py-3 transition-colors cursor-pointer min-w-0 ${
                 active
                   ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/20'
                   : 'border-[var(--border)] bg-[var(--surface-2)]/35 hover:bg-[var(--surface-2)]/60'
               }`}
             >
-              <div className="text-[12.5px] font-semibold text-[var(--text)] leading-snug">
+              <div className="text-xs sm:text-[12.5px] font-semibold text-[var(--text)] leading-snug">
                 {opt.title}
               </div>
               <div className="text-[11px] text-[var(--text-muted)] mt-1 leading-snug">
@@ -145,11 +144,6 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
               mode === 'static'
                 ? t('settings.power.staticLabel')
                 : t('settings.power.fallbackLabel')
-            }
-            hint={
-              mode === 'static'
-                ? t('settings.power.staticHint')
-                : t('settings.power.fallbackHint')
             }
           >
             <div className="relative max-w-full sm:max-w-[200px]">
@@ -187,15 +181,12 @@ export const PowerSourceCard: React.FC<PowerSourceCardProps> = ({
         </div>
       )}
 
-      <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[11px] text-[var(--text-muted)] min-w-[160px] flex-1">
-          {t('settings.power.footerHint')}
-        </span>
+      <div className="pt-3.5 border-t border-[var(--border)] flex justify-end">
         <button
           type="button"
           onClick={savePowerSource}
           disabled={saving}
-          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0 ml-auto"
+          className="btn-primary !h-9 !min-h-0 !py-0 px-5 text-xs shrink-0"
         >
           {saving ? t('loading') : t('save')}
         </button>

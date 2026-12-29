@@ -1,5 +1,5 @@
 import React from 'react'
-import { Server, Zap, AlertTriangle, ArrowUpRight } from 'lucide-react'
+import { Server, Zap, AlertTriangle, ArrowUpRight, ChevronRight } from 'lucide-react'
 import { fmtMoney } from '../../lib/api'
 import { formatVendor, formatProviderBadge, isMultiVendorPanel } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
@@ -55,60 +55,53 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
     return t('dashboard.usage.powerTitleDefault')
   })()
 
+  const urgentBadge = urgentCount > 0 ? (
+    <FluentBadge color="danger" appearance="tint" className="!h-6 !py-0 !px-1.5 !text-[10.5px] tabular-nums shrink-0">
+      <span className="inline-flex items-center gap-1">
+        <AlertTriangle className="w-3 h-3 shrink-0" />
+        {t('dashboard.usage.urgent', { count: urgentCount })}
+      </span>
+    </FluentBadge>
+  ) : null
+
+  const gridColsClass =
+    visible.length === 1
+      ? 'grid-cols-1'
+      : visible.length === 2
+        ? 'grid-cols-1 sm:grid-cols-2'
+        : visible.length === 3
+          ? 'grid-cols-1 sm:grid-cols-3'
+          : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'
+
   return (
     <div className="card p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
-      <div className="pb-3 sm:pb-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <Server className="w-4 h-4 text-[var(--accent)] shrink-0" />
-            <h3 className="text-sm font-semibold">{t('dashboard.usage.title')}</h3>
-          </div>
-          <FluentBadge color="neutral" appearance="tint" className="tabular-nums !text-[10.5px]">
-            {vpsTraffic.length}
-          </FluentBadge>
-          {urgentCount > 0 && (
-            <FluentBadge color="danger" appearance="tint" className="!text-[10px]">
-              <span className="inline-flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3" />
-                {t('dashboard.usage.urgent', { count: urgentCount })}
-              </span>
-            </FluentBadge>
-          )}
+      <div className="pb-3 border-b border-[var(--border)] flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <Server className="w-4 h-4 text-[var(--accent)] shrink-0" />
+          <h3 className="text-sm font-semibold whitespace-nowrap truncate">
+            {t('dashboard.usage.title')}
+          </h3>
+          {urgentBadge}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => onNavigate('infra', 'power')}
-            title={powerTitle}
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-2)]/50 text-[11px] font-medium text-[var(--text-secondary)] hover:border-amber-500/45 hover:text-amber-600 dark:hover:text-amber-400 transition-colors cursor-pointer tabular-nums"
-          >
-            <Zap className="w-3 h-3 text-amber-500 shrink-0" />
-            <span>
-              {Number(electricityKWh || 0).toFixed(0)} kWh · {fmtMoney(electricityCost, currency, lang)}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('infra', 'vps')}
-            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer tabular-nums"
-          >
-            {t('dashboard.usage.viewAll', { count: vpsTraffic.length })}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('infra', 'vps')}
+          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer tabular-nums whitespace-nowrap shrink-0"
+        >
+          {t('dashboard.usage.viewAll', { count: vpsTraffic.length })}
+        </button>
       </div>
 
       {visible.length === 0 ? (
         <EmptyState
           icon={Server}
           title={t('dashboard.usage.emptyTitle')}
-          description={t('dashboard.usage.emptyDesc')}
           action={
             <button
               type="button"
               onClick={() => onNavigate('settings', 'sources')}
-              className="btn-secondary text-xs h-8 inline-flex items-center gap-1"
+              className="btn-secondary text-xs !h-8 inline-flex items-center gap-1 whitespace-nowrap"
             >
               <span>{t('dashboard.usage.configureBtn')}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
@@ -116,7 +109,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
           }
         />
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-3 items-stretch">
+        <div className={`grid ${gridColsClass} gap-2.5 sm:gap-3 items-stretch`}>
           {visible.map((v: any, idx: number) => {
             const quota = Number(v.quota_gb) || 0
             const used = Number(v.used_gb) || 0
@@ -148,13 +141,13 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             return (
               <div
                 key={v.subscription_id || `${v.name}-${idx}`}
-                className={`h-full rounded-xl border bg-[var(--surface-2)]/35 p-3.5 flex flex-col gap-2.5 transition-colors ${
+                className={`h-full rounded-lg border bg-[var(--surface-2)]/35 p-3 flex flex-col gap-2 transition-colors ${
                   high
                     ? 'border-red-500/45 hover:border-red-500/65'
                     : 'border-[var(--border)] hover:border-[var(--accent)]/35'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2 min-h-[34px]">
+                <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-semibold text-xs truncate" title={v.name}>
                       {v.name}
@@ -173,7 +166,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
                   </FluentBadge>
                 </div>
 
-                <div className="pt-2.5 border-t border-[var(--border)]/70 space-y-1.5">
+                <div className="pt-2 border-t border-[var(--border)]/70 space-y-1.5 mt-auto">
                   <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
                     <span className="text-[var(--text-secondary)] truncate">
                       {!trafficCollected
@@ -229,7 +222,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
                   )}
 
                   {hasAnyRes && (
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-2 mt-auto border-t border-[var(--border)]/50 text-[10px] tabular-nums text-[var(--text-muted)]">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-1.5 border-t border-[var(--border)]/50 text-[10px] tabular-nums text-[var(--text-muted)]">
                       {resItems.map((r, rIdx) => {
                         const hasVal = typeof r.value === 'number' && Number.isFinite(r.value)
                         const val = hasVal ? Number(r.value) : 0
@@ -256,6 +249,28 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
           })}
         </div>
       )}
+
+      {/* Option B: Full-width clickable electricity summary strip */}
+      <button
+        type="button"
+        onClick={() => onNavigate('infra', 'power')}
+        title={powerTitle}
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-xs"
+      >
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+          <span className="font-medium text-[var(--text)] whitespace-nowrap">{t('tabPower')}</span>
+          <span className="text-[var(--text-muted)] tabular-nums truncate">
+            · {Number(electricityKWh || 0).toFixed(0)} kWh
+          </span>
+        </span>
+        <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
+          <span className="font-semibold text-[var(--text)]">
+            {fmtMoney(electricityCost, currency, lang)}
+          </span>
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        </span>
+      </button>
     </div>
   )
 }

@@ -66,19 +66,31 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
     return parts.join(' · ')
   })()
 
+  const hasBothActions = highTrafficVps > 0 && expiring.length > 0
+  const gridColsClass =
+    visibleExpiring.length === 1
+      ? 'grid-cols-1'
+      : visibleExpiring.length === 2 || visibleExpiring.length === 4
+        ? 'grid-cols-1 md:grid-cols-2'
+        : 'grid-cols-1 md:grid-cols-3'
+
   return (
     <FluentInfoBar
       intent={hasUrgent || highTrafficVps > 0 ? 'error' : 'warning'}
       title={bannerTitle}
       action={
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          className={`flex items-center gap-2 w-full sm:w-auto ${
+            hasBothActions ? 'justify-between sm:justify-end' : 'justify-end'
+          }`}
+        >
           {highTrafficVps > 0 && (
             <button
               type="button"
               onClick={() => onNavigate('infra', 'vps')}
-              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11px] font-semibold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/30 hover:bg-red-500/25 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/30 hover:bg-red-500/25 transition-colors cursor-pointer whitespace-nowrap tabular-nums shrink-0"
             >
-              <AlertTriangle className="w-3 h-3" />
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>{t('dashboard.attention.highTrafficBtn', { count: highTrafficVps })}</span>
             </button>
           )}
@@ -86,9 +98,9 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('calendar')}
-              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)]/50 hover:text-[var(--accent)] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)]/50 hover:text-[var(--accent)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <CalendarClock className="w-3 h-3" />
+              <CalendarClock className="w-3.5 h-3.5 shrink-0" />
               <span>{t('dashboard.attention.calendarLink')}</span>
             </button>
           )}
@@ -96,28 +108,28 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
       }
       message={
         expiring.length > 0 ? (
-          <div className="mt-2.5 space-y-2">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          <div className="space-y-1.5">
+            <div className={`grid ${gridColsClass} gap-2`}>
               {visibleExpiring.map((item) => {
                 const urgent = item.days_until <= 7
                 return (
                   <div
                     key={`${item.kind}-${item.id}`}
-                    className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs border transition-colors ${
+                    className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 sm:px-3 sm:py-2 text-xs border transition-colors ${
                       urgent
                         ? 'bg-red-500/8 border-red-500/30 text-[var(--text)]'
                         : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)]'
                     }`}
                   >
-                    <div className="min-w-[140px] sm:min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
-                        <span className="font-semibold truncate max-w-full" title={item.name}>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-semibold truncate" title={item.name}>
                           {item.name}
                         </span>
                         <FluentBadge
                           color={urgent ? 'danger' : 'warning'}
                           appearance="tint"
-                          className="shrink-0 !text-[10px] !px-1.5 !py-0"
+                          className="shrink-0 !text-[10px] !px-1.5 !py-0 tabular-nums"
                         >
                           {item.days_until < 0
                             ? `${Math.abs(item.days_until)}d ${t('overdueDays')}`
@@ -126,12 +138,12 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
                             : `${item.days_until}${t('daysLeft')}`}
                         </FluentBadge>
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)] tabular-nums flex flex-wrap items-center gap-1.5">
-                        <span>{item.date}</span>
+                      <div className="text-[11px] text-[var(--text-muted)] tabular-nums flex items-center gap-1.5 truncate">
+                        <span className="shrink-0">{item.date}</span>
                         {item.amount > 0 && (
                           <>
                             <span>·</span>
-                            <span className="font-medium text-[var(--text)]">
+                            <span className="font-medium text-[var(--text)] truncate">
                               {fmtMoney(item.amount, item.currency, lang)}
                             </span>
                           </>
@@ -143,10 +155,10 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
                         type="button"
                         onClick={() => onQuickRenew(item)}
                         disabled={renewingId === item.id}
-                        className="shrink-0 ml-auto inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[var(--accent)] text-white text-[11px] font-medium hover:opacity-90 active:scale-[0.98] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        className="shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[var(--accent)] text-white text-[11px] font-medium hover:opacity-90 active:scale-[0.98] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                       >
                         <RefreshCw
-                          className={`w-3 h-3 ${renewingId === item.id ? 'animate-spin' : ''}`}
+                          className={`w-3.5 h-3.5 ${renewingId === item.id ? 'animate-spin' : ''}`}
                         />
                         <span>
                           {renewingId === item.id ? '...' : t('dashboard.attention.renew')}
