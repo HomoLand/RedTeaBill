@@ -31,7 +31,7 @@ func (s *Server) NewRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.Timeout(60 * time.Second))
+	r.Use(routeScopedTimeoutMiddleware(60*time.Second, 150*time.Second))
 	r.Use(securityHeaders)
 
 	loginLimiter := newIPRateLimiter(authRateLimitMax, authRateLimitWindow)
@@ -195,6 +195,7 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Post("/api/v1/llm/promql-assist", s.handleLLMPromQLAssist)
 		pr.Post("/api/v1/llm/renewal-advice", s.handleLLMRenewalAdvice)
 		pr.Post("/api/v1/llm/ask", s.handleLLMAsk)
+		pr.Get("/api/v1/llm/suggestions", s.handleLLMSuggestions)
 		pr.Post("/api/v1/llm/chat", s.handleLLMChat)
 		pr.Post("/api/v1/llm/what-if", s.handleLLMWhatIf)
 		pr.Post("/api/v1/llm/actions/{id}/confirm", s.handleConfirmAssistantAction)
@@ -254,6 +255,32 @@ func (s *Server) NewRouter() http.Handler {
 	}
 
 	return r
+}
+
+var sseCapableRoutes = map[string]bool{
+	"/api/v1/llm/chat":                  true,
+	"/api/v1/llm/insights":              true,
+	"/api/v1/llm/consolidate":           true,
+	"/api/v1/llm/promql-assist":         true,
+	"/api/v1/llm/renewal-advice":        true,
+	"/api/v1/llm/parse-subscription":    true,
+	"/api/v1/llm/import-parse":          true,
+	"/api/v1/llm/adapt-api":             true,
+	"/api/v1/reports/wrapped/commentary": true,
+}
+
+func routeScopedTimeoutMiddleware(normal, stream time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			d := normal
+			if r.Method == http.MethodPost && sseCapableRoutes[r.URL.Path] && wantsSSE(r) {
+				d = stream
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), d)
+			defer cancel()
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }
 
 func securityHeaders(next http.Handler) http.Handler {

@@ -38,7 +38,7 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
   Connects multiple IMAP mailboxes or inbound email webhooks to capture billing emails automatically, merging `Notice → Paid → Confirmed` updates into one lifecycle with renewal reminders and draft staging.
 - **AI assistant**
   - **Smart Entry, bulk import & Drafts**: Parse text, `Ctrl+V` receipts, or bulk CSV/Markdown statements at once, and stage entries from AI, manual forms, billing emails, Telegram, or MCP into Drafts for batch review, apply, and delete.
-  - **Multi-turn AI console with inline visuals**: Natural-language ledger Q&A with inline mini-charts and comparison tables, plus guided edits with diff confirmation before saving.
+  - **Sleepy Copilot with inline visuals**: Multi-turn natural-language ledger Q&A with inline mini-charts and comparison tables, plus bill logging, deal checks, and guided edits with diff confirmation.
   - **Upgraded What-If deal evaluator**: Scores prospective purchases with deal grading, peer comparisons, and trade-in plans across your current fleet, and parses forwarded offers or allowlisted deal links directly in Telegram.
   - **Cost insights, renewal advisor & alert attribution**: On-demand or scheduled optimization audits across traffic, node usage, and electricity; pre-renewal verdicts; concise root-cause notes on triggered alerts.
   - **Periodic digest & Telegram Bot**: Scheduled weekly or monthly summaries plus bidirectional Telegram chat for Q&A, deal evaluation, and screenshot billing with button confirmation.

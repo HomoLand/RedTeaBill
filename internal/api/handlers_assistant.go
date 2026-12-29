@@ -18,17 +18,20 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/llm"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
 const (
-	assistantSessionTTL    = 30 * time.Minute
-	assistantMaxMessages   = 20
-	assistantMaxSessions   = 256
-	pendingActionTTL       = 15 * time.Minute
-	pendingActionMaxStored = 512
+	assistantSessionTTL     = 30 * time.Minute
+	assistantMaxMessages    = 20
+	assistantMaxSessions    = 256
+	pendingActionTTL        = 15 * time.Minute
+	pendingActionMaxStored  = 512
+	tgSuggestionTTL         = 30 * time.Minute
+	tgSuggestionMaxStored   = 512
 )
 
 type assistantSession struct {
@@ -43,6 +46,19 @@ type pendingActionBatch struct {
 	Source    string // ai_console | telegram
 	Actions   []llm.ProposedAction
 	CreatedAt time.Time
+}
+
+type tgPendingSuggestion struct {
+	UserID    string
+	ChatID    string
+	Prompt    string
+	CreatedAt time.Time
+}
+
+type assistantEntity struct {
+	Kind   string `json:"kind"` // subscription | vendor | domain
+	Name   string `json:"name"`
+	Detail string `json:"detail,omitempty"`
 }
 
 type assistantTurnResponse struct {
@@ -63,6 +79,9 @@ func (s *Server) pruneAssistantStateLocked(now time.Time) {
 	}
 	if s.pendingActions == nil {
 		s.pendingActions = map[string]*pendingActionBatch{}
+	}
+	if s.tgSuggestions == nil {
+		s.tgSuggestions = map[string]*tgPendingSuggestion{}
 	}
 	for k, sess := range s.assistantSessions {
 		if now.Sub(sess.updatedAt) > assistantSessionTTL {
@@ -103,6 +122,70 @@ func (s *Server) pruneAssistantStateLocked(now time.Time) {
 			delete(s.pendingActions, list[i].k)
 		}
 	}
+	for k, sg := range s.tgSuggestions {
+		if now.Sub(sg.CreatedAt) > tgSuggestionTTL {
+			delete(s.tgSuggestions, k)
+		}
+	}
+	if len(s.tgSuggestions) > tgSuggestionMaxStored {
+		type kv struct {
+			k string
+			t time.Time
+		}
+		list := make([]kv, 0, len(s.tgSuggestions))
+		for k, v := range s.tgSuggestions {
+			list = append(list, kv{k: k, t: v.CreatedAt})
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].t.Before(list[j].t) })
+		for i := 0; i < len(list)-tgSuggestionMaxStored; i++ {
+			delete(s.tgSuggestions, list[i].k)
+		}
+	}
+}
+
+func (s *Server) storeTGSuggestions(uid, chatID string, prompts []string) []struct{ ID, Prompt string } {
+	if len(prompts) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	out := make([]struct{ ID, Prompt string }, 0, min(len(prompts), 3))
+	s.assistantMu.Lock()
+	s.pruneAssistantStateLocked(now)
+	for _, p := range prompts {
+		prompt := strings.TrimSpace(p)
+		if prompt == "" {
+			continue
+		}
+		id := newRandomHexID(4)
+		for _, exists := s.tgSuggestions[id]; exists; _, exists = s.tgSuggestions[id] {
+			id = newRandomHexID(4)
+		}
+		s.tgSuggestions[id] = &tgPendingSuggestion{
+			UserID:    uid,
+			ChatID:    chatID,
+			Prompt:    prompt,
+			CreatedAt: now,
+		}
+		out = append(out, struct{ ID, Prompt string }{ID: id, Prompt: prompt})
+		if len(out) >= 3 {
+			break
+		}
+	}
+	s.assistantMu.Unlock()
+	return out
+}
+
+func (s *Server) popTGSuggestion(uid, chatID, id string) (string, bool) {
+	now := time.Now().UTC()
+	s.assistantMu.Lock()
+	defer s.assistantMu.Unlock()
+	s.pruneAssistantStateLocked(now)
+	sg := s.tgSuggestions[id]
+	if sg == nil || sg.UserID != uid || sg.ChatID != chatID {
+		return "", false
+	}
+	delete(s.tgSuggestions, id)
+	return sg.Prompt, true
 }
 
 func (s *Server) getAssistantHistory(uid, sessionKey string, reset bool) []llm.ChatMessage {
@@ -460,6 +543,7 @@ func (s *Server) runAssistantTurn(ctx context.Context, uid, sessionKey, source, 
 	if sessionKey == "" {
 		sessionKey = "sess_" + newRandomHexID(8)
 	}
+	reportStage(ctx, "collecting", lang)
 	history := s.getAssistantHistory(uid, sessionKey, reset)
 	now := time.Now().UTC()
 	displayCur := s.GetDisplayCurrency(ctx, uid)
@@ -481,6 +565,7 @@ func (s *Server) runAssistantTurn(ctx context.Context, uid, sessionKey, source, 
 	if source != "telegram" && strings.TrimSpace(message) != "" {
 		allowedDomains := cfg.EffectiveOfferAllowedDomains()
 		if offerURLs := llm.ExtractAllowlistedURLs(message, nil, allowedDomains); len(offerURLs) > 0 {
+			reportStage(ctx, "fetching", lang)
 			if pages := llm.FetchOfferPages(ctx, nil, offerURLs, allowedDomains); len(pages) > 0 {
 				if block := llm.FormatOfferPagesContext("", pages); block != "" {
 					enrichedMsg = strings.TrimSpace(message + "\n\n" + block)
@@ -488,6 +573,7 @@ func (s *Server) runAssistantTurn(ctx context.Context, uid, sessionKey, source, 
 			}
 		}
 	}
+	reportStage(ctx, "thinking", lang)
 
 	res, err := llm.RunAssistantTurn(ctx, nil, cfg, qCtx, rtbPrice, existing, ruleFacts, history, enrichedMsg, images, modeHint, lang, now)
 	if err != nil {
@@ -846,6 +932,200 @@ func (s *Server) cancelPendingActionBatch(uid, actionID string) bool {
 	return ok
 }
 
+func (s *Server) handleLLMSuggestions(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	isZh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang"))), "zh")
+	now := time.Now().UTC()
+
+	subs, _ := s.Store.ListSubscriptions(ctx, uid)
+	bills, _ := s.Store.ListBills(ctx, uid, "")
+	doms, _ := s.Store.ListDomainRecords(ctx, uid)
+	budget := s.GetMonthlyBudget(ctx, uid)
+	curMonthly := s.ComputeCurrentMonthlyTotal(ctx, uid)
+	elecEst := s.ResolveElectricityEstimate(ctx, uid)
+	tariff := s.GetElectricityTariff(ctx, uid)
+
+	seenDomains := make(map[string]bool)
+	activeSubs := make([]db.Subscription, 0, len(subs))
+	upcoming30d := 0
+	vpsCount := 0
+	vendorSet := make(map[string]string) // lower -> display name
+
+	for _, sub := range subs {
+		if strings.EqualFold(sub.Category, "domain") {
+			if le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity)); le != "" {
+				seenDomains[le] = true
+			}
+			if nm := strings.ToLower(strings.TrimSpace(sub.Name)); nm != "" {
+				seenDomains[nm] = true
+			}
+		}
+		if v := collector.NormalizeVendor(sub.Vendor); v != "" {
+			if _, ok := vendorSet[strings.ToLower(v)]; !ok {
+				vendorSet[strings.ToLower(v)] = v
+			}
+		}
+		if sub.Status != "active" {
+			continue
+		}
+		activeSubs = append(activeSubs, sub)
+		cat := strings.ToLower(strings.TrimSpace(sub.Category))
+		if cat == "vps" || cat == "cloud_fixed" || cat == "hardware" {
+			vpsCount++
+		}
+		if d, ok := renewal.DaysUntil(sub.NextRenewalDate, now); ok && d >= -3 && d <= 30 && !renewal.IsSubPaidForDueDate(sub.ID, sub.NextRenewalDate, bills) {
+			upcoming30d++
+		}
+	}
+
+	sort.Slice(activeSubs, func(i, j int) bool {
+		return strings.ToLower(activeSubs[i].Name) < strings.ToLower(activeSubs[j].Name)
+	})
+	entities := make([]assistantEntity, 0, min(len(activeSubs), 60)+50)
+	for i, sub := range activeSubs {
+		if i >= 60 {
+			break
+		}
+		nm := strings.TrimSpace(sub.Name)
+		if nm == "" {
+			continue
+		}
+		detail := collector.NormalizeVendor(sub.Vendor)
+		if detail == "" {
+			detail = strings.TrimSpace(sub.Category)
+		}
+		entities = append(entities, assistantEntity{
+			Kind:   "subscription",
+			Name:   nm,
+			Detail: detail,
+		})
+	}
+
+	domList := make([]db.DomainRecord, 0, len(doms))
+	for _, dom := range doms {
+		reg := collector.NormalizeVendor(dom.Registrar)
+		if reg != "" {
+			if _, ok := vendorSet[strings.ToLower(reg)]; !ok {
+				vendorSet[strings.ToLower(reg)] = reg
+			}
+		}
+		dn := strings.TrimSpace(dom.Domain)
+		if dn == "" {
+			continue
+		}
+		if !seenDomains[strings.ToLower(dn)] {
+			if d, ok := renewal.DaysUntil(dom.ExpiresAt, now); ok && d >= -3 && d <= 30 {
+				upcoming30d++
+			}
+		}
+		domList = append(domList, dom)
+	}
+
+	vendors := make([]string, 0, len(vendorSet))
+	for _, v := range vendorSet {
+		vendors = append(vendors, v)
+	}
+	sort.Slice(vendors, func(i, j int) bool { return strings.ToLower(vendors[i]) < strings.ToLower(vendors[j]) })
+	for i, v := range vendors {
+		if i >= 25 {
+			break
+		}
+		entities = append(entities, assistantEntity{Kind: "vendor", Name: v})
+	}
+
+	sort.Slice(domList, func(i, j int) bool { return strings.ToLower(domList[i].Domain) < strings.ToLower(domList[j].Domain) })
+	domSeen := make(map[string]bool)
+	domAdded := 0
+	for _, dom := range domList {
+		dn := strings.TrimSpace(dom.Domain)
+		dl := strings.ToLower(dn)
+		if dn == "" || domSeen[dl] {
+			continue
+		}
+		domSeen[dl] = true
+		entities = append(entities, assistantEntity{
+			Kind:   "domain",
+			Name:   dn,
+			Detail: collector.NormalizeVendor(dom.Registrar),
+		})
+		domAdded++
+		if domAdded >= 25 {
+			break
+		}
+	}
+
+	starters := make([]string, 0, 4)
+	starterSeen := make(map[string]bool, 4)
+	addStarter := func(s string) {
+		if s == "" || len(starters) >= 4 || starterSeen[s] {
+			return
+		}
+		starterSeen[s] = true
+		starters = append(starters, s)
+	}
+
+	if upcoming30d > 0 {
+		if isZh {
+			addStarter(fmt.Sprintf("未来 30 天有 %d 项即将到期，帮我排一下续费优先级", upcoming30d))
+		} else {
+			addStarter(fmt.Sprintf("%d items renew in the next 30 days — help me prioritize", upcoming30d))
+		}
+	}
+	if budget > 0 && curMonthly/budget >= 0.8 {
+		pct := (curMonthly / budget) * 100
+		if isZh {
+			addStarter(fmt.Sprintf("本月预算已用 %.0f%%，哪些项目拉高了支出？", pct))
+		} else {
+			addStarter(fmt.Sprintf("Monthly budget is %.0f%% used — what is driving spend?", pct))
+		}
+	}
+	if vpsCount > 0 {
+		if isZh {
+			addStarter("有没有买了就在吃灰的低利用率 VPS？")
+		} else {
+			addStarter("Which VPS nodes are mostly gathering dust?")
+		}
+	}
+	if elecEst.KWh > 0 || strings.EqualFold(tariff.Mode, "tiered") {
+		if isZh {
+			addStarter("看看机房电费当前阶梯和今年剩余额度")
+		} else {
+			addStarter("Check my electricity tier status and remaining headroom")
+		}
+	}
+	if len(doms) > 0 {
+		if isZh {
+			addStarter("今年域名一共花了多少钱？哪些快到期了？")
+		} else {
+			addStarter("How much did I spend on domains this year and what expires soon?")
+		}
+	}
+
+	defaults := []string{
+		"Who are my top 5 vendors by spend?",
+		"What renews in the next 30 days?",
+		"Chart my spend trend over the last 6 months",
+		"Help me log a new subscription or bill",
+	}
+	if isZh {
+		defaults = []string{
+			"支出最高的 5 个厂商是谁？",
+			"未来 30 天有哪些即将到期或续费？",
+			"画一张近 6 个月支出趋势图",
+			"帮我记一笔新的订阅或账单",
+		}
+	}
+	for _, d := range defaults {
+		addStarter(d)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"starters": starters,
+		"entities": entities,
+	})
+}
+
 func (s *Server) handleLLMChat(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserFromContext(ctx).ID
@@ -873,9 +1153,33 @@ func (s *Server) handleLLMChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message or screenshot is required"})
 		return
 	}
+	cfg := s.GetLLMConfig(ctx, uid)
+	if !cfg.IsReady() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "AI assistant is not configured. Enable it in Settings -> AI Assistant."})
+		return
+	}
+	if !cfg.QAEnabled {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "AI ledger Q&A is disabled. Enable it in Settings -> AI Assistant."})
+		return
+	}
+	if !cfg.EffectiveInsightsScopes().Any() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "select at least one analysis scope in Settings -> AI Assistant"})
+		return
+	}
 	lang := "en"
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Lang)), "zh") {
 		lang = "zh"
+	}
+	if wantsSSE(r) {
+		sse := startSSE(w)
+		sCtx := attachLLMStream(ctx, sse, "answer", lang)
+		resp, err := s.runAssistantTurn(sCtx, uid, strings.TrimSpace(req.SessionID), "ai_console", req.Message, req.Images, req.ModeHint, lang, req.Reset)
+		if err != nil {
+			sse.Error(err.Error())
+			return
+		}
+		sse.Result(resp)
+		return
 	}
 	resp, err := s.runAssistantTurn(ctx, uid, strings.TrimSpace(req.SessionID), "ai_console", req.Message, req.Images, req.ModeHint, lang, req.Reset)
 	if err != nil {
@@ -955,6 +1259,24 @@ func (s *Server) handleLLMAdaptAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	req.SampleJSON = redactInlineSecrets(req.SampleJSON, cfg.APIKey)
 	req.OpenAPISchema = redactInlineSecrets(req.OpenAPISchema, cfg.APIKey)
+	if wantsSSE(r) {
+		sseLang := "zh"
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Lang)), "en") {
+			sseLang = "en"
+		} else if strings.TrimSpace(req.Lang) == "" && cfg.InsightsLang == "en" {
+			sseLang = "en"
+		}
+		sse := startSSE(w)
+		sse.Stage("thinking", sseStageLabel("thinking", sseLang))
+		sCtx := attachLLMStream(ctx, sse, "", sseLang)
+		res, err := llm.AdaptCustomAPI(sCtx, nil, cfg, req)
+		if err != nil {
+			sse.Error(err.Error())
+			return
+		}
+		sse.Result(res)
+		return
+	}
 	res, err := llm.AdaptCustomAPI(ctx, nil, cfg, req)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

@@ -141,6 +141,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
         method: 'PUT',
         body: JSON.stringify({
           ...llmCfg,
+          stream_enabled: llmCfg.stream_enabled !== false,
           smart_entry_enabled: llmCfg.smart_entry_enabled !== false,
           supports_vision: llmCfg.supports_vision !== false,
           insights_enabled: !!llmCfg.insights_enabled,
@@ -352,6 +353,17 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           message={t('settings.llm.openaiWarnMsg')}
         />
       )}
+
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 px-3 py-2.5 sm:px-4">
+        <FluentToggle
+          id="llm-stream-enabled"
+          checked={llmCfg.stream_enabled !== false}
+          onChange={(checked) =>
+            setLlmCfg({ ...llmCfg, stream_enabled: checked })
+          }
+          label={t('settings.llm.streamLabel')}
+        />
+      </div>
 
       <div className="space-y-2">
         <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">

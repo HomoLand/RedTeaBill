@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Sparkles, ArrowRight, ShieldCheck, AlertTriangle, Loader2 } from 'lucide-react'
 import { Modal } from '../../components/Modal'
 import { FluentBadge, type ToastFn } from '../../components/FluentUI'
-import { api, fmtMoney } from '../../lib/api'
+import { AIStreamStatus } from '../../components/AIStreamStatus'
+import { MarkdownContent } from '../../components/MarkdownContent'
+import { apiStream, fmtMoney, isAbortError } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 
 interface ConsolidationMove {
@@ -36,37 +38,140 @@ export const ConsolidationModal: React.FC<{
   const { t } = createTranslator(lang)
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<ConsolidationPlan | null>(null)
+  const [streamPlan, setStreamPlan] = useState<{
+    summary: string
+    moves: (Omit<ConsolidationMove, 'safe_headroom'> & { safe_headroom?: boolean })[]
+  } | null>(null)
   const [err, setErr] = useState('')
+  const [streamState, setStreamState] = useState<{
+    stage: string
+    stageLabel: string
+    thought: string
+    chars: number
+    startedAt: number
+  } | null>(null)
+  const [lastThought, setLastThought] = useState<{ text: string; seconds: number } | null>(null)
   const reqIdRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     if (!open) {
       reqIdRef.current += 1
+      abortRef.current?.abort()
+      abortRef.current = null
       setPlan(null)
+      setStreamPlan(null)
       setErr('')
       setBusy(false)
+      setStreamState(null)
+      setLastThought(null)
+    }
+    return () => {
+      reqIdRef.current += 1
+      abortRef.current?.abort()
+      abortRef.current = null
     }
   }, [open])
 
   const run = async () => {
     if (busy) return
     const reqId = ++reqIdRef.current
+    const controller = new AbortController()
+    abortRef.current = controller
+    const startedAt = Date.now()
+    let thoughtAcc = ''
+    let previewAcc = ''
     setBusy(true)
     setErr('')
+    setLastThought(null)
+    setStreamPlan(null)
+    setStreamState({
+      stage: 'thinking',
+      stageLabel: t('common.aiStream.stage.thinking'),
+      thought: '',
+      chars: 0,
+      startedAt,
+    })
     try {
-      const res = await api<ConsolidationPlan>('/api/v1/llm/consolidate', {
-        method: 'POST',
-        body: JSON.stringify({ lang }),
-      })
-      if (reqId !== reqIdRef.current) return
+      const res = await apiStream<ConsolidationPlan>(
+        '/api/v1/llm/consolidate',
+        {
+          method: 'POST',
+          body: JSON.stringify({ lang }),
+          signal: controller.signal,
+        },
+        {
+          onStage: (stage, label) => {
+            if (reqId !== reqIdRef.current || abortRef.current !== controller) return
+            setStreamState((prev) => (prev ? { ...prev, stage, stageLabel: label } : prev))
+          },
+          onThought: (delta) => {
+            if (reqId !== reqIdRef.current || abortRef.current !== controller) return
+            thoughtAcc += delta
+            setStreamState((prev) => (prev ? { ...prev, thought: thoughtAcc } : prev))
+          },
+          onAnswerDelta: (delta) => {
+            if (reqId !== reqIdRef.current || abortRef.current !== controller) return
+            previewAcc += delta
+            setStreamPlan((prev) => ({ summary: previewAcc, moves: prev?.moves || [] }))
+          },
+          onPartial: (field, value, append) => {
+            if (reqId !== reqIdRef.current || abortRef.current !== controller) return
+            if (
+              field === 'moves' &&
+              append &&
+              value &&
+              typeof value === 'object' &&
+              !Array.isArray(value)
+            ) {
+              const raw = value as Record<string, unknown>
+              const targetNode = typeof raw.target_node === 'string' ? raw.target_node.trim() : ''
+              const sourceNodes = Array.isArray(raw.source_nodes)
+                ? raw.source_nodes.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                : []
+              if (!targetNode || sourceNodes.length === 0) return
+              const move: Omit<ConsolidationMove, 'safe_headroom'> & { safe_headroom?: boolean } = {
+                source_nodes: sourceNodes,
+                target_node: targetNode,
+                rationale: typeof raw.rationale === 'string' ? raw.rationale : '',
+                monthly_saving:
+                  typeof raw.monthly_saving === 'number' &&
+                  Number.isFinite(raw.monthly_saving) &&
+                  raw.monthly_saving >= 0
+                    ? raw.monthly_saving
+                    : 0,
+                safe_headroom: typeof raw.safe_headroom === 'boolean' ? raw.safe_headroom : undefined,
+              }
+              setStreamPlan((prev) => {
+                const cur = prev?.moves || []
+                if (cur.length >= 8) return prev
+                return { summary: prev?.summary || previewAcc, moves: [...cur, move] }
+              })
+            }
+          },
+          onProgress: (chars) => {
+            if (reqId !== reqIdRef.current || abortRef.current !== controller) return
+            setStreamState((prev) => (prev ? { ...prev, chars } : prev))
+          },
+        }
+      )
+      if (reqId !== reqIdRef.current || abortRef.current !== controller) return
       setPlan(res)
+      setLastThought(
+        thoughtAcc ? { text: thoughtAcc, seconds: Math.max(0.1, (Date.now() - startedAt) / 1000) } : null
+      )
     } catch (e: any) {
-      if (reqId !== reqIdRef.current) return
+      if (reqId !== reqIdRef.current || abortRef.current !== controller || isAbortError(e)) return
       const msg = e.message || t('infra.vps.consolidateFailed')
       setErr(msg)
       onToast?.(msg, 'error')
     } finally {
-      if (reqId === reqIdRef.current) setBusy(false)
+      if (reqId === reqIdRef.current && abortRef.current === controller) {
+        abortRef.current = null
+        setStreamState(null)
+        setStreamPlan(null)
+        setBusy(false)
+      }
     }
   }
 
@@ -110,14 +215,83 @@ export const ConsolidationModal: React.FC<{
             <p>{t('infra.vps.consolidateEmpty')}</p>
           </div>
         )}
-        {busy && (
-          <div className="py-8 text-center text-[var(--text-muted)] inline-flex w-full items-center justify-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-violet-500" />
-            <span>{t('infra.vps.consolidateRunning')}</span>
-          </div>
+        {busy && streamState && (
+          <AIStreamStatus
+            lang={lang}
+            active
+            compact
+            stage={streamState.stage}
+            stageLabel={streamState.stageLabel}
+            thought={streamState.thought}
+            hasOutput={Boolean(streamPlan && (streamPlan.summary || streamPlan.moves.length > 0))}
+            chars={streamState.chars}
+            startedAt={streamState.startedAt}
+            onCancel={() => abortRef.current?.abort()}
+          />
         )}
-        {plan && !busy && (
+        {busy && streamPlan && (streamPlan.summary || streamPlan.moves.length > 0) && (
           <>
+            {streamPlan.summary && (
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 p-3 space-y-2">
+                <MarkdownContent
+                  content={streamPlan.summary}
+                  streaming={streamPlan.moves.length === 0}
+                  className="text-xs text-[var(--text-secondary)]"
+                />
+              </div>
+            )}
+            {streamPlan.moves.length > 0 && (
+              <div className="space-y-2">
+                {streamPlan.moves.map((m, i) => (
+                  <div
+                    key={i}
+                    className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/30 p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[var(--text)]">
+                        <span>{Array.isArray(m.source_nodes) ? m.source_nodes.join(', ') : ''}</span>
+                        <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                        <span className="text-[var(--accent)]">{m.target_node}</span>
+                      </div>
+                      {typeof m.safe_headroom === 'boolean' && (
+                        <FluentBadge
+                          color={m.safe_headroom ? 'success' : 'warning'}
+                          appearance="tint"
+                          className="!text-[10px] shrink-0"
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            {m.safe_headroom ? (
+                              <ShieldCheck className="w-3 h-3" />
+                            ) : (
+                              <AlertTriangle className="w-3 h-3" />
+                            )}
+                            {m.safe_headroom
+                              ? t('infra.vps.headroomSafe')
+                              : t('infra.vps.headroomTight')}
+                          </span>
+                        </FluentBadge>
+                      )}
+                    </div>
+                    {m.rationale && (
+                      <p className="text-[var(--text-secondary)] leading-snug">{m.rationale}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+        {plan && (!busy || !(streamPlan && (streamPlan.summary || streamPlan.moves.length > 0))) && (
+          <div className={`space-y-3 transition-opacity ${busy ? 'opacity-60' : ''}`}>
+            {!busy && lastThought && (
+              <AIStreamStatus
+                lang={lang}
+                active={false}
+                thought={lastThought.text}
+                elapsedSeconds={lastThought.seconds}
+                compact
+              />
+            )}
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-[var(--text)]">
@@ -125,14 +299,23 @@ export const ConsolidationModal: React.FC<{
                     amount: fmtMoney(plan.estimated_annual_saving, plan.currency || 'CNY', lang),
                   })}
                 </span>
-                {plan.estimated_annual_rtb && plan.estimated_annual_rtb > 0 ? (
-                  <FluentBadge color="success" appearance="tint" className="tabular-nums !text-[10.5px]">
-                    ≈ {plan.estimated_annual_rtb.toFixed(1)} RTB
-                  </FluentBadge>
-                ) : null}
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {plan.estimated_annual_rtb && plan.estimated_annual_rtb > 0 ? (
+                    <FluentBadge color="success" appearance="tint" className="tabular-nums !text-[10.5px]">
+                      ≈ {plan.estimated_annual_rtb.toFixed(1)} RTB
+                    </FluentBadge>
+                  ) : null}
+                  {plan.model && (
+                    <span className="text-[10px] text-[var(--text-muted)] font-mono truncate max-w-[160px]">
+                      {plan.model}
+                    </span>
+                  )}
+                </div>
               </div>
-              <p className="text-[var(--text-secondary)] leading-relaxed">{plan.summary}</p>
-              <div className="text-[10.5px] text-[var(--text-muted)] font-mono">{plan.model}</div>
+              <MarkdownContent
+                content={plan.summary}
+                className="text-xs text-[var(--text-secondary)]"
+              />
             </div>
 
             {plan.moves.length === 0 ? (
@@ -193,7 +376,7 @@ export const ConsolidationModal: React.FC<{
                 ))}
               </div>
             )}
-          </>
+          </div>
         )}
       </div>
     </Modal>

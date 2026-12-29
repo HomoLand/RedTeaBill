@@ -161,6 +161,24 @@ func (s *Server) handleGenerateCostInsights(w http.ResponseWriter, r *http.Reque
 		s.syncMu.Unlock()
 	}()
 
+	if wantsSSE(r) {
+		sse := startSSE(w)
+		sse.Stage("collecting", sseStageLabel("collecting", lang))
+		sCtx := attachLLMStream(ctx, sse, "summary", lang)
+		report, err := s.runCostInsights(sCtx, uid, cfg, lang, time.Now().UTC())
+		if err != nil {
+			sse.Error(err.Error())
+			return
+		}
+		sse.Result(map[string]any{
+			"llm_enabled":       true,
+			"insights_enabled":  true,
+			"insights_schedule": llm.NormalizeInsightsSchedule(cfg.InsightsSchedule),
+			"report":            report,
+		})
+		return
+	}
+
 	report, err := s.runCostInsights(ctx, uid, cfg, lang, time.Now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -1041,6 +1059,18 @@ func (s *Server) handleLLMConsolidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rtbUnitPrice := s.FX.Convert(1, "RTB", displayCur)
+	if wantsSSE(r) {
+		sse := startSSE(w)
+		sse.Stage("thinking", sseStageLabel("thinking", lang))
+		sCtx := attachLLMStream(ctx, sse, "summary", lang)
+		plan, err := llm.AnalyzeConsolidation(sCtx, nil, cfg, summary, displayCur, rtbUnitPrice, lang)
+		if err != nil {
+			sse.Error(err.Error())
+			return
+		}
+		sse.Result(plan)
+		return
+	}
 	plan, err := llm.AnalyzeConsolidation(ctx, nil, cfg, summary, displayCur, rtbUnitPrice, lang)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

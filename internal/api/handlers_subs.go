@@ -494,6 +494,22 @@ func (s *Server) handleLLMParseSubscription(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	existing := s.buildExistingSubscriptionsForLLM(ctx, uid)
+	if wantsSSE(r) {
+		sseLang := "zh"
+		if cfg.InsightsLang == "en" {
+			sseLang = "en"
+		}
+		sse := startSSE(w)
+		sse.Stage("thinking", sseStageLabel("thinking", sseLang))
+		sCtx := attachLLMStream(ctx, sse, "", sseLang)
+		parsed, err := llm.ParseSmartEntry(sCtx, nil, cfg, req.Text, req.Images, existing, time.Now().UTC())
+		if err != nil {
+			sse.Error(err.Error())
+			return
+		}
+		sse.Result(parsed)
+		return
+	}
 	parsed, err := llm.ParseSmartEntry(ctx, nil, cfg, req.Text, req.Images, existing, time.Now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

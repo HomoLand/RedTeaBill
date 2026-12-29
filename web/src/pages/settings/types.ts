@@ -83,6 +83,7 @@ export interface LLMSettings {
   base_url: string
   model: string
   api_key: string
+  stream_enabled?: boolean
   supports_vision: boolean
   smart_entry_enabled?: boolean
   insights_enabled?: boolean

@@ -714,6 +714,42 @@ func (s *Server) handleLLMImportParse(w http.ResponseWriter, r *http.Request) {
 	}
 	existing := s.buildExistingSubscriptionsForLLM(ctx, uid)
 	safeContent := redactInlineSecrets(req.Content, cfg.APIKey)
+	if wantsSSE(r) {
+		sseLang := "zh"
+		if cfg.InsightsLang == "en" {
+			sseLang = "en"
+		}
+		sse := startSSE(w)
+		sse.Stage("thinking", sseStageLabel("thinking", sseLang))
+		sCtx := attachLLMStream(ctx, sse, "", sseLang)
+		parsed, err := llm.ParseBulkStatement(sCtx, nil, cfg, safeContent, req.Filename, existing, time.Now().UTC())
+		if err != nil {
+			sse.Error(err.Error())
+			return
+		}
+		if !req.SaveToDrafts {
+			sse.Result(parsed)
+			return
+		}
+		drafts := make([]db.EntryDraft, 0, len(parsed.Items))
+		note := strings.TrimSpace(req.Filename)
+		for _, it := range parsed.Items {
+			dr, err := s.stageDraftFromParsed(ctx, uid, "import", it, note)
+			if err != nil {
+				sse.Error("save import draft failed")
+				return
+			}
+			drafts = append(drafts, *dr)
+		}
+		pendingCount, _ := s.Store.CountPendingEntryDrafts(ctx, uid)
+		sse.Result(map[string]any{
+			"summary":       parsed.Summary,
+			"items":         parsed.Items,
+			"drafts":        drafts,
+			"pending_count": pendingCount,
+		})
+		return
+	}
 	parsed, err := llm.ParseBulkStatement(ctx, nil, cfg, safeContent, req.Filename, existing, time.Now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

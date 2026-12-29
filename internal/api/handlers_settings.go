@@ -798,6 +798,10 @@ func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request)
 		writeJSONDecodeError(w, err)
 		return
 	}
+	if req.StreamEnabled == nil {
+		t := true
+		req.StreamEnabled = &t
+	}
 	if strings.TrimSpace(req.BaseURL) != "" {
 		if err := notify.ValidateHTTPURL(req.BaseURL); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid llm base_url: " + err.Error()})
@@ -903,6 +907,10 @@ func (s *Server) handleTestLLMSettings(w http.ResponseWriter, r *http.Request) {
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
 		return
+	}
+	if req.StreamEnabled == nil {
+		t := true
+		req.StreamEnabled = &t
 	}
 	if strings.TrimSpace(req.BaseURL) != "" {
 		if err := notify.ValidateHTTPURL(req.BaseURL); err != nil {

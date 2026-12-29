@@ -91,6 +91,7 @@ type AssistantTurnResult struct {
 	Visual          *QAVisual        `json:"visual,omitempty"`
 	WhatIf          *WhatIfReport    `json:"what_if,omitempty"`
 	ProposedActions []ProposedAction `json:"proposed_actions,omitempty"`
+	Suggestions     []string         `json:"suggestions,omitempty"`
 	Model           string           `json:"model"`
 	GeneratedAt     string           `json:"generated_at"`
 }
@@ -177,9 +178,10 @@ func RunAssistantTurn(
 		"- Optionally include \"visual\" (type: bar|line|pie|table, max 12 points/rows) ONLY when comparing vendors/nodes/categories or trends helps clarity.\n" +
 		"- For what_if, assign deal_grade (gem|good|meh|pass), peer_comparisons (max 4), and trade_in_plan when retiring an idle node makes sense.\n" +
 		"- Allowed suggested_nav pages: dashboard, subscriptions (sub_tab: plans|bills|drafts), calendar, infra (sub_tab: cloud|ai|vps|power|domains), settings (sub_tab: billing|sources|alerts|llm|auth).\n" +
+		"- Include \"suggestions\": 2 to 3 short, concrete, actionable follow-up prompts in the same language (<=24 Chinese chars or <=50 English chars each) tailored to what you just answered; never repeat the user's current message.\n" +
 		"- " + langDirective + "\n" +
 		"- Wrap your final answer in a single " + jsonFence + "json ... " + jsonFence + " block matching:\n" +
-		`{"intent":"qa|what_if|entry|mutate","answer":"...","key_metrics":[{"label":"...","value":"..."}],"matched_items":[{"name":"...","detail":"...","amount":"..."}],"suggested_nav":{"page":"subscriptions","sub_tab":"plans","category":"","query":"","label":"..."},"visual":{"type":"bar","title":"...","unit":"CNY","series_name":"...","data":[{"label":"VendorA","value":120}]},"what_if":{"verdict":"buy|caution|skip|replace","deal_grade":"gem|good|meh|pass","headline":"...","summary":"...","candidate":{"name":"...","category":"vps","vendor":"...","amount":25,"currency":"USD","billing_cycle":"annual","custom_cycle_months":12},"overlapping_assets":[{"name":"...","reason":"..."}],"replaceable_candidates":[{"name":"...","reason":"..."}],"peer_comparisons":[{"name":"...","vendor":"...","specs":"2C2G 1T","monthly_cost":0,"util_pct":35,"note":"..."}],"trade_in_plan":{"replace_targets":["..."],"net_monthly_delta":-10,"net_annual_rtb":-30,"latest_cancel_date":"YYYY-MM-DD","summary":"..."},"pros":["..."],"cons":["..."],"suggested_action":"..."},"proposed_actions":[{"type":"update_subscription","summary":"...","target_id":"<exact existing id>","target_name":"...","update_sub":{"status":"paused","auto_renew":false,"add_tags":["tag"]}},{"type":"create_subscription","summary":"...","entry":{"action":"create_subscription","name":"...","category":"vps","vendor":"...","currency":"USD","amount":25,"billing_cycle":"annual","next_renewal_date":"2027-01-15","auto_renew":false,"traffic_quota_gb":1000,"traffic_reset_day":1,"traffic_mode":"both"}},{"type":"renew_subscription","summary":"...","target_id":"<exact existing id>","target_name":"...","renew_sub":{"paid_amount":20,"list_amount":25,"discount_amount":5,"paid_date":"2026-12-29","promo_note":""}},{"type":"update_budget","summary":"...","update_budget":{"monthly_budget":1000,"monthly_budget_currency":"CNY"}},{"type":"update_alert_rule","summary":"...","update_alert_rule":{"rule_type":"vps_traffic_high","enabled":true,"threshold_json":"{\"percent\":80}"}}]}`
+		`{"intent":"qa|what_if|entry|mutate","answer":"...","suggestions":["...","..."],"key_metrics":[{"label":"...","value":"..."}],"matched_items":[{"name":"...","detail":"...","amount":"..."}],"suggested_nav":{"page":"subscriptions","sub_tab":"plans","category":"","query":"","label":"..."},"visual":{"type":"bar","title":"...","unit":"CNY","series_name":"...","data":[{"label":"VendorA","value":120}]},"what_if":{"verdict":"buy|caution|skip|replace","deal_grade":"gem|good|meh|pass","headline":"...","summary":"...","candidate":{"name":"...","category":"vps","vendor":"...","amount":25,"currency":"USD","billing_cycle":"annual","custom_cycle_months":12},"overlapping_assets":[{"name":"...","reason":"..."}],"replaceable_candidates":[{"name":"...","reason":"..."}],"peer_comparisons":[{"name":"...","vendor":"...","specs":"2C2G 1T","monthly_cost":0,"util_pct":35,"note":"..."}],"trade_in_plan":{"replace_targets":["..."],"net_monthly_delta":-10,"net_annual_rtb":-30,"latest_cancel_date":"YYYY-MM-DD","summary":"..."},"pros":["..."],"cons":["..."],"suggested_action":"..."},"proposed_actions":[{"type":"update_subscription","summary":"...","target_id":"<exact existing id>","target_name":"...","update_sub":{"status":"paused","auto_renew":false,"add_tags":["tag"]}},{"type":"create_subscription","summary":"...","entry":{"action":"create_subscription","name":"...","category":"vps","vendor":"...","currency":"USD","amount":25,"billing_cycle":"annual","next_renewal_date":"2027-01-15","auto_renew":false,"traffic_quota_gb":1000,"traffic_reset_day":1,"traffic_mode":"both"}},{"type":"renew_subscription","summary":"...","target_id":"<exact existing id>","target_name":"...","renew_sub":{"paid_amount":20,"list_amount":25,"discount_amount":5,"paid_date":"2026-12-29","promo_note":""}},{"type":"update_budget","summary":"...","update_budget":{"monthly_budget":1000,"monthly_budget_currency":"CNY"}},{"type":"update_alert_rule","summary":"...","update_alert_rule":{"rule_type":"vps_traffic_high","enabled":true,"threshold_json":"{\"percent\":80}"}}]}`
 
 	cappedSubs := existing
 	if len(cappedSubs) > 100 {
@@ -253,6 +255,7 @@ func RunAssistantTurn(
 		Visual          *QAVisual        `json:"visual"`
 		WhatIf          *WhatIfReport    `json:"what_if"`
 		ProposedActions []ProposedAction `json:"proposed_actions"`
+		Suggestions     []string         `json:"suggestions"`
 	}
 	if err := json.Unmarshal(payload, &parsed); err != nil {
 		return nil, fmt.Errorf("decode assistant response: %w", err)
@@ -390,9 +393,61 @@ func RunAssistantTurn(
 		Visual:          normalizeQAVisual(parsed.Visual),
 		WhatIf:          whatIf,
 		ProposedActions: actions,
+		Suggestions:     normalizeAssistantSuggestions(parsed.Suggestions, msg),
 		Model:           modelName,
 		GeneratedAt:     now.UTC().Format(time.RFC3339),
 	}, nil
+}
+
+func normalizeAssistantSuggestions(raw []string, userMsg string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	userLower := strings.ToLower(strings.TrimSpace(userMsg))
+	seen := make(map[string]bool, 3)
+	out := make([]string, 0, 3)
+	for _, item := range raw {
+		s := strings.ReplaceAll(item, "\r", " ")
+		s = strings.ReplaceAll(s, "\n", " ")
+		s = strings.TrimSpace(s)
+		// Strip common bullet or numbered list prefixes.
+		for _, pfx := range []string{"- ", "• ", "* "} {
+			if strings.HasPrefix(s, pfx) {
+				s = strings.TrimSpace(strings.TrimPrefix(s, pfx))
+				break
+			}
+		}
+		if len(s) >= 2 && s[0] >= '0' && s[0] <= '9' {
+			rest := s[1:]
+			for _, sep := range []string{". ", ") ", "、"} {
+				if strings.HasPrefix(rest, sep) {
+					s = strings.TrimSpace(strings.TrimPrefix(rest, sep))
+					break
+				}
+			}
+		}
+		s = clampRunes(s, 60)
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		low := strings.ToLower(s)
+		if userLower != "" && low == userLower {
+			continue
+		}
+		if seen[low] {
+			continue
+		}
+		seen[low] = true
+		out = append(out, s)
+		if len(out) >= 3 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func clampRunes(s string, max int) string {

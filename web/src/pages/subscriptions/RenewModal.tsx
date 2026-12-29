@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { RefreshCw, Sparkles, Loader2 } from 'lucide-react'
-import { api, fmtMoney } from '../../lib/api'
+import { apiStream, fmtMoney, isAbortError } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import { FluentBadge, FluentToggle } from '../../components/FluentUI'
+import { AIStreamStatus } from '../../components/AIStreamStatus'
+import { MarkdownContent } from '../../components/MarkdownContent'
 import { FormField } from '../../components/PagePrimitives'
 import { formatRateInput, round2, roundRate, type RenewFormState, type SubscriptionItem } from './types'
 
@@ -50,33 +52,119 @@ export const RenewModal: React.FC<RenewModalProps> = ({
   const { t } = createTranslator(lang)
   const [advice, setAdvice] = useState<RenewalAdviceResult | null>(null)
   const [adviceBusy, setAdviceBusy] = useState(false)
+  const [streamAdvice, setStreamAdvice] = useState<Partial<RenewalAdviceResult> | null>(null)
   const [adviceErr, setAdviceErr] = useState('')
+  const [streamState, setStreamState] = useState<{
+    stage: string
+    stageLabel: string
+    thought: string
+    chars: number
+    startedAt: number
+  } | null>(null)
+  const [lastThought, setLastThought] = useState<{ text: string; seconds: number } | null>(null)
   const adviceReqIdRef = useRef(0)
+  const adviceAbortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     adviceReqIdRef.current++
+    adviceAbortRef.current?.abort()
+    adviceAbortRef.current = null
     setAdvice(null)
+    setStreamAdvice(null)
     setAdviceErr('')
     setAdviceBusy(false)
+    setStreamState(null)
+    setLastThought(null)
+    return () => {
+      adviceReqIdRef.current++
+      adviceAbortRef.current?.abort()
+      adviceAbortRef.current = null
+    }
   }, [target?.id])
 
   const loadAdvice = async () => {
     if (!target || adviceBusy) return
     const reqId = ++adviceReqIdRef.current
+    const controller = new AbortController()
+    adviceAbortRef.current = controller
+    const startedAt = Date.now()
+    let thoughtAcc = ''
+    let previewAcc = ''
     setAdviceBusy(true)
     setAdviceErr('')
+    setLastThought(null)
+    setStreamAdvice(null)
+    setStreamState({
+      stage: 'thinking',
+      stageLabel: t('common.aiStream.stage.thinking'),
+      thought: '',
+      chars: 0,
+      startedAt,
+    })
     try {
-      const res = await api<RenewalAdviceResult>('/api/v1/llm/renewal-advice', {
-        method: 'POST',
-        body: JSON.stringify({ subscription_id: target.id, lang }),
-      })
-      if (reqId !== adviceReqIdRef.current) return
+      const res = await apiStream<RenewalAdviceResult>(
+        '/api/v1/llm/renewal-advice',
+        {
+          method: 'POST',
+          body: JSON.stringify({ subscription_id: target.id, lang }),
+          signal: controller.signal,
+        },
+        {
+          onStage: (stage, label) => {
+            if (reqId !== adviceReqIdRef.current || adviceAbortRef.current !== controller) return
+            setStreamState((prev) => (prev ? { ...prev, stage, stageLabel: label } : prev))
+          },
+          onThought: (delta) => {
+            if (reqId !== adviceReqIdRef.current || adviceAbortRef.current !== controller) return
+            thoughtAcc += delta
+            setStreamState((prev) => (prev ? { ...prev, thought: thoughtAcc } : prev))
+          },
+          onAnswerDelta: (delta) => {
+            if (reqId !== adviceReqIdRef.current || adviceAbortRef.current !== controller) return
+            previewAcc += delta
+            setStreamAdvice((prev) => ({ ...(prev || {}), summary: previewAcc }))
+          },
+          onPartial: (field, value, append) => {
+            if (reqId !== adviceReqIdRef.current || adviceAbortRef.current !== controller) return
+            if (field === 'verdict' && typeof value === 'string' && value.trim()) {
+              const v = value.trim().toLowerCase()
+              if (v === 'renew' || v === 'downgrade' || v === 'cancel' || v === 'review') {
+                setStreamAdvice((prev) => ({ ...(prev || {}), verdict: v }))
+              }
+            } else if (field === 'headline' && typeof value === 'string' && value.trim()) {
+              setStreamAdvice((prev) => ({ ...(prev || {}), headline: value.trim() }))
+            } else if (field === 'suggested_action' && typeof value === 'string' && value.trim()) {
+              setStreamAdvice((prev) => ({ ...(prev || {}), suggested_action: value.trim() }))
+            } else if (field === 'reasons' && append && typeof value === 'string' && value.trim()) {
+              const reason = value.trim()
+              setStreamAdvice((prev) => {
+                const cur = prev?.reasons || []
+                if (cur.length >= 6) return prev
+                return { ...(prev || {}), reasons: [...cur, reason] }
+              })
+            }
+          },
+          onProgress: (chars) => {
+            if (reqId !== adviceReqIdRef.current || adviceAbortRef.current !== controller) return
+            setStreamState((prev) => (prev ? { ...prev, chars } : prev))
+          },
+        }
+      )
+      if (reqId !== adviceReqIdRef.current || adviceAbortRef.current !== controller) return
       setAdvice(res)
+      setLastThought(
+        thoughtAcc ? { text: thoughtAcc, seconds: Math.max(0.1, (Date.now() - startedAt) / 1000) } : null
+      )
     } catch (e: any) {
-      if (reqId !== adviceReqIdRef.current) return
+      if (reqId !== adviceReqIdRef.current || adviceAbortRef.current !== controller || isAbortError(e)) return
       setAdviceErr(e.message || t('subs.renew.adviceFailed'))
     } finally {
-      if (reqId === adviceReqIdRef.current) setAdviceBusy(false)
+      if (reqId === adviceReqIdRef.current && adviceAbortRef.current === controller) {
+        adviceAbortRef.current = null
+        setStreamState(null)
+        setStreamAdvice(null)
+        setAdviceBusy(false)
+      }
     }
   }
 
@@ -215,47 +303,96 @@ export const RenewModal: React.FC<RenewModalProps> = ({
                   </span>
                 </button>
               </div>
-              {adviceErr && (
-                <div className="text-[11px] text-red-600 dark:text-red-400">{adviceErr}</div>
-              )}
-              {advice && (
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <FluentBadge
-                        color={verdictStyle(advice.verdict).color}
-                        appearance="tint"
-                        className="!text-[10px]"
-                      >
-                        {verdictStyle(advice.verdict).label}
-                      </FluentBadge>
-                      <span className="font-semibold text-[var(--text)]">{advice.headline}</span>
-                    </div>
-                    {advice.estimated_annual_saving > 0 && (
-                      <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                        {t('subs.renew.adviceSaving', {
-                          amount: fmtMoney(advice.estimated_annual_saving, advice.currency || baseCur, lang),
-                        })}
-                      </span>
+              {(() => {
+                const hasStreamAdvice = Boolean(
+                  adviceBusy &&
+                    streamAdvice &&
+                    (streamAdvice.verdict ||
+                      streamAdvice.headline ||
+                      streamAdvice.summary ||
+                      (streamAdvice.reasons && streamAdvice.reasons.length > 0) ||
+                      streamAdvice.suggested_action)
+                )
+                const shownAdvice = hasStreamAdvice ? streamAdvice : advice
+                return (
+                  <>
+                    {adviceBusy && streamState && (
+                      <AIStreamStatus
+                        lang={lang}
+                        active
+                        compact
+                        stage={streamState.stage}
+                        stageLabel={streamState.stageLabel}
+                        thought={streamState.thought}
+                        hasOutput={hasStreamAdvice}
+                        chars={streamState.chars}
+                        startedAt={streamState.startedAt}
+                        onCancel={() => adviceAbortRef.current?.abort()}
+                      />
                     )}
-                  </div>
-                  <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-                    {advice.summary}
-                  </p>
-                  {Array.isArray(advice.reasons) && advice.reasons.length > 0 && (
-                    <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[var(--text-muted)]">
-                      {advice.reasons.map((r, i) => (
-                        <li key={i}>{r}</li>
-                      ))}
-                    </ul>
-                  )}
-                  {advice.suggested_action && (
-                    <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                      {advice.suggested_action}
-                    </div>
-                  )}
-                </div>
-              )}
+                    {!adviceBusy && lastThought && advice && (
+                      <AIStreamStatus
+                        lang={lang}
+                        active={false}
+                        compact
+                        thought={lastThought.text}
+                        elapsedSeconds={lastThought.seconds}
+                      />
+                    )}
+                    {adviceErr && (
+                      <div className="text-[11px] text-red-600 dark:text-red-400">{adviceErr}</div>
+                    )}
+                    {shownAdvice && (
+                      <div className={`space-y-1.5 transition-opacity ${adviceBusy && !hasStreamAdvice ? 'opacity-50' : ''}`}>
+                        {(shownAdvice.verdict || shownAdvice.headline || (typeof shownAdvice.estimated_annual_saving === 'number' && shownAdvice.estimated_annual_saving > 0)) && (
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {shownAdvice.verdict && (
+                                <FluentBadge
+                                  color={verdictStyle(shownAdvice.verdict).color}
+                                  appearance="tint"
+                                  className="!text-[10px]"
+                                >
+                                  {verdictStyle(shownAdvice.verdict).label}
+                                </FluentBadge>
+                              )}
+                              {shownAdvice.headline && (
+                                <span className="font-semibold text-[var(--text)]">{shownAdvice.headline}</span>
+                              )}
+                            </div>
+                            {!hasStreamAdvice && typeof shownAdvice.estimated_annual_saving === 'number' && shownAdvice.estimated_annual_saving > 0 && (
+                              <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                {t('subs.renew.adviceSaving', {
+                                  amount: fmtMoney(shownAdvice.estimated_annual_saving, shownAdvice.currency || baseCur, lang),
+                                })}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {shownAdvice.summary && (
+                          <MarkdownContent
+                            content={shownAdvice.summary}
+                            streaming={hasStreamAdvice && !(shownAdvice.reasons && shownAdvice.reasons.length > 0)}
+                            className="text-[11.5px] text-[var(--text-secondary)]"
+                          />
+                        )}
+                        {Array.isArray(shownAdvice.reasons) && shownAdvice.reasons.length > 0 && (
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[var(--text-muted)]">
+                            {shownAdvice.reasons.map((r, i) => (
+                              <li key={i}>{r}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {shownAdvice.suggested_action && (
+                          <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                            {shownAdvice.suggested_action}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )
+              })()}
             </div>
           )}
 

@@ -370,7 +370,7 @@ func (s *Server) handleLLMPromQLAssist(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Lang)), "zh") {
 		lang = "zh"
 	}
-	res, err := llm.GeneratePromQLAssist(ctx, nil, cfg, llm.PromQLAssistRequest{
+	assistReq := llm.PromQLAssistRequest{
 		Goal:             goal,
 		ContextTab:       ctxTab,
 		Description:      cleanDesc,
@@ -382,7 +382,20 @@ func (s *Server) handleLLMPromQLAssist(w http.ResponseWriter, r *http.Request) {
 		TariffTierCycle:  tariff.TierCycle,
 		TrafficMode:      trafficCfg.Mode,
 		Lang:             lang,
-	})
+	}
+	if wantsSSE(r) {
+		sse := startSSE(w)
+		sse.Stage("thinking", sseStageLabel("thinking", lang))
+		sCtx := attachLLMStream(ctx, sse, "summary", lang)
+		res, err := llm.GeneratePromQLAssist(sCtx, nil, cfg, assistReq)
+		if err != nil {
+			sse.Error(err.Error())
+			return
+		}
+		sse.Result(res)
+		return
+	}
+	res, err := llm.GeneratePromQLAssist(ctx, nil, cfg, assistReq)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -593,6 +606,18 @@ func (s *Server) handleLLMRenewalAdvice(w http.ResponseWriter, r *http.Request) 
 	lang := "en"
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Lang)), "zh") {
 		lang = "zh"
+	}
+	if wantsSSE(r) {
+		sse := startSSE(w)
+		sse.Stage("thinking", sseStageLabel("thinking", lang))
+		sCtx := attachLLMStream(ctx, sse, "summary", lang)
+		advice, err := llm.GenerateRenewalAdvice(sCtx, nil, cfg, dossier, lang, now)
+		if err != nil {
+			sse.Error(err.Error())
+			return
+		}
+		sse.Result(advice)
+		return
 	}
 	advice, err := llm.GenerateRenewalAdvice(ctx, nil, cfg, dossier, lang, now)
 	if err != nil {

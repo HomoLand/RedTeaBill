@@ -315,7 +315,7 @@ export const zhSubscriptions = {
   'subs.draft.source.manual': '手动草稿',
   'subs.draft.source.smart_entry': '智能录入',
   'subs.draft.source.import': '批量导入',
-  'subs.draft.source.ai_console': 'AI 操作台',
+  'subs.draft.source.ai_console': '昏睡助手',
   'subs.draft.source.telegram': 'Telegram',
   'subs.draft.source.mcp': 'MCP',
   'subs.draft.source.email': '账单邮件',

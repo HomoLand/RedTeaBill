@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -384,5 +385,238 @@ func TestQAVisualAndWhatIfNormalization(t *testing.T) {
 	}
 	if rep.TradeInPlan == nil || rep.TradeInPlan.NetMonthlyDelta != 0 || rep.TradeInPlan.NetAnnualRTB != 0 || rep.TradeInPlan.LatestCancelDate != "" {
 		t.Fatalf("unexpected sanitized trade-in plan: %+v", rep.TradeInPlan)
+	}
+}
+
+func TestThinkTagSplitterAcrossChunks(t *testing.T) {
+	var thoughts, texts strings.Builder
+	sp := newThinkTagSplitter(func(ev StreamEvent) {
+		if ev.Kind == "thought" {
+			thoughts.WriteString(ev.Delta)
+		} else {
+			texts.WriteString(ev.Delta)
+		}
+	})
+	for _, ch := range []string{"<th", "ink>step ", "1</t", "hink>{\"ans", "wer\":\"ok\"}"} {
+		sp.Feed(ch)
+	}
+	sp.Flush()
+	if thoughts.String() != "step 1" {
+		t.Fatalf("unexpected thought: %q", thoughts.String())
+	}
+	if texts.String() != `{"answer":"ok"}` || sp.Output() != `{"answer":"ok"}` {
+		t.Fatalf("unexpected text/output: %q / %q", texts.String(), sp.Output())
+	}
+
+	// Regression: Unicode runes whose lowercase form expands in byte length (e.g. U+0130 'İ')
+	// must not shift byte indices or panic when splitting <think> tags.
+	thoughts.Reset()
+	texts.Reset()
+	sp2 := newThinkTagSplitter(func(ev StreamEvent) {
+		if ev.Kind == "thought" {
+			thoughts.WriteString(ev.Delta)
+		} else {
+			texts.WriteString(ev.Delta)
+		}
+	})
+	sp2.Feed("İstanbul <THINK>r</TH")
+	sp2.Feed("INK>done")
+	sp2.Flush()
+	if thoughts.String() != "r" || texts.String() != "İstanbul done" || sp2.Output() != "İstanbul done" {
+		t.Fatalf("unicode byte-offset bug: thoughts=%q texts=%q out=%q", thoughts.String(), texts.String(), sp2.Output())
+	}
+}
+
+func TestOpenAIStreamReasoningAndJSONFallback(t *testing.T) {
+	// 1. SSE stream with reasoning_content + content chunks
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"checking \"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"totals\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"answer\\\":\\\"hi\\\"}\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	var thoughts strings.Builder
+	ctx := WithStreamObserver(context.Background(), func(ev StreamEvent) {
+		if ev.Kind == "thought" {
+			thoughts.WriteString(ev.Delta)
+		}
+	})
+	cfg := Config{Enabled: true, Provider: "openai", BaseURL: srv.URL, APIKey: "sk-test", Model: "deepseek-reasoner"}
+	out, err := completeText(ctx, srv.Client(), cfg, "sys", "hi", nil)
+	if err != nil {
+		t.Fatalf("completeText SSE failed: %v", err)
+	}
+	if thoughts.String() != "checking totals" || out != `{"answer":"hi"}` {
+		t.Fatalf("unexpected SSE result: thoughts=%q out=%q", thoughts.String(), out)
+	}
+
+	// 2. Non-SSE JSON fallback
+	srvJSON := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"reasoning_content":"fallback think","content":"{\"answer\":\"json\"}"}}]}`)
+	}))
+	defer srvJSON.Close()
+	thoughts.Reset()
+	cfg2 := Config{Enabled: true, Provider: "openai", BaseURL: srvJSON.URL, APIKey: "sk-test", Model: "gpt-4o-mini"}
+	out2, err := completeText(ctx, srvJSON.Client(), cfg2, "sys", "hi", nil)
+	if err != nil {
+		t.Fatalf("completeText JSON fallback failed: %v", err)
+	}
+	if thoughts.String() != "fallback think" || out2 != `{"answer":"json"}` {
+		t.Fatalf("unexpected fallback result: thoughts=%q out=%q", thoughts.String(), out2)
+	}
+}
+
+func TestGeminiStreamThoughtAndText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.RawQuery, "alt=sse") || !strings.Contains(r.URL.Path, "streamGenerateContent") {
+			t.Fatalf("unexpected gemini stream endpoint: %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"plan \",\"thought\":true}]}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"answer\\\":\\\"done\\\"}\"}]}}]}\n\n")
+	}))
+	defer srv.Close()
+
+	var thoughts strings.Builder
+	ctx := WithStreamObserver(context.Background(), func(ev StreamEvent) {
+		if ev.Kind == "thought" {
+			thoughts.WriteString(ev.Delta)
+		}
+	})
+	cfg := Config{Enabled: true, Provider: "gemini", BaseURL: srv.URL, APIKey: "gk-test", Model: "gemini-2.5-flash"}
+	out, err := completeText(ctx, srv.Client(), cfg, "sys", "hi", nil)
+	if err != nil {
+		t.Fatalf("gemini stream failed: %v", err)
+	}
+	if thoughts.String() != "plan " || out != `{"answer":"done"}` {
+		t.Fatalf("unexpected gemini stream result: thoughts=%q out=%q", thoughts.String(), out)
+	}
+}
+
+func TestAssistantSuggestionsNormalization(t *testing.T) {
+	raw := []string{
+		" - Check idle VPS ",
+		"1. Check idle VPS",
+		"• Show top vendors\nthis year",
+		"Repeat me",
+		"* " + strings.Repeat("x", 80),
+		"Fourth item should be dropped",
+	}
+	got := normalizeAssistantSuggestions(raw, "repeat me")
+	if len(got) != 3 {
+		t.Fatalf("expected 3 normalized suggestions, got %d: %#v", len(got), got)
+	}
+	if got[0] != "Check idle VPS" || got[1] != "Show top vendors this year" {
+		t.Fatalf("unexpected normalized values: %#v", got)
+	}
+	if len([]rune(got[2])) != 60 {
+		t.Fatalf("expected 60-rune clamp, got %d (%q)", len([]rune(got[2])), got[2])
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"intent\":\"qa\",\"answer\":\"OK\",\"suggestions\":[\"Next A\",\"Next B\"]}"}}]}`)
+	}))
+	defer srv.Close()
+
+	cfg := Config{Enabled: true, Provider: "openai", BaseURL: srv.URL, APIKey: "sk-test", Model: "gpt-4o-mini"}
+	res, err := RunAssistantTurn(context.Background(), srv.Client(), cfg, LedgerQAContext{DisplayCurrency: "CNY"}, 0, nil, nil, nil, "What is spend?", nil, "auto", "en", time.Now())
+	if err != nil {
+		t.Fatalf("RunAssistantTurn failed: %v", err)
+	}
+	if len(res.Suggestions) != 2 || res.Suggestions[0] != "Next A" || res.Suggestions[1] != "Next B" {
+		t.Fatalf("unexpected suggestions from RunAssistantTurn: %#v", res.Suggestions)
+	}
+}
+
+func TestStreamDisabledAndAutoFallback(t *testing.T) {
+	// 1. StreamEnabled=false calls non-streaming OpenAI, forwards reasoning, emits no text deltas.
+	var sawStreamTrue bool
+	srvNonStream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if v, ok := body["stream"].(bool); ok && v {
+			sawStreamTrue = true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"reasoning_content":"non-stream thought","content":"<think>inline</think>{\"answer\":\"ok\"}"}}]}`)
+	}))
+	defer srvNonStream.Close()
+
+	var thoughts strings.Builder
+	var textEvents int
+	ctx := WithStreamObserver(context.Background(), func(ev StreamEvent) {
+		if ev.Kind == "thought" {
+			thoughts.WriteString(ev.Delta)
+		} else if ev.Kind == "text" {
+			textEvents++
+		}
+	})
+	off := false
+	cfgOff := Config{Enabled: true, Provider: "openai", BaseURL: srvNonStream.URL, APIKey: "sk-test", Model: "gpt-4o-mini", StreamEnabled: &off}
+	out, err := completeText(ctx, srvNonStream.Client(), cfgOff, "sys", "hi", nil)
+	if err != nil {
+		t.Fatalf("non-streaming completeText failed: %v", err)
+	}
+	if sawStreamTrue || textEvents != 0 || out != `{"answer":"ok"}` || thoughts.String() != "non-stream thoughtinline" {
+		t.Fatalf("unexpected non-stream result: sawStreamTrue=%v textEvents=%d thoughts=%q out=%q", sawStreamTrue, textEvents, thoughts.String(), out)
+	}
+
+	// 2. OpenAI auto-fallback on HTTP 400 stream unsupported
+	var openaiCalls int
+	srvFallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		openaiCalls++
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if v, ok := body["stream"].(bool); ok && v {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"unsupported_value: stream is not supported with this model"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"reasoning_content":"fb thought","content":"{\"answer\":\"fb-ok\"}"}}]}`)
+	}))
+	defer srvFallback.Close()
+	thoughts.Reset()
+	on := true
+	cfgOn := Config{Enabled: true, Provider: "openai", BaseURL: srvFallback.URL, APIKey: "sk-test", Model: "o1", StreamEnabled: &on}
+	outFB, err := completeText(ctx, srvFallback.Client(), cfgOn, "sys", "hi", nil)
+	if err != nil || openaiCalls != 2 || outFB != `{"answer":"fb-ok"}` || thoughts.String() != "fb thought" {
+		t.Fatalf("unexpected OpenAI fallback result: calls=%d thoughts=%q out=%q err=%v", openaiCalls, thoughts.String(), outFB, err)
+	}
+
+	// 3. Gemini auto-fallback from :streamGenerateContent (404) to :generateContent
+	var gemPaths []string
+	srvGem := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gemPaths = append(gemPaths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "streamGenerateContent") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"message":"not found"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"gem thought","thought":true},{"text":"{\"answer\":\"gem-ok\"}"}]}}]}`)
+	}))
+	defer srvGem.Close()
+	thoughts.Reset()
+	cfgGem := Config{Enabled: true, Provider: "gemini", BaseURL: srvGem.URL, APIKey: "gk-test", Model: "gemini-2.5-flash", StreamEnabled: &on}
+	outGem, err := completeText(ctx, srvGem.Client(), cfgGem, "sys", "hi", nil)
+	if err != nil || len(gemPaths) != 2 || !strings.Contains(gemPaths[1], ":generateContent") || outGem != `{"answer":"gem-ok"}` || thoughts.String() != "gem thought" {
+		t.Fatalf("unexpected Gemini fallback result: paths=%v thoughts=%q out=%q err=%v", gemPaths, thoughts.String(), outGem, err)
+	}
+
+	// 4. OpenAI Responses stream surfaces response.failed error cleanly
+	srvFailed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"quota exceeded\"}}}\n\n")
+	}))
+	defer srvFailed.Close()
+	_, err = callOpenAIResponsesStream(context.Background(), srvFailed.Client(), srvFailed.URL+"/responses", "sk-test", "gpt-5", "sys", "hi", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "quota exceeded") {
+		t.Fatalf("expected response.failed error message, got: %v", err)
 	}
 }

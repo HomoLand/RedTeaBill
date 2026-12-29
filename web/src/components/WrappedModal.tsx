@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Loader2, Sparkles, ShieldCheck, Coffee, Zap, Award, Moon } from 'lucide-react'
-import { api, fmtMoney } from '../lib/api'
+import { api, apiStream, fmtMoney, isAbortError } from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
 import { Modal } from './Modal'
 import { FluentBadge, FluentSelect, FluentToggle, type ToastFn } from './FluentUI'
+import { AIStreamStatus } from './AIStreamStatus'
 import { SegmentedControl } from './PagePrimitives'
 
 interface WrappedNameValue {
@@ -608,8 +609,17 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
   const [report, setReport] = useState<WrappedReport | null>(null)
   const [commentary, setCommentary] = useState<WrappedCommentary | null>(null)
   const [aiBusy, setAiBusy] = useState(false)
+  const [aiStream, setAiStream] = useState<{
+    stage: string
+    stageLabel: string
+    thought: string
+    chars: number
+    startedAt: number
+  } | null>(null)
+  const [streamCommentary, setStreamCommentary] = useState<Partial<WrappedCommentary> | null>(null)
   const reportReqIdRef = useRef(0)
   const aiReqIdRef = useRef(0)
+  const aiAbortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
   const wasOpenRef = useRef(false)
 
@@ -617,6 +627,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      aiAbortRef.current?.abort()
     }
   }, [])
 
@@ -632,7 +643,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
   }, [open, mode, baseYear, baseMonth])
 
   const yearOptions = useMemo(() => {
-    const y = Math.max(now.getFullYear(), baseYear)
+    const y = Math.max(new Date().getFullYear(), baseYear)
     return [y, y - 1, y - 2].map((v) => ({ value: String(v), label: String(v) }))
   }, [baseYear])
 
@@ -660,11 +671,19 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
     if (!open) {
       reportReqIdRef.current++
       aiReqIdRef.current++
+      aiAbortRef.current?.abort()
+      aiAbortRef.current = null
+      setAiStream(null)
+      setStreamCommentary(null)
       setAiBusy(false)
       return
     }
     const reqId = ++reportReqIdRef.current
     aiReqIdRef.current++
+    aiAbortRef.current?.abort()
+    aiAbortRef.current = null
+    setAiStream(null)
+    setStreamCommentary(null)
     setAiBusy(false)
     setLoading(true)
     setCommentary(null)
@@ -689,29 +708,105 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
   const generateAI = async () => {
     if (!report || aiBusy) return
     const reqId = ++aiReqIdRef.current
+    const controller = new AbortController()
+    aiAbortRef.current = controller
+    const startedAt = Date.now()
+    let thoughtAcc = ''
     setAiBusy(true)
+    setStreamCommentary(null)
+    setAiStream({
+      stage: 'thinking',
+      stageLabel: t('common.aiStream.stage.thinking'),
+      thought: '',
+      chars: 0,
+      startedAt,
+    })
     try {
-      const res = await api<WrappedCommentary>('/api/v1/reports/wrapped/commentary', {
-        method: 'POST',
-        body: JSON.stringify({ period: report.period, lang }),
-      })
+      const res = await apiStream<WrappedCommentary>(
+        '/api/v1/reports/wrapped/commentary',
+        {
+          method: 'POST',
+          body: JSON.stringify({ period: report.period, lang }),
+          signal: controller.signal,
+        },
+        {
+          onStage: (stage, label) => {
+            if (mountedRef.current && reqId === aiReqIdRef.current) {
+              setAiStream((prev) => (prev ? { ...prev, stage, stageLabel: label } : prev))
+            }
+          },
+          onThought: (delta) => {
+            thoughtAcc += delta
+            if (mountedRef.current && reqId === aiReqIdRef.current) {
+              setAiStream((prev) => (prev ? { ...prev, thought: thoughtAcc } : prev))
+            }
+          },
+          onPartial: (field, value, append) => {
+            if (!mountedRef.current || reqId !== aiReqIdRef.current) return
+            if (field === 'persona_title' && typeof value === 'string') {
+              const s = value.trim()
+              if (s) setStreamCommentary((prev) => ({ ...(prev || {}), persona_title: s }))
+            } else if (field === 'persona_tagline' && typeof value === 'string') {
+              const s = value.trim()
+              if (s) setStreamCommentary((prev) => ({ ...(prev || {}), persona_tagline: s }))
+            } else if (field === 'roasts' && append && typeof value === 'string') {
+              const s = value.trim()
+              if (!s) return
+              setStreamCommentary((prev) => {
+                const cur = prev?.roasts || []
+                if (cur.length >= 3) return prev
+                return { ...(prev || {}), roasts: [...cur, s] }
+              })
+            }
+          },
+          onProgress: (chars) => {
+            if (mountedRef.current && reqId === aiReqIdRef.current) {
+              setAiStream((prev) => (prev ? { ...prev, chars } : prev))
+            }
+          },
+        }
+      )
       if (mountedRef.current && reqId === aiReqIdRef.current) {
         setCommentary(res)
       }
     } catch (e: any) {
+      if (isAbortError(e)) return
       if (mountedRef.current && reqId === aiReqIdRef.current) {
         onToast?.(e.message || t('wrapped.aiFailed'), 'error')
       }
     } finally {
+      if (aiAbortRef.current === controller) aiAbortRef.current = null
       if (mountedRef.current && reqId === aiReqIdRef.current) {
+        setAiStream(null)
+        setStreamCommentary(null)
         setAiBusy(false)
       }
     }
   }
 
-  const personaTitle = commentary?.persona_title || report?.persona_title || ''
-  const personaTagline = commentary?.persona_tagline || report?.persona_tagline || ''
-  const displayNotes = commentary?.roasts?.length ? commentary.roasts : report?.highlights || []
+  const hasStreamCommentary = Boolean(
+    aiBusy &&
+      streamCommentary &&
+      (streamCommentary.persona_title ||
+        streamCommentary.persona_tagline ||
+        (streamCommentary.roasts && streamCommentary.roasts.length > 0))
+  )
+  const personaTitle =
+    (hasStreamCommentary && streamCommentary?.persona_title) ||
+    commentary?.persona_title ||
+    report?.persona_title ||
+    ''
+  const personaTagline =
+    (hasStreamCommentary && streamCommentary?.persona_tagline) ||
+    commentary?.persona_tagline ||
+    report?.persona_tagline ||
+    ''
+  const displayNotes =
+    hasStreamCommentary && streamCommentary?.roasts?.length
+      ? streamCommentary.roasts
+      : commentary?.roasts?.length
+        ? commentary.roasts
+        : report?.highlights || []
 
   const catLabel = (cat: string) => {
     const key = `cat_${cat}`
@@ -720,9 +815,12 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
   }
 
   const handleDownload = () => {
-    if (!report) return
+    if (!report || aiBusy) return
+    const committedTitle = commentary?.persona_title || report.persona_title || ''
+    const committedTagline = commentary?.persona_tagline || report.persona_tagline || ''
+    const committedNotes = commentary?.roasts?.length ? commentary.roasts : report.highlights || []
     try {
-      exportWrappedPNG(report, personaTitle, personaTagline, displayNotes, sanitized, lang, {
+      exportWrappedPNG(report, committedTitle, committedTagline, committedNotes, sanitized, lang, {
         brand: t('wrapped.brand'),
         subtitle: report.mode === 'month' ? t('wrapped.subtitleMonth') : t('wrapped.subtitleYear'),
         sanitizedBadge: t('wrapped.sanitizedBadge'),
@@ -783,7 +881,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
           )}
           <button
             type="button"
-            disabled={!report || loading}
+            disabled={!report || loading || aiBusy}
             onClick={handleDownload}
             className="btn-primary !h-8 !min-h-0 !py-0 !px-3.5 text-xs justify-center whitespace-nowrap"
           >
@@ -821,6 +919,21 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
             label={t('wrapped.sanitizeToggle')}
           />
         </div>
+
+        {aiBusy && aiStream && (
+          <AIStreamStatus
+            lang={lang}
+            active
+            compact
+            stage={aiStream.stage}
+            stageLabel={aiStream.stageLabel}
+            thought={aiStream.thought}
+            hasOutput={hasStreamCommentary}
+            chars={aiStream.chars}
+            startedAt={aiStream.startedAt}
+            onCancel={() => aiAbortRef.current?.abort()}
+          />
+        )}
 
         {loading || !report ? (
           <div className="py-12 flex items-center justify-center gap-2 text-[var(--text-muted)]">
@@ -970,20 +1083,30 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
               </div>
             </div>
 
-            {displayNotes.length > 0 && (
-              <div className="rounded-lg border border-[#e05a47]/25 bg-[#e05a47]/10 p-2.5 space-y-1 text-[11px] text-[#efe7e3]">
-                {displayNotes.slice(0, 3).map((n, idx) => (
-                  <div key={idx} className="break-words leading-snug">• {n}</div>
-                ))}
-                {commentary?.model && (
-                  <div className="pt-0.5 text-[10px] text-[#a89f9b] flex justify-end">
-                    <FluentBadge color="neutral" appearance="outline" className="!text-[9.5px] !border-white/15 !text-[#c8beb9]">
-                      {commentary.model}
-                    </FluentBadge>
-                  </div>
-                )}
-              </div>
-            )}
+            {displayNotes.length > 0 && (() => {
+              const shownNotes = displayNotes.slice(0, 3)
+              const showModel = Boolean(!hasStreamCommentary && commentary?.model)
+              return (
+                <div className="rounded-lg border border-[#e05a47]/25 bg-[#e05a47]/10 p-2.5 space-y-1 text-[11px] text-[#efe7e3]">
+                  {shownNotes.map((n, idx) =>
+                    showModel && idx === shownNotes.length - 1 ? (
+                      <div key={idx} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                        <span className="break-words leading-snug min-w-0">• {n}</span>
+                        <FluentBadge
+                          color="neutral"
+                          appearance="outline"
+                          className="!text-[9.5px] !border-white/15 !text-[#c8beb9] font-mono shrink-0 ml-auto"
+                        >
+                          {commentary!.model}
+                        </FluentBadge>
+                      </div>
+                    ) : (
+                      <div key={idx} className="break-words leading-snug">• {n}</div>
+                    )
+                  )}
+                </div>
+              )
+            })()}
           </div>
         )}
       </div>

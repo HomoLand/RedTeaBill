@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Sparkles,
   Send,
   ArrowUpRight,
-  Loader2,
   RotateCcw,
   ImagePlus,
   X,
@@ -15,6 +14,11 @@ import {
   ThumbsDown,
   BarChart3,
   ArrowLeftRight,
+  Square,
+  CornerDownRight,
+  Server,
+  Building2,
+  Globe,
 } from 'lucide-react'
 import {
   ResponsiveContainer,
@@ -30,10 +34,12 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts'
-import { api, fmtMoney } from '../lib/api'
+import { api, apiStream, fmtMoney, isAbortError } from '../lib/api'
 import { Lang, createTranslator, type I18nKey } from '../i18n'
 import { Modal } from './Modal'
 import { FluentBadge, FluentInfoBar, type ToastFn } from './FluentUI'
+import { AIStreamStatus } from './AIStreamStatus'
+import { MarkdownContent } from './MarkdownContent'
 import {
   ACCEPTED_IMAGE_TYPES,
   MAX_LLM_IMAGES,
@@ -168,8 +174,30 @@ interface ChatResponse {
   what_if?: WhatIfReport
   visual?: QAVisual
   proposed_actions?: ProposedAction[]
+  suggestions?: string[]
   model: string
   generated_at: string
+}
+
+interface SuggestionEntity {
+  kind: 'subscription' | 'vendor' | 'domain'
+  name: string
+  detail?: string
+}
+
+interface SuggestionsPayload {
+  starters?: string[]
+  entities?: SuggestionEntity[]
+}
+
+interface AutocompleteItem {
+  id: string
+  mode: 'slash' | 'mention' | 'fuzzy'
+  kind: 'command' | 'subscription' | 'vendor' | 'domain' | 'prompt'
+  label: string
+  detail?: string
+  insert: string
+  action?: 'reset' | 'send' | 'insert'
 }
 
 interface ChatTurn {
@@ -177,12 +205,232 @@ interface ChatTurn {
   message: string
   imageCount: number
   result: ChatResponse
+  thought?: string
+  thoughtSeconds?: number
   actionStatus?: 'pending' | 'executed' | 'drafted' | 'canceled'
   actionBusy?: boolean
   actionMsg?: string
 }
 
-type ModeHint = 'auto'
+interface PartialTurnData {
+  intent?: string
+  key_metrics?: QAMetric[]
+  matched_items?: QAMatchedItem[]
+  what_if?: WhatIfReport
+  visual?: QAVisual
+}
+
+const VALID_VISUAL_TYPES = new Set(['bar', 'line', 'pie', 'table'])
+
+function asStr(v: unknown): string | undefined {
+  return typeof v === 'string' ? v : undefined
+}
+
+function asPrimitiveStr(v: unknown): string | undefined {
+  if (typeof v === 'string') return v
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+  if (typeof v === 'boolean') return String(v)
+  return undefined
+}
+
+function asFinite(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined
+}
+
+function asStrArray(v: unknown, max = 12): string[] {
+  if (!Array.isArray(v)) return []
+  const out: string[] = []
+  for (const item of v) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push(item)
+      if (out.length >= max) break
+    }
+  }
+  return out
+}
+
+function sanitizeKeyMetric(v: unknown): QAMetric | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const o = v as Record<string, unknown>
+  const label = asStr(o.label)?.trim()
+  const value = asPrimitiveStr(o.value)?.trim()
+  if (!label || !value) return null
+  return { label, value }
+}
+
+function sanitizeMatchedItem(v: unknown): QAMatchedItem | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const o = v as Record<string, unknown>
+  const name = asStr(o.name)?.trim()
+  if (!name) return null
+  return {
+    name,
+    detail: asStr(o.detail),
+    amount: asPrimitiveStr(o.amount),
+  }
+}
+
+function sanitizeAssetRefs(v: unknown, max = 6): WhatIfAssetRef[] {
+  if (!Array.isArray(v)) return []
+  const out: WhatIfAssetRef[] = []
+  for (const raw of v) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const o = raw as Record<string, unknown>
+    const name = asStr(o.name)?.trim()
+    if (!name) continue
+    out.push({
+      name,
+      category: asStr(o.category),
+      vendor: asStr(o.vendor),
+      monthly_display: asFinite(o.monthly_display),
+      net_monthly_delta: asFinite(o.net_monthly_delta),
+      reason: asStr(o.reason) || '',
+    })
+    if (out.length >= max) break
+  }
+  return out
+}
+
+function sanitizePeerComparisons(v: unknown, max = 6): WhatIfPeerComparison[] {
+  if (!Array.isArray(v)) return []
+  const out: WhatIfPeerComparison[] = []
+  for (const raw of v) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const o = raw as Record<string, unknown>
+    const name = asStr(o.name)?.trim()
+    if (!name) continue
+    out.push({
+      name,
+      vendor: asStr(o.vendor),
+      specs: asStr(o.specs),
+      monthly_cost: asFinite(o.monthly_cost),
+      util_pct: asFinite(o.util_pct),
+      note: asStr(o.note),
+    })
+    if (out.length >= max) break
+  }
+  return out
+}
+
+function sanitizeTradeInPlan(v: unknown): WhatIfTradeInPlan | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const o = v as Record<string, unknown>
+  const delta = asFinite(o.net_monthly_delta)
+  if (delta === undefined) return undefined
+  return {
+    replace_targets: asStrArray(o.replace_targets, 6),
+    net_monthly_delta: delta,
+    net_annual_rtb: asFinite(o.net_annual_rtb),
+    latest_cancel_date: asStr(o.latest_cancel_date),
+    summary: asStr(o.summary) || '',
+  }
+}
+
+function sanitizeWhatIf(v: unknown): WhatIfReport | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const o = v as Record<string, unknown>
+  const headline = asStr(o.headline)?.trim() || ''
+  const summary = asStr(o.summary) || ''
+  if (!headline && !summary) return null
+
+  const candRaw = o.candidate && typeof o.candidate === 'object' && !Array.isArray(o.candidate)
+    ? (o.candidate as Record<string, unknown>)
+    : {}
+  const candidate: WhatIfCandidate = {
+    name: asStr(candRaw.name) || '',
+    category: asStr(candRaw.category) || '',
+    vendor: asStr(candRaw.vendor),
+    amount: asFinite(candRaw.amount) ?? 0,
+    currency: asStr(candRaw.currency) || '',
+    billing_cycle: asStr(candRaw.billing_cycle) || '',
+    monthly_display: asFinite(candRaw.monthly_display) ?? 0,
+    annual_display: asFinite(candRaw.annual_display) ?? 0,
+    annual_rtb: asFinite(candRaw.annual_rtb),
+  }
+
+  const biRaw = o.budget_impact && typeof o.budget_impact === 'object' && !Array.isArray(o.budget_impact)
+    ? (o.budget_impact as Record<string, unknown>)
+    : {}
+  const budget_impact: WhatIfBudgetImpact = {
+    current_monthly: asFinite(biRaw.current_monthly) ?? 0,
+    after_monthly: asFinite(biRaw.after_monthly) ?? 0,
+    monthly_budget: asFinite(biRaw.monthly_budget) ?? 0,
+    current_pct: asFinite(biRaw.current_pct) ?? 0,
+    after_pct: asFinite(biRaw.after_pct) ?? 0,
+    delta_pct: asFinite(biRaw.delta_pct) ?? 0,
+    will_exceed_budget: Boolean(biRaw.will_exceed_budget),
+  }
+
+  return {
+    verdict: asStr(o.verdict) || 'caution',
+    deal_grade: asStr(o.deal_grade),
+    headline,
+    summary,
+    candidate,
+    budget_impact,
+    overlapping_assets: sanitizeAssetRefs(o.overlapping_assets),
+    replaceable_candidates: sanitizeAssetRefs(o.replaceable_candidates),
+    peer_comparisons: sanitizePeerComparisons(o.peer_comparisons),
+    trade_in_plan: sanitizeTradeInPlan(o.trade_in_plan),
+    pros: asStrArray(o.pros, 6),
+    cons: asStrArray(o.cons, 6),
+    suggested_action: asStr(o.suggested_action),
+    currency: asStr(o.currency) || 'CNY',
+  }
+}
+
+function sanitizeVisual(v: unknown): QAVisual | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const o = v as Record<string, unknown>
+  const type = (asStr(o.type) || '').toLowerCase()
+  if (!VALID_VISUAL_TYPES.has(type)) return null
+
+  const title = asStr(o.title)
+  const unit = asStr(o.unit)
+  const series_name = asStr(o.series_name)
+  const series2_name = asStr(o.series2_name)
+
+  if (type === 'table') {
+    const columns = asStrArray(o.columns, 12)
+    if (columns.length === 0 || !Array.isArray(o.rows)) return null
+    const rows: string[][] = []
+    for (const rawRow of o.rows) {
+      if (!Array.isArray(rawRow)) continue
+      const row = rawRow.slice(0, columns.length).map((cell) => asPrimitiveStr(cell) ?? '')
+      if (row.length > 0) rows.push(row)
+      if (rows.length >= 20) break
+    }
+    if (rows.length === 0) return null
+    return { type, title, unit, columns, rows }
+  }
+
+  if (!Array.isArray(o.data)) return null
+  const data: QAVisualPoint[] = []
+  for (const rawPt of o.data) {
+    if (!rawPt || typeof rawPt !== 'object' || Array.isArray(rawPt)) continue
+    const pt = rawPt as Record<string, unknown>
+    const label = asPrimitiveStr(pt.label)
+    const value = asFinite(pt.value)
+    if (label === undefined || value === undefined) continue
+    data.push({ label, value, value2: asFinite(pt.value2) })
+    if (data.length >= 24) break
+  }
+  if (data.length === 0) return null
+  if (type === 'pie' && data.every((p) => p.value <= 0)) return null
+  return { type, title, unit, series_name, series2_name, data }
+}
+
+interface PendingTurn {
+  message: string
+  imageCount: number
+  stage: string
+  stageLabel: string
+  thought: string
+  answer: string
+  partial: PartialTurnData
+  chars: number
+  startedAt: number
+}
 
 interface AIAskModalProps {
   lang: Lang
@@ -246,9 +494,17 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [history, setHistory] = useState<ChatTurn[]>([])
+  const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null)
+  const [dynamicStarters, setDynamicStarters] = useState<string[]>([])
+  const [entities, setEntities] = useState<SuggestionEntity[]>([])
+  const [caretPos, setCaretPos] = useState(0)
+  const [acIndex, setAcIndex] = useState(-1)
+  const [acDismissedText, setAcDismissedText] = useState<string | null>(null)
   const turnIdRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
   const scrollTimerRef = useRef<number | null>(null)
+  const focusTimerRef = useRef<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const listEndRef = useRef<HTMLDivElement>(null)
@@ -257,12 +513,31 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
       if (scrollTimerRef.current !== null) {
         window.clearTimeout(scrollTimerRef.current)
         scrollTimerRef.current = null
       }
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current)
+        focusTimerRef.current = null
+      }
     }
   }, [])
+
+  useEffect(() => {
+    if (!open && abortRef.current) {
+      abortRef.current.abort()
+      abortRef.current = null
+      setPendingTurn(null)
+      setBusy(false)
+    }
+    if (!open && scrollTimerRef.current !== null) {
+      window.clearTimeout(scrollTimerRef.current)
+      scrollTimerRef.current = null
+    }
+  }, [open])
 
   useEffect(() => {
     if (!visionEnabled && images.length > 0) {
@@ -276,6 +551,25 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
     const tid = window.setTimeout(() => inputRef.current?.focus(), 80)
     return () => window.clearTimeout(tid)
   }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    let active = true
+    api<SuggestionsPayload>(`/api/v1/llm/suggestions?lang=${lang}`, { signal: controller.signal })
+      .then((res) => {
+        if (!active) return
+        if (Array.isArray(res?.starters)) setDynamicStarters(res.starters.filter(Boolean))
+        if (Array.isArray(res?.entities)) setEntities(res.entities.filter((e) => e && e.name))
+      })
+      .catch(() => {
+        // Fallback silently to static i18n starters
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [open, lang])
 
   const addFiles = useCallback(
     async (incoming: (File | Blob)[]) => {
@@ -330,35 +624,325 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
     return () => window.removeEventListener('paste', onPaste)
   }, [open, visionEnabled, addFiles])
 
-  const starters = [
-    t('common.aiAsk.starter1'),
-    t('common.aiAsk.starter2'),
-    t('common.aiAsk.starter3'),
-    t('common.aiAsk.starter4'),
-  ]
+  const starters = useMemo(() => {
+    if (dynamicStarters.length > 0) return dynamicStarters
+    return [
+      t('common.aiAsk.starter1'),
+      t('common.aiAsk.starter2'),
+      t('common.aiAsk.starter3'),
+      t('common.aiAsk.starter4'),
+    ]
+  }, [dynamicStarters, lang])
+
+  const slashCommands = useMemo<AutocompleteItem[]>(
+    () => [
+      { id: 'cmd-qa', mode: 'slash', kind: 'command', label: '/qa', detail: t('common.aiAsk.cmd.qa.desc'), insert: t('common.aiAsk.cmd.qa.insert'), action: 'insert' },
+      { id: 'cmd-whatif', mode: 'slash', kind: 'command', label: '/whatif', detail: t('common.aiAsk.cmd.whatif.desc'), insert: t('common.aiAsk.cmd.whatif.insert'), action: 'insert' },
+      { id: 'cmd-log', mode: 'slash', kind: 'command', label: '/log', detail: t('common.aiAsk.cmd.log.desc'), insert: t('common.aiAsk.cmd.log.insert'), action: 'insert' },
+      { id: 'cmd-mutate', mode: 'slash', kind: 'command', label: '/mutate', detail: t('common.aiAsk.cmd.mutate.desc'), insert: t('common.aiAsk.cmd.mutate.insert'), action: 'insert' },
+      { id: 'cmd-due', mode: 'slash', kind: 'command', label: '/due', detail: t('common.aiAsk.cmd.due.desc'), insert: t('common.aiAsk.cmd.due.insert'), action: 'send' },
+      { id: 'cmd-idle', mode: 'slash', kind: 'command', label: '/idle', detail: t('common.aiAsk.cmd.idle.desc'), insert: t('common.aiAsk.cmd.idle.insert'), action: 'send' },
+      { id: 'cmd-new', mode: 'slash', kind: 'command', label: '/new', detail: t('common.aiAsk.cmd.new.desc'), insert: '', action: 'reset' },
+    ],
+    [lang]
+  )
+
+  const acState = useMemo<{
+    mode: 'slash' | 'mention' | 'fuzzy' | null
+    items: AutocompleteItem[]
+    mentionStart: number
+    mentionEnd: number
+    defaultIndex: number
+  }>(() => {
+    if (busy || acDismissedText === message) {
+      return { mode: null, items: [], mentionStart: 0, mentionEnd: 0, defaultIndex: -1 }
+    }
+    const leftTrimmed = message.trimStart()
+    if (/^\/\S*$/.test(leftTrimmed)) {
+      const q = leftTrimmed.toLowerCase()
+      const matched = slashCommands.filter(
+        (c) => c.label.toLowerCase().includes(q) || (c.detail || '').toLowerCase().includes(q)
+      )
+      return {
+        mode: matched.length > 0 ? 'slash' : null,
+        items: matched,
+        mentionStart: 0,
+        mentionEnd: message.length,
+        defaultIndex: matched.length > 0 ? 0 : -1,
+      }
+    }
+
+    const safeCaret = Math.max(0, Math.min(caretPos, message.length))
+    const before = message.slice(0, safeCaret)
+    const mentionMatch = before.match(/(?:^|\s)@([^\s@]*)$/)
+    if (mentionMatch) {
+      const q = (mentionMatch[1] || '').toLowerCase()
+      const atLen = q.length + 1
+      const mStart = safeCaret - atLen
+      const matched = entities
+        .filter((ent) => {
+          if (!q) return true
+          return ent.name.toLowerCase().includes(q) || (ent.detail || '').toLowerCase().includes(q)
+        })
+        .slice(0, 6)
+        .map<AutocompleteItem>((ent, i) => ({
+          id: `ent-${ent.kind}-${i}-${ent.name}`,
+          mode: 'mention',
+          kind: ent.kind,
+          label: ent.name,
+          detail: ent.detail,
+          insert: ent.name,
+          action: 'insert',
+        }))
+      return {
+        mode: matched.length > 0 ? 'mention' : null,
+        items: matched,
+        mentionStart: mStart,
+        mentionEnd: safeCaret,
+        defaultIndex: matched.length > 0 ? 0 : -1,
+      }
+    }
+
+    const trimmed = message.trim()
+    if (trimmed.length >= 2) {
+      const q = trimmed.toLowerCase()
+      const lastTurnSugs = history.length > 0 ? history[history.length - 1].result.suggestions || [] : []
+      const pool: AutocompleteItem[] = []
+      const seenPrompt = new Set<string>()
+      for (const p of [...lastTurnSugs, ...starters]) {
+        const key = p.toLowerCase()
+        if (seenPrompt.has(key) || key === q || !key.includes(q)) continue
+        seenPrompt.add(key)
+        pool.push({
+          id: `sug-${pool.length}-${p}`,
+          mode: 'fuzzy',
+          kind: 'prompt',
+          label: p,
+          insert: p,
+          action: 'insert',
+        })
+        if (pool.length >= 4) break
+      }
+      if (pool.length < 4) {
+        let entCount = 0
+        for (let i = 0; i < entities.length && entCount < 2 && pool.length < 4; i++) {
+          const ent = entities[i]
+          const nmLow = ent.name.toLowerCase()
+          if (nmLow === q || !nmLow.includes(q)) continue
+          pool.push({
+            id: `fent-${ent.kind}-${i}-${ent.name}`,
+            mode: 'fuzzy',
+            kind: ent.kind,
+            label: ent.name,
+            detail: ent.detail,
+            insert: ent.name,
+            action: 'insert',
+          })
+          entCount++
+        }
+      }
+      return {
+        mode: pool.length > 0 ? 'fuzzy' : null,
+        items: pool,
+        mentionStart: 0,
+        mentionEnd: message.length,
+        defaultIndex: -1,
+      }
+    }
+
+    return { mode: null, items: [], mentionStart: 0, mentionEnd: 0, defaultIndex: -1 }
+  }, [busy, acDismissedText, message, caretPos, slashCommands, entities, history, starters])
+
+  useEffect(() => {
+    setAcIndex(acState.defaultIndex)
+  }, [acState.mode, acState.items.length, acState.defaultIndex])
+
+  const focusInputAt = (pos: number) => {
+    if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current)
+    focusTimerRef.current = window.setTimeout(() => {
+      focusTimerRef.current = null
+      if (!mountedRef.current) return
+      const el = inputRef.current
+      if (!el) return
+      el.focus()
+      try {
+        el.setSelectionRange(pos, pos)
+      } catch {
+        // ignore selection errors
+      }
+      setCaretPos(pos)
+    }, 0)
+  }
+
+  const applyAutocompleteItem = (item: AutocompleteItem) => {
+    setAcDismissedText(null)
+    if (item.mode === 'slash') {
+      if (item.action === 'reset') {
+        handleReset()
+        return
+      }
+      if (item.action === 'send') {
+        void submitMessage(item.insert)
+        return
+      }
+      setMessage(item.insert)
+      focusInputAt(item.insert.length)
+      return
+    }
+    if (item.mode === 'mention') {
+      const next = message.slice(0, acState.mentionStart) + item.insert + ' ' + message.slice(acState.mentionEnd)
+      const nextCaret = acState.mentionStart + item.insert.length + 1
+      setMessage(next)
+      focusInputAt(nextCaret)
+      return
+    }
+    setMessage(item.insert)
+    focusInputAt(item.insert.length)
+  }
+
+  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || (e as any).keyCode === 229) return
+    if (!acState.mode || acState.items.length === 0) return
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setAcIndex((prev) => (prev + 1) % acState.items.length)
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setAcIndex((prev) => (prev <= 0 ? acState.items.length - 1 : prev - 1))
+      return
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      const idx = acIndex >= 0 && acIndex < acState.items.length ? acIndex : 0
+      applyAutocompleteItem(acState.items[idx])
+      return
+    }
+    if (e.key === 'Enter' && acIndex >= 0 && acIndex < acState.items.length) {
+      e.preventDefault()
+      applyAutocompleteItem(acState.items[acIndex])
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      setAcDismissedText(message)
+    }
+  }
+
+  const stopStream = () => {
+    abortRef.current?.abort()
+  }
 
   const submitMessage = async (rawMsg?: string, reset = false) => {
     const msg = String(rawMsg ?? message).trim()
     const imgs = rawMsg !== undefined ? [] : images
     if ((!msg && imgs.length === 0) || busy) return
+    const controller = new AbortController()
+    abortRef.current = controller
+    const startedAt = Date.now()
+    let thoughtAcc = ''
+    let answerAcc = ''
+
     setBusy(true)
     setErr('')
+    setMessage('')
+    if (rawMsg === undefined) setImages([])
+    setPendingTurn({
+      message: msg || `[${imgs.length}]`,
+      imageCount: imgs.length,
+      stage: 'collecting',
+      stageLabel: t('common.aiStream.stage.collecting'),
+      thought: '',
+      answer: '',
+      partial: {},
+      chars: 0,
+      startedAt,
+    })
+
+    const scrollSoon = () => {
+      if (scrollTimerRef.current !== null) return
+      scrollTimerRef.current = window.setTimeout(() => {
+        scrollTimerRef.current = null
+        listEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+      }, 60)
+    }
+    scrollSoon()
+
     try {
       const body: Record<string, any> = {
         session_id: sessionID,
         message: msg,
-        mode_hint: 'auto' as ModeHint,
+        mode_hint: 'auto',
         lang,
         reset,
       }
       if (imgs.length > 0) {
         body.images = imgs.map(({ mime_type, data }) => ({ mime_type, data }))
       }
-      const res = await api<ChatResponse>('/api/v1/llm/chat', {
-        method: 'POST',
-        body: JSON.stringify(body),
-      })
-      if (!mountedRef.current) return
+      const res = await apiStream<ChatResponse>(
+        '/api/v1/llm/chat',
+        {
+          method: 'POST',
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        },
+        {
+          onStage: (stage, label) => {
+            if (!mountedRef.current || abortRef.current !== controller) return
+            setPendingTurn((prev) => (prev ? { ...prev, stage, stageLabel: label } : prev))
+          },
+          onThought: (delta) => {
+            thoughtAcc += delta
+            if (!mountedRef.current || abortRef.current !== controller) return
+            setPendingTurn((prev) => (prev ? { ...prev, thought: thoughtAcc } : prev))
+            scrollSoon()
+          },
+          onAnswerDelta: (delta) => {
+            answerAcc += delta
+            if (!mountedRef.current || abortRef.current !== controller) return
+            setPendingTurn((prev) => (prev ? { ...prev, answer: answerAcc } : prev))
+            scrollSoon()
+          },
+          onPartial: (field, value, append) => {
+            if (!mountedRef.current || abortRef.current !== controller) return
+            setPendingTurn((prev) => {
+              if (!prev) return prev
+              const p = { ...prev.partial }
+              if (field === 'intent' && typeof value === 'string' && INTENT_COLORS[value]) {
+                p.intent = value
+              } else if (field === 'visual') {
+                const vis = sanitizeVisual(value)
+                if (!vis) return prev
+                p.visual = vis
+              } else if (field === 'what_if') {
+                const wf = sanitizeWhatIf(value)
+                if (!wf) return prev
+                p.what_if = wf
+              } else if (field === 'key_metrics' && append) {
+                const km = sanitizeKeyMetric(value)
+                if (!km) return prev
+                p.key_metrics = [...(p.key_metrics || []), km].slice(0, 4)
+              } else if (field === 'matched_items' && append) {
+                const mi = sanitizeMatchedItem(value)
+                if (!mi) return prev
+                p.matched_items = [...(p.matched_items || []), mi].slice(0, 8)
+              } else {
+                return prev
+              }
+              return { ...prev, partial: p }
+            })
+            scrollSoon()
+          },
+          onProgress: (chars) => {
+            if (!mountedRef.current || abortRef.current !== controller) return
+            setPendingTurn((prev) => (prev ? { ...prev, chars } : prev))
+          },
+        }
+      )
+      if (!mountedRef.current || abortRef.current !== controller) return
       if (res.session_id) setSessionID(res.session_id)
       const id = ++turnIdRef.current
       const hasActions =
@@ -370,25 +954,36 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
         message: msg || `[${imgs.length}]`,
         imageCount: imgs.length,
         result: res,
+        thought: thoughtAcc || undefined,
+        thoughtSeconds: Math.max(0.1, (Date.now() - startedAt) / 1000),
         actionStatus: hasActions ? 'pending' : undefined,
       }
       setHistory((prev) => [...prev, nextTurn].slice(-30))
-      setMessage('')
-      if (rawMsg === undefined) setImages([])
-      if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current)
-      scrollTimerRef.current = window.setTimeout(() => {
-        scrollTimerRef.current = null
-        listEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-      }, 60)
+      setPendingTurn(null)
+      scrollSoon()
     } catch (e: any) {
       if (!mountedRef.current) return
+      if (isAbortError(e)) {
+        setPendingTurn(null)
+        if (rawMsg === undefined) {
+          if (msg) setMessage(msg)
+          if (imgs.length > 0 && visionEnabled) setImages(imgs)
+        }
+        return
+      }
+      setPendingTurn(null)
       setErr(e.message || t('common.aiAsk.failed'))
     } finally {
+      if (abortRef.current === controller) abortRef.current = null
       if (mountedRef.current) setBusy(false)
     }
   }
 
   const handleReset = () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    setPendingTurn(null)
+    setBusy(false)
     setHistory([])
     setImages([])
     setMessage('')
@@ -481,9 +1076,10 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
           ) : null}
         </div>
 
-        <div className="text-[11.5px] text-[var(--text-secondary)] leading-snug">
-          {wf.summary}
-        </div>
+        <MarkdownContent
+          content={wf.summary}
+          className="text-[11.5px] text-[var(--text-secondary)]"
+        />
 
         {bi && bi.monthly_budget > 0 && (
           <div className="rounded-md border border-[var(--border)] bg-[var(--surface)]/70 p-2 space-y-1">
@@ -990,7 +1586,7 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
       <div className="h-[min(560px,74dvh)] sm:h-[min(600px,74dvh)] flex flex-col">
         {/* Scrollable chat pane */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-5 sm:py-5">
-          {history.length === 0 && !busy && (
+          {history.length === 0 && !pendingTurn && (
             <div className="h-full flex flex-col items-center justify-center text-center space-y-5">
               <div className="w-11 h-11 rounded-xl bg-violet-500/12 border border-violet-500/25 flex items-center justify-center">
                 <Sparkles className="w-5 h-5 text-violet-500" />
@@ -1014,19 +1610,17 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
             </div>
           )}
 
-          {history.length === 0 && busy && (
-            <div className="h-full flex flex-col items-center justify-center gap-2.5 text-xs text-[var(--text-muted)]">
-              <Loader2 className="w-5 h-5 animate-spin text-violet-500" />
-              <span>{t('common.aiAsk.thinking')}</span>
-            </div>
-          )}
-
-          {history.length > 0 && (
+          {(history.length > 0 || pendingTurn) && (
             <div className="space-y-3">
-              {history.map((turn) => {
+              {history.map((turn, turnIdx) => {
                 const intent = INTENT_COLORS[turn.result.intent] ? turn.result.intent : 'qa'
                 const intentKey = `common.aiAsk.intent.${intent}` as I18nKey
                 const intentColor = INTENT_COLORS[intent]
+                const isLastTurn = turnIdx === history.length - 1
+                const followUps =
+                  isLastTurn && !busy && !pendingTurn && Array.isArray(turn.result.suggestions)
+                    ? turn.result.suggestions.filter(Boolean).slice(0, 3)
+                    : []
                 return (
                   <div key={turn.id} className="space-y-1.5">
                     {/* User bubble */}
@@ -1041,6 +1635,17 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                       </div>
                     </div>
 
+                    {/* Reasoning bar sits outside the assistant answer card */}
+                    {turn.thought && (
+                      <AIStreamStatus
+                        lang={lang}
+                        active={false}
+                        thought={turn.thought}
+                        elapsedSeconds={turn.thoughtSeconds}
+                        compact
+                      />
+                    )}
+
                     {/* Assistant bubble */}
                     <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-2.5 sm:p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
@@ -1052,13 +1657,20 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                         </span>
                       </div>
 
-                      <p className="text-xs text-[var(--text-secondary)] leading-relaxed whitespace-pre-wrap">
-                        {turn.result.answer}
-                      </p>
+                      <MarkdownContent
+                        content={turn.result.answer}
+                        className="text-xs text-[var(--text-secondary)]"
+                      />
 
-                      {turn.result.what_if && renderWhatIfCard(turn.result.what_if)}
+                      {turn.result.what_if && (() => {
+                        const wf = sanitizeWhatIf(turn.result.what_if)
+                        return wf ? renderWhatIfCard(wf) : null
+                      })()}
 
-                      {turn.result.visual && renderVisualBlock(turn.result.visual)}
+                      {turn.result.visual && (() => {
+                        const vis = sanitizeVisual(turn.result.visual)
+                        return vis ? renderVisualBlock(vis) : null
+                      })()}
 
                       {Array.isArray(turn.result.key_metrics) && turn.result.key_metrics.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
@@ -1113,9 +1725,129 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {followUps.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="text-[10.5px] text-[var(--text-muted)] mr-0.5 shrink-0">
+                          {t('common.aiAsk.followUpLabel')}
+                        </span>
+                        {followUps.map((sug, si) => (
+                          <button
+                            key={si}
+                            type="button"
+                            onClick={() => void submitMessage(sug)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] border border-[var(--border)] bg-[var(--surface)]/75 text-[var(--text-secondary)] hover:border-[var(--accent)]/55 hover:text-[var(--accent)] hover:bg-[var(--accent-soft)]/30 transition-colors cursor-pointer"
+                          >
+                            <CornerDownRight className="w-3 h-3 shrink-0 opacity-75" />
+                            <span>{sug}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )
               })}
+
+              {pendingTurn && (() => {
+                const pt = pendingTurn.partial
+                const hasPendingOutput = Boolean(
+                  pendingTurn.answer ||
+                  pt.intent ||
+                  pt.what_if ||
+                  pt.visual ||
+                  (pt.key_metrics && pt.key_metrics.length > 0) ||
+                  (pt.matched_items && pt.matched_items.length > 0)
+                )
+                const pendingIntent = pt.intent && INTENT_COLORS[pt.intent] ? pt.intent : undefined
+                const stillStreamingProse =
+                  !pt.what_if &&
+                  !pt.visual &&
+                  !(pt.key_metrics && pt.key_metrics.length > 0) &&
+                  !(pt.matched_items && pt.matched_items.length > 0)
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex justify-end">
+                      <div className="max-w-[88%] rounded-2xl rounded-br-sm bg-[var(--accent-soft)]/70 border border-[var(--accent)]/25 px-3 py-1.5 text-xs text-[var(--text)] break-words">
+                        <span>{pendingTurn.message}</span>
+                        {pendingTurn.imageCount > 0 && (
+                          <span className="ml-1.5 text-[10px] text-[var(--text-muted)]">
+                            ({t('subs.llm.withScreenshots', { count: pendingTurn.imageCount })})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <AIStreamStatus
+                      lang={lang}
+                      active
+                      compact
+                      stage={pendingTurn.stage}
+                      stageLabel={pendingTurn.stageLabel}
+                      thought={pendingTurn.thought}
+                      hasOutput={hasPendingOutput}
+                      chars={pendingTurn.chars}
+                      startedAt={pendingTurn.startedAt}
+                      onCancel={stopStream}
+                    />
+                    {hasPendingOutput && (
+                      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-2.5 sm:p-3 space-y-2">
+                        {pendingIntent && (
+                          <div className="flex items-center justify-between gap-2">
+                            <FluentBadge appearance="tint" color={INTENT_COLORS[pendingIntent]} className="!text-[10px]">
+                              {t(`common.aiAsk.intent.${pendingIntent}` as I18nKey)}
+                            </FluentBadge>
+                          </div>
+                        )}
+                        {pendingTurn.answer && (
+                          <MarkdownContent
+                            content={pendingTurn.answer}
+                            streaming={stillStreamingProse}
+                            className="text-xs text-[var(--text-secondary)]"
+                          />
+                        )}
+                        {pt.what_if && pt.what_if.headline && renderWhatIfCard(pt.what_if)}
+                        {pt.visual && renderVisualBlock(pt.visual)}
+                        {Array.isArray(pt.key_metrics) && pt.key_metrics.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {pt.key_metrics.map((m, i) => (
+                              <FluentBadge
+                                key={i}
+                                color="brand"
+                                appearance="tint"
+                                className="tabular-nums !text-[10.5px]"
+                              >
+                                {m.label}: {m.value}
+                              </FluentBadge>
+                            ))}
+                          </div>
+                        )}
+                        {Array.isArray(pt.matched_items) && pt.matched_items.length > 0 && (
+                          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)]/65 divide-y divide-[var(--border)]/70">
+                            {pt.matched_items.map((it, i) => (
+                              <div
+                                key={i}
+                                className="px-2.5 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]"
+                              >
+                                <div className="min-w-0 flex-1 break-words">
+                                  <span className="font-medium text-[var(--text)]">{it.name}</span>
+                                  {it.detail && (
+                                    <span className="text-[var(--text-muted)] ml-1.5">{it.detail}</span>
+                                  )}
+                                </div>
+                                {it.amount && (
+                                  <span className="font-semibold tabular-nums text-[var(--text-secondary)] shrink-0 ml-auto">
+                                    {it.amount}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
+
               <div ref={listEndRef} />
             </div>
           )}
@@ -1154,63 +1886,149 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
             </div>
           )}
 
-          {/* Composer */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void submitMessage()
-            }}
-            className="flex items-center gap-2"
-          >
-            {visionEnabled && (
-              <>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept={ACCEPTED_IMAGE_TYPES.join(',')}
-                  multiple
-                  className="hidden"
-                  onChange={(e) => {
-                    const files = Array.from(e.target.files || [])
-                    if (files.length > 0) void addFiles(files)
-                    e.target.value = ''
-                  }}
-                />
+          {/* Composer with autocomplete popover */}
+          <div className="relative">
+            {acState.mode && acState.items.length > 0 && (
+              <div
+                style={{ backgroundColor: 'var(--surface-dialog)', boxShadow: 'var(--shadow-16)' }}
+                className="absolute bottom-full left-0 right-0 mb-1.5 z-20 rounded-lg border border-[var(--border-strong)] backdrop-blur-2xl overflow-hidden max-h-64 flex flex-col"
+              >
+                <div className="px-2.5 py-1 border-b border-[var(--border)]/70 flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)] shrink-0">
+                  <span>
+                    {acState.mode === 'slash'
+                      ? t('common.aiAsk.ac.commands')
+                      : acState.mode === 'mention'
+                        ? t('common.aiAsk.ac.entities')
+                        : t('common.aiAsk.ac.suggestions')}
+                  </span>
+                  <span className="hidden sm:inline font-mono">{t('common.aiAsk.ac.hint')}</span>
+                </div>
+                <div className="overflow-y-auto py-1">
+                  {acState.items.map((item, idx) => {
+                    const active = idx === acIndex
+                    const kindLabel =
+                      item.kind === 'subscription'
+                        ? t('common.aiAsk.ac.kind.subscription')
+                        : item.kind === 'vendor'
+                          ? t('common.aiAsk.ac.kind.vendor')
+                          : item.kind === 'domain'
+                            ? t('common.aiAsk.ac.kind.domain')
+                            : ''
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                        }}
+                        onClick={() => applyAutocompleteItem(item)}
+                        onMouseEnter={() => setAcIndex(idx)}
+                        className={`w-full px-2.5 py-1.5 flex items-center gap-2 text-left text-xs transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--accent-soft)]/70 text-[var(--text)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        {item.kind === 'command' ? null : item.kind === 'subscription' ? (
+                          <Server className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                        ) : item.kind === 'vendor' ? (
+                          <Building2 className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                        ) : item.kind === 'domain' ? (
+                          <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        ) : (
+                          <CornerDownRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                        )}
+                        <span className={`font-medium truncate ${item.kind === 'command' ? 'w-[4.5rem] font-mono text-[var(--accent)] shrink-0' : 'text-[var(--text)]'}`}>
+                          {item.label}
+                        </span>
+                        {item.detail && (
+                          <span className="text-[11px] text-[var(--text-muted)] truncate flex-1">
+                            {item.detail}
+                          </span>
+                        )}
+                        {kindLabel && (
+                          <FluentBadge appearance="outline" color="neutral" className="!text-[9.5px] shrink-0 ml-auto">
+                            {kindLabel}
+                          </FluentBadge>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void submitMessage()
+              }}
+              className="flex items-center gap-2"
+            >
+              {visionEnabled && (
+                <>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept={ACCEPTED_IMAGE_TYPES.join(',')}
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || [])
+                      if (files.length > 0) void addFiles(files)
+                      e.target.value = ''
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || images.length >= MAX_LLM_IMAGES}
+                    onClick={() => fileRef.current?.click()}
+                    title={t('common.aiAsk.attachImage')}
+                    aria-label={t('common.aiAsk.attachImage')}
+                    className="btn-secondary !h-9 sm:!h-10 !w-9 sm:!w-10 !min-h-0 !p-0 justify-center shrink-0"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+              <input
+                ref={inputRef}
+                type="text"
+                maxLength={2000}
+                className="input !h-9 sm:!h-10 !min-h-0 flex-1 text-xs sm:text-sm"
+                placeholder={t('common.aiAsk.placeholder')}
+                value={message}
+                disabled={busy}
+                onChange={(e) => {
+                  const val = e.target.value
+                  setMessage(val)
+                  setCaretPos(e.target.selectionStart ?? val.length)
+                  setAcDismissedText(null)
+                }}
+                onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+                onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+                onKeyDown={handleComposerKeyDown}
+              />
+              {busy ? (
                 <button
                   type="button"
-                  disabled={busy || images.length >= MAX_LLM_IMAGES}
-                  onClick={() => fileRef.current?.click()}
-                  title={t('common.aiAsk.attachImage')}
-                  aria-label={t('common.aiAsk.attachImage')}
-                  className="btn-secondary !h-9 sm:!h-10 !w-9 sm:!w-10 !min-h-0 !p-0 justify-center shrink-0"
+                  onClick={stopStream}
+                  className="btn-secondary !h-9 sm:!h-10 !min-h-0 !py-0 px-3 sm:px-3.5 text-xs shrink-0 whitespace-nowrap text-red-600 dark:text-red-400 hover:!bg-red-500/10"
                 >
-                  <ImagePlus className="w-4 h-4" />
+                  <Square className="w-3 h-3 fill-current" />
+                  <span>{t('common.aiStream.stop')}</span>
                 </button>
-              </>
-            )}
-            <input
-              ref={inputRef}
-              type="text"
-              maxLength={2000}
-              className="input !h-9 sm:!h-10 !min-h-0 flex-1 text-xs sm:text-sm"
-              placeholder={t('common.aiAsk.placeholder')}
-              value={message}
-              disabled={busy}
-              onChange={(e) => setMessage(e.target.value)}
-            />
-            <button
-              type="submit"
-              disabled={busy || (!message.trim() && images.length === 0)}
-              className="btn-primary !h-9 sm:!h-10 !min-h-0 !py-0 px-3 sm:px-3.5 text-xs shrink-0 whitespace-nowrap"
-            >
-              {busy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Send className="w-3.5 h-3.5" />
+                <button
+                  type="submit"
+                  disabled={!message.trim() && images.length === 0}
+                  className="btn-primary !h-9 sm:!h-10 !min-h-0 !py-0 px-3 sm:px-3.5 text-xs shrink-0 whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{t('common.aiAsk.send')}</span>
+                </button>
               )}
-              <span>{busy ? t('common.aiAsk.thinking') : t('common.aiAsk.send')}</span>
-            </button>
-          </form>
+            </form>
+          </div>
         </div>
       </div>
     </Modal>

@@ -400,3 +400,231 @@ func TestEmailInboxCRUDValidationAndStateMachine(t *testing.T) {
 		t.Fatalf("expected 2 total pending drafts, got %d", cnt)
 	}
 }
+
+func TestJSONStringFieldStreamer(t *testing.T) {
+	var out strings.Builder
+	jfs := newJSONStringFieldStreamer("answer", func(d string) {
+		out.WriteString(d)
+	})
+	raw := "```json\n" + `{"nested":{"answer":"IGNORE"},"intent":"qa","answer":"Line1\nLine2 \u4e2d\u6587 \ud83d\ude00 \"ok\"","model":"x"}` + "\n```"
+	// Feed 1 byte at a time to stress-test UTF-8, escape, and surrogate boundary handling.
+	for i := 0; i < len(raw); i++ {
+		jfs.Feed(raw[i : i+1])
+	}
+	want := "Line1\nLine2 中文 😀 \"ok\""
+	if out.String() != want {
+		t.Fatalf("unexpected streamed field value: got %q want %q", out.String(), want)
+	}
+}
+
+func TestJSONPartialStreamer(t *testing.T) {
+	type evt struct {
+		field string
+		app   bool
+		raw   string
+	}
+	var evts []evt
+	ps := newJSONPartialStreamer("answer", func(field string, appendElem bool, raw json.RawMessage) {
+		evts = append(evts, evt{field: field, app: appendElem, raw: string(raw)})
+	})
+	raw := "Preamble {not json}\n```json\n" +
+		`{"intent":"qa","answer":"escaped \"}\" {nested} ok","health_score":86,"key_metrics":[{"label":"A","value":"1"},{"label":"B","value":"2"}],"highlights":["h1","h2"],"recommendations":[{"id":"r1","title":"Cut idle"},{"id":"r2","title":"Downgrade"}],"visual":{"type":"bar","data":[{"label":"X","value":10}]}}` +
+		"\n```"
+	// Feed 1 byte at a time to stress-test boundaries.
+	for i := 0; i < len(raw); i++ {
+		ps.Feed(raw[i : i+1])
+	}
+	want := []evt{
+		{field: "intent", app: false, raw: `"qa"`},
+		{field: "health_score", app: false, raw: `86`},
+		{field: "key_metrics", app: true, raw: `{"label":"A","value":"1"}`},
+		{field: "key_metrics", app: true, raw: `{"label":"B","value":"2"}`},
+		{field: "highlights", app: true, raw: `"h1"`},
+		{field: "highlights", app: true, raw: `"h2"`},
+		{field: "recommendations", app: true, raw: `{"id":"r1","title":"Cut idle"}`},
+		{field: "recommendations", app: true, raw: `{"id":"r2","title":"Downgrade"}`},
+		{field: "visual", app: false, raw: `{"type":"bar","data":[{"label":"X","value":10}]}`},
+	}
+	if len(evts) != len(want) {
+		t.Fatalf("unexpected partial event count: got %d (%+v), want %d", len(evts), evts, len(want))
+	}
+	for i := range want {
+		if evts[i] != want[i] {
+			t.Fatalf("partial event %d mismatch: got %+v, want %+v", i, evts[i], want[i])
+		}
+	}
+
+	// Regression 1: Unclosed preamble '{' before real root object + unicode-escaped key.
+	evts = nil
+	psPre := newJSONPartialStreamer("summary", func(field string, appendElem bool, raw json.RawMessage) {
+		evts = append(evts, evt{field: field, app: appendElem, raw: string(raw)})
+	})
+	psPre.Feed(`Note {unclosed {"\u0069ntent":"qa","items":[{"goal":"power_30d","expr":"sum(x)"}]}`)
+	if len(evts) != 2 || evts[0].field != "intent" || evts[0].raw != `"qa"` || evts[1].field != "items" || !evts[1].app {
+		t.Fatalf("preamble recovery/escaped key failed: %+v", evts)
+	}
+
+	// Regression 2: Bracket mismatch aborts cleanly without emitting malformed outer object.
+	evts = nil
+	psBad := newJSONPartialStreamer("", func(field string, appendElem bool, raw json.RawMessage) {
+		evts = append(evts, evt{field: field, app: appendElem, raw: string(raw)})
+	})
+	psBad.Feed(`{"a":{"x":[1,2}},"b":"should-not-emit"}`)
+	if len(evts) != 0 || !psBad.done {
+		t.Fatalf("expected clean abort on bracket mismatch, got done=%v evts=%+v", psBad.done, evts)
+	}
+
+	// Regression 3: Skipped field with invalid primitive in preamble does not lock done=true.
+	evts = nil
+	psSkip := newJSONPartialStreamer("answer", func(field string, appendElem bool, raw json.RawMessage) {
+		evts = append(evts, evt{field: field, app: appendElem, raw: string(raw)})
+	})
+	psSkip.Feed(`{"answer": broken {"intent":"qa"}`)
+	if len(evts) != 1 || evts[0].field != "intent" {
+		t.Fatalf("expected recovery after malformed skipped primitive, got %+v", evts)
+	}
+
+	// Regression 4: Runaway array is bounded by maxPartialEvents.
+	var count int
+	psCap := newJSONPartialStreamer("", func(string, bool, json.RawMessage) {
+		count++
+	})
+	var arr strings.Builder
+	arr.WriteString(`{"items":[`)
+	for i := 0; i < maxPartialEvents+20; i++ {
+		if i > 0 {
+			arr.WriteByte(',')
+		}
+		arr.WriteString(`"x"`)
+	}
+	arr.WriteString(`]}`)
+	psCap.Feed(arr.String())
+	if count != maxPartialEvents || !psCap.done {
+		t.Fatalf("expected capped %d partial events with done=true, got count=%d done=%v", maxPartialEvents, count, psCap.done)
+	}
+}
+
+func TestLLMChatSSEStreaming(t *testing.T) {
+	srv, handler, cookie := setupFinOpsAdmin(t)
+	ctx := t.Context()
+	u, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	if u == nil {
+		t.Fatal("missing admin user")
+	}
+
+	// Mock upstream OpenAI SSE server emitting reasoning_content + JSON answer deltas.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Analyzing ledger...\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"intent\\\":\\\"qa\\\",\\\"answer\\\":\\\"Hello \"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"world!\\\"}\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer upstream.Close()
+
+	llmCfgJSON := `{"enabled":true,"provider":"openai","base_url":"` + upstream.URL + `","model":"deepseek-reasoner","qa_enabled":true}`
+	_ = srv.Store.SetUserSetting(ctx, u.ID, "llm_config", llmCfgJSON, false)
+	keyEnc, _ := srv.Cipher.EncryptString("sk-test-stream")
+	_ = srv.Store.SetUserSetting(ctx, u.ID, "llm_api_key", keyEnc, true)
+
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/llm/chat", strings.NewReader(`{"message":"hi","lang":"en"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.AddCookie(cookie)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE request failed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("unexpected SSE response: status=%d ct=%s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	bodyBytes := new(bytes.Buffer)
+	_, _ = bodyBytes.ReadFrom(resp.Body)
+	body := bodyBytes.String()
+	for _, want := range []string{"event: stage", "event: thought", "Analyzing ledger...", "event: partial", `"field":"intent"`, "event: answer_delta", "Hello ", "world!", "event: result"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in SSE stream:\n%s", want, body)
+		}
+	}
+
+	// Verify stream_enabled=false persists across PUT/GET and suppresses upstream stream=true.
+	var sawUpstreamStream bool
+	nonStreamUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if v, ok := payload["stream"].(bool); ok && v {
+			sawUpstreamStream = true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"intent\":\"qa\",\"answer\":\"Non-stream ok\"}"}}]}`))
+	}))
+	defer nonStreamUp.Close()
+
+	putBody := `{"enabled":true,"provider":"openai","base_url":"` + nonStreamUp.URL + `","model":"gpt-4o-mini","api_key":"sk-test-nonstream","stream_enabled":false,"qa_enabled":true}`
+	pw := httptest.NewRecorder()
+	pr := httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", strings.NewReader(putBody))
+	pr.AddCookie(cookie)
+	handler.ServeHTTP(pw, pr)
+	if pw.Code != http.StatusOK || !strings.Contains(pw.Body.String(), `"stream_enabled":false`) {
+		t.Fatalf("expected stream_enabled=false persisted on PUT, got %d %s", pw.Code, pw.Body.String())
+	}
+	gw := httptest.NewRecorder()
+	gr := httptest.NewRequest(http.MethodGet, "/api/v1/settings/llm", nil)
+	gr.AddCookie(cookie)
+	handler.ServeHTTP(gw, gr)
+	if gw.Code != http.StatusOK || !strings.Contains(gw.Body.String(), `"stream_enabled":false`) {
+		t.Fatalf("expected stream_enabled=false returned on GET, got %d %s", gw.Code, gw.Body.String())
+	}
+
+	req2, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/llm/chat", strings.NewReader(`{"message":"hi","lang":"en"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Accept", "text/event-stream")
+	req2.AddCookie(cookie)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("non-stream SSE request failed: %v", err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
+	buf2 := new(bytes.Buffer)
+	_, _ = buf2.ReadFrom(resp2.Body)
+	if sawUpstreamStream || !strings.Contains(buf2.String(), "event: stage") || !strings.Contains(buf2.String(), "Non-stream ok") || !strings.Contains(buf2.String(), "event: result") {
+		t.Fatalf("unexpected non-stream chat result: sawUpstreamStream=%v body=%s", sawUpstreamStream, buf2.String())
+	}
+
+	// Verify handleLLMChat returns HTTP 400 (NOT 200 SSE) when qa_enabled=false
+	_ = srv.Store.SetUserSetting(ctx, u.ID, "llm_config", `{"enabled":true,"provider":"openai","base_url":"`+nonStreamUp.URL+`","model":"gpt-4o-mini","qa_enabled":false}`, false)
+	badChatReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/llm/chat", strings.NewReader(`{"message":"hi","lang":"en"}`))
+	badChatReq.Header.Set("Content-Type", "application/json")
+	badChatReq.Header.Set("Accept", "text/event-stream")
+	badChatReq.AddCookie(cookie)
+	badChatResp, err := http.DefaultClient.Do(badChatReq)
+	if err != nil {
+		t.Fatalf("disabled chat SSE request failed: %v", err)
+	}
+	_ = badChatResp.Body.Close()
+	if badChatResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 before SSE when qa_enabled=false, got %d", badChatResp.StatusCode)
+	}
+
+	// Verify routeScopedTimeoutMiddleware only grants stream timeout to POST SSE routes
+	var sawDeadline time.Duration
+	mw := routeScopedTimeoutMiddleware(60*time.Second, 150*time.Second)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dl, _ := r.Context().Deadline()
+		sawDeadline = time.Until(dl)
+		w.WriteHeader(http.StatusOK)
+	}))
+	mw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions?stream=1", nil))
+	if sawDeadline > 65*time.Second {
+		t.Fatalf("expected non-SSE route capped at 60s even with ?stream=1, got %v", sawDeadline)
+	}
+	sseReq := httptest.NewRequest(http.MethodPost, "/api/v1/llm/chat", nil)
+	sseReq.Header.Set("Accept", "text/event-stream")
+	mw.ServeHTTP(httptest.NewRecorder(), sseReq)
+	if sawDeadline < 100*time.Second {
+		t.Fatalf("expected POST SSE route to receive 150s timeout, got %v", sawDeadline)
+	}
+}

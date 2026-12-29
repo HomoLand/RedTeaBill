@@ -39,6 +39,162 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
   return data as T
 }
 
+export interface AIStreamCallbacks {
+  onStage?: (stage: string, label: string) => void
+  onThought?: (delta: string) => void
+  onAnswerDelta?: (delta: string) => void
+  onPartial?: (field: string, value: any, append: boolean) => void
+  onProgress?: (chars: number) => void
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  return (err as { name?: string }).name === 'AbortError'
+}
+
+export async function apiStream<T = any>(
+  path: string,
+  opts: RequestInit = {},
+  cbs: AIStreamCallbacks = {},
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'fetch',
+    Accept: 'text/event-stream, application/json',
+    ...((opts.headers as Record<string, string>) || {}),
+  }
+  if (opts.body && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json'
+  }
+  const res = await fetch(path, {
+    credentials: 'include',
+    ...opts,
+    headers,
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    let data: any = null
+    try {
+      data = text ? JSON.parse(text) : null
+    } catch {
+      data = text
+    }
+    const msg =
+      data && typeof data === 'object' && data.error ? data.error : `HTTP ${res.status}`
+    throw new APIError(res.status, msg)
+  }
+
+  const ct = (res.headers.get('Content-Type') || '').toLowerCase()
+  if (!ct.includes('text/event-stream') || !res.body) {
+    const data = await res.json()
+    return data as T
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  let resolved = false
+  let streamDone = false
+  let resultPayload: T | undefined
+
+  const handleBlock = (rawBlock: string) => {
+    const block = rawBlock.trim()
+    if (!block) return
+    let eventName = 'message'
+    const dataLines: string[] = []
+    for (const line of block.split('\n')) {
+      if (line.startsWith(':')) continue
+      if (line.startsWith('event:')) {
+        const v = line.slice(6)
+        eventName = (v.startsWith(' ') ? v.slice(1) : v).trim()
+      } else if (line.startsWith('data:')) {
+        const v = line.slice(5)
+        dataLines.push(v.startsWith(' ') ? v.slice(1) : v)
+      }
+    }
+    const dataStr = dataLines.join('\n')
+    if (!dataStr) return
+    let parsed: any = null
+    try {
+      parsed = JSON.parse(dataStr)
+    } catch {
+      return
+    }
+    if (eventName === 'stage') {
+      const stage = typeof parsed?.stage === 'string' ? parsed.stage : ''
+      const label = typeof parsed?.label === 'string' ? parsed.label : ''
+      cbs.onStage?.(stage, label)
+    } else if (eventName === 'thought') {
+      if (typeof parsed?.delta === 'string' && parsed.delta) cbs.onThought?.(parsed.delta)
+    } else if (eventName === 'answer_delta') {
+      if (typeof parsed?.delta === 'string' && parsed.delta) cbs.onAnswerDelta?.(parsed.delta)
+    } else if (eventName === 'partial') {
+      if (typeof parsed?.field === 'string' && parsed.field) {
+        cbs.onPartial?.(parsed.field, parsed.value, Boolean(parsed.append))
+      }
+    } else if (eventName === 'progress') {
+      if (typeof parsed?.chars === 'number' && Number.isFinite(parsed.chars)) cbs.onProgress?.(parsed.chars)
+    } else if (eventName === 'error') {
+      const errMsg = typeof parsed?.error === 'string' && parsed.error ? parsed.error : 'Stream error'
+      throw new APIError(502, errMsg)
+    } else if (eventName === 'result') {
+      resolved = true
+      resultPayload = parsed as T
+    }
+  }
+
+  const appendNormalized = (chunk: string, flushCR = false) => {
+    const combined = buf + chunk
+    if (!flushCR && combined.endsWith('\r')) {
+      buf = combined.slice(0, -1).replace(/\r\n/g, '\n').replace(/\r/g, '\n') + '\r'
+    } else {
+      buf = combined.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    }
+  }
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) {
+        streamDone = true
+        break
+      }
+      appendNormalized(decoder.decode(value, { stream: true }))
+      let sep = buf.indexOf('\n\n')
+      while (sep >= 0) {
+        const block = buf.slice(0, sep)
+        buf = buf.slice(sep + 2)
+        handleBlock(block)
+        sep = buf.indexOf('\n\n')
+      }
+    }
+    appendNormalized(decoder.decode(), true)
+    let sep = buf.indexOf('\n\n')
+    while (sep >= 0) {
+      const block = buf.slice(0, sep)
+      buf = buf.slice(sep + 2)
+      handleBlock(block)
+      sep = buf.indexOf('\n\n')
+    }
+    if (buf.trim()) {
+      handleBlock(buf)
+    }
+  } finally {
+    if (!streamDone) {
+      await reader.cancel().catch(() => {})
+    }
+    try {
+      reader.releaseLock()
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!resolved) {
+    throw new APIError(502, 'Stream ended before result')
+  }
+  return resultPayload as T
+}
+
 const ZERO_DECIMAL_CURRENCIES = new Set(['VND', 'JPY', 'KRW', 'IDR'])
 
 export function fmtMoney(

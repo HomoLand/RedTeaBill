@@ -350,6 +350,18 @@ func (s *Server) handleGenerateWrappedCommentary(w http.ResponseWriter, r *http.
 	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh") {
 		lang = "en"
 	}
+	if wantsSSE(r) {
+		sse := startSSE(w)
+		sse.Stage("thinking", sseStageLabel("thinking", lang))
+		sCtx := attachLLMStream(ctx, sse, "", lang)
+		com, err := llm.GenerateWrappedCommentary(sCtx, nil, cfg, stats, lang)
+		if err != nil {
+			sse.Error(err.Error())
+			return
+		}
+		sse.Result(com)
+		return
+	}
 	com, err := llm.GenerateWrappedCommentary(ctx, nil, cfg, stats, lang)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

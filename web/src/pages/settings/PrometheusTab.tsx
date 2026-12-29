@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Database, Sparkles, Loader2, ChevronDown, ChevronUp } from 'lucide-react'
 import { FluentToggle, FluentSelect, FluentInfoBar, FluentBadge } from '../../components/FluentUI'
 import { SectionCard, FormField, SegmentedControl } from '../../components/PagePrimitives'
-import { api, fmtMoney } from '../../lib/api'
+import { AIStreamStatus } from '../../components/AIStreamStatus'
+import { api, apiStream, fmtMoney, isAbortError } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import type {
   NotifyFn,
@@ -110,8 +111,26 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
   const [aiDesc, setAiDesc] = useState('')
   const [aiBusy, setAiBusy] = useState(false)
   const [aiResult, setAiResult] = useState<PromQLAssistResult | null>(null)
+  const [streamResult, setStreamResult] = useState<{ summary: string; items: PromQLAssistItem[] } | null>(null)
+  const [aiStream, setAiStream] = useState<{
+    stage: string
+    stageLabel: string
+    thought: string
+    chars: number
+    startedAt: number
+  } | null>(null)
+  const aiAbortRef = useRef<AbortController | null>(null)
+  const aiReqIdRef = useRef(0)
   const goalReqIdRef = useRef<Record<string, number>>({})
   const promTestReqIdRef = useRef(0)
+
+  useEffect(() => {
+    return () => {
+      aiReqIdRef.current += 1
+      aiAbortRef.current?.abort()
+      aiAbortRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -286,36 +305,112 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
   const runPromQLAssist = async (e?: React.FormEvent) => {
     e?.preventDefault()
     if (aiBusy) return
+    const reqId = ++aiReqIdRef.current
+    const controller = new AbortController()
+    aiAbortRef.current = controller
+    const startedAt = Date.now()
+    let thoughtAcc = ''
+    let summaryAcc = ''
     setAiBusy(true)
     setAiResult(null)
+    setStreamResult(null)
+    setAiStream({
+      stage: 'thinking',
+      stageLabel: t('common.aiStream.stage.thinking'),
+      thought: '',
+      chars: 0,
+      startedAt,
+    })
     try {
-      const res = await api<PromQLAssistResult>('/api/v1/llm/promql-assist', {
-        method: 'POST',
-        body: JSON.stringify({
-          goal: 'auto',
-          context_tab: promqlTab,
-          description: aiDesc,
-          current_exprs: {
-            power_30d: powerCfg.promql_expr || '',
-            power_ytd: powerCfg.ytd_promql_expr || '',
-            vps_tx: trafficCfg.vps_tx_expr || '',
-            vps_rx: trafficCfg.vps_rx_expr || '',
-            node_cpu: prom.node_cpu_expr || '',
-            node_mem: prom.node_mem_expr || '',
-            node_disk: prom.node_disk_expr || '',
-            node_cpu_cores: prom.node_cpu_cores_expr || '',
-            node_mem_total: prom.node_mem_total_expr || '',
-            node_disk_total: prom.node_disk_total_expr || '',
+      const res = await apiStream<PromQLAssistResult>(
+        '/api/v1/llm/promql-assist',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            goal: 'auto',
+            context_tab: promqlTab,
+            description: aiDesc,
+            current_exprs: {
+              power_30d: powerCfg.promql_expr || '',
+              power_ytd: powerCfg.ytd_promql_expr || '',
+              vps_tx: trafficCfg.vps_tx_expr || '',
+              vps_rx: trafficCfg.vps_rx_expr || '',
+              node_cpu: prom.node_cpu_expr || '',
+              node_mem: prom.node_mem_expr || '',
+              node_disk: prom.node_disk_expr || '',
+              node_cpu_cores: prom.node_cpu_cores_expr || '',
+              node_mem_total: prom.node_mem_total_expr || '',
+              node_disk_total: prom.node_disk_total_expr || '',
+            },
+            last_error: currentTabError(),
+            lang,
+          }),
+          signal: controller.signal,
+        },
+        {
+          onStage: (stage, label) => {
+            if (reqId !== aiReqIdRef.current || aiAbortRef.current !== controller) return
+            setAiStream((prev) => (prev ? { ...prev, stage, stageLabel: label } : prev))
           },
-          last_error: currentTabError(),
-          lang,
-        }),
-      })
+          onThought: (delta) => {
+            if (reqId !== aiReqIdRef.current || aiAbortRef.current !== controller) return
+            thoughtAcc += delta
+            setAiStream((prev) => (prev ? { ...prev, thought: thoughtAcc } : prev))
+          },
+          onAnswerDelta: (delta) => {
+            if (reqId !== aiReqIdRef.current || aiAbortRef.current !== controller) return
+            summaryAcc += delta
+            setStreamResult((prev) => ({ summary: summaryAcc, items: prev?.items || [] }))
+          },
+          onPartial: (field, value, append) => {
+            if (reqId !== aiReqIdRef.current || aiAbortRef.current !== controller) return
+            if (
+              field === 'items' &&
+              append &&
+              value &&
+              typeof value === 'object' &&
+              !Array.isArray(value)
+            ) {
+              const raw = value as Record<string, unknown>
+              const goal = typeof raw.goal === 'string' ? raw.goal.trim() : ''
+              const expr = typeof raw.expr === 'string' ? raw.expr.trim() : ''
+              if (!goal || !expr) return
+              const safeItem: PromQLAssistItem = {
+                goal,
+                expr,
+                explanation: typeof raw.explanation === 'string' ? raw.explanation : undefined,
+                notes: typeof raw.notes === 'string' ? raw.notes : undefined,
+                matched_metrics: Array.isArray(raw.matched_metrics)
+                  ? raw.matched_metrics
+                      .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+                      .slice(0, 8)
+                  : undefined,
+              }
+              setStreamResult((prev) => {
+                const cur = prev?.items || []
+                if (cur.length >= 10) return prev
+                return { summary: prev?.summary || summaryAcc, items: [...cur, safeItem] }
+              })
+            }
+          },
+          onProgress: (chars) => {
+            if (reqId !== aiReqIdRef.current || aiAbortRef.current !== controller) return
+            setAiStream((prev) => (prev ? { ...prev, chars } : prev))
+          },
+        }
+      )
+      if (reqId !== aiReqIdRef.current || aiAbortRef.current !== controller) return
       setAiResult(res)
     } catch (e: any) {
+      if (reqId !== aiReqIdRef.current || aiAbortRef.current !== controller || isAbortError(e)) return
       notify(e.message || t('settings.prom.aiFailed'), 'error')
     } finally {
-      setAiBusy(false)
+      if (reqId === aiReqIdRef.current && aiAbortRef.current === controller) {
+        aiAbortRef.current = null
+        setAiStream(null)
+        setStreamResult(null)
+        setAiBusy(false)
+      }
     }
   }
 
@@ -705,6 +800,56 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
                 <span>{aiBusy ? t('settings.prom.aiGenerating') : t('settings.prom.aiGenerate')}</span>
               </button>
             </form>
+            {aiBusy && aiStream && (
+              <AIStreamStatus
+                lang={lang}
+                active
+                compact
+                variant="surface"
+                stage={aiStream.stage}
+                stageLabel={aiStream.stageLabel}
+                thought={aiStream.thought}
+                hasOutput={Boolean(streamResult && (streamResult.summary || streamResult.items.length > 0))}
+                chars={aiStream.chars}
+                startedAt={aiStream.startedAt}
+                onCancel={() => aiAbortRef.current?.abort()}
+              />
+            )}
+            {aiBusy && streamResult && (streamResult.summary || streamResult.items.length > 0) && (
+              <div className="space-y-2">
+                {streamResult.summary && (
+                  <div className="text-[11px] text-[var(--text-secondary)] px-0.5">
+                    {streamResult.summary}
+                  </div>
+                )}
+                {streamResult.items.map((item, idx) => (
+                  <div
+                    key={`stream-${idx}-${item.goal}`}
+                    className="rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <FluentBadge color="info" appearance="tint" className="!text-[10.5px]">
+                        {aiGoalLabel(item.goal)}
+                      </FluentBadge>
+                      {Array.isArray(item.matched_metrics) &&
+                        item.matched_metrics.map((m) => (
+                          <FluentBadge key={m} color="violet" appearance="tint" className="!text-[10px] font-mono">
+                            {m}
+                          </FluentBadge>
+                        ))}
+                    </div>
+                    <div className="font-mono text-[11px] bg-[var(--surface-2)]/70 rounded px-2.5 py-1.5 break-all">
+                      {item.expr}
+                    </div>
+                    {item.explanation && (
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        {item.explanation}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
             {aiResult && Array.isArray(aiResult.items) && aiResult.items.length > 0 && (
               <div className="space-y-2">
                 {(aiResult.items.length > 1 || aiResult.summary) && (

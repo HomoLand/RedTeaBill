@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, Sparkles, ChevronDown, ChevronUp, ImagePlus, Inbox, Upload, X } from 'lucide-react'
-import { api, fmtBytes } from '../../lib/api'
+import { api, apiStream, fmtBytes, isAbortError } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
+import { AIStreamStatus } from '../../components/AIStreamStatus'
 import {
   FluentStepper,
   FluentInfoBar,
@@ -46,6 +47,27 @@ interface LLMEntryModalProps {
   onToast?: ToastFn
 }
 
+interface StreamPreviewItem {
+  name: string
+  amount?: number
+  currency?: string
+}
+
+function sanitizeStreamItem(value: unknown): StreamPreviewItem | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+  if (!name) return null
+  const amount = typeof raw.amount === 'number' && Number.isFinite(raw.amount) ? raw.amount : undefined
+  const currency =
+    typeof raw.currency === 'string' && raw.currency.trim()
+      ? raw.currency.trim().toUpperCase().slice(0, 10)
+      : undefined
+  return { name, amount, currency }
+}
+
+const MAX_STREAM_PREVIEW_BADGES = 12
+
 export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
   lang,
   open,
@@ -74,9 +96,31 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
   const [drafts, setDrafts] = useState<LLMDraftItem[]>([])
   const [step, setStep] = useState<'input' | 'review'>('input')
   const [showRaw, setShowRaw] = useState(false)
+  const [streamState, setStreamState] = useState<{
+    stage: string
+    stageLabel: string
+    thought: string
+    chars: number
+    startedAt: number
+  } | null>(null)
+  const [streamItems, setStreamItems] = useState<StreamPreviewItem[]>([])
+  const parseAbortRef = useRef<AbortController | null>(null)
+  const parseReqIdRef = useRef(0)
+
+  const cancelParse = useCallback(() => {
+    parseReqIdRef.current += 1
+    parseAbortRef.current?.abort()
+    parseAbortRef.current = null
+    setStreamState(null)
+    setStreamItems([])
+    setBusy(false)
+  }, [])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      cancelParse()
+      return
+    }
     setErr('')
     setRawResult(null)
     setDrafts([])
@@ -86,6 +130,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
     setImages([])
     setDragOver(false)
     setSupportsVision(true)
+    setStreamState(null)
 
     let cancelled = false
     api<{ supports_vision?: boolean }>('/api/v1/settings/llm')
@@ -99,8 +144,11 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
       })
     return () => {
       cancelled = true
+      parseReqIdRef.current += 1
+      parseAbortRef.current?.abort()
+      parseAbortRef.current = null
     }
-  }, [open])
+  }, [open, cancelParse])
 
   const addFiles = useCallback(
     async (incoming: (File | Blob)[]) => {
@@ -177,20 +225,63 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
   }
 
   const runParse = async () => {
+    if (busy) return
+    const reqId = ++parseReqIdRef.current
+    const controller = new AbortController()
+    parseAbortRef.current = controller
+    const startedAt = Date.now()
+    let thoughtAcc = ''
     setBusy(true)
     setErr('')
     setRawResult(null)
     setDrafts([])
     setShowRaw(false)
+    setStreamItems([])
+    setStreamState({
+      stage: 'thinking',
+      stageLabel: t('common.aiStream.stage.thinking'),
+      thought: '',
+      chars: 0,
+      startedAt,
+    })
     try {
       const body: Record<string, any> = { text }
       if (images.length > 0) {
         body.images = images.map(({ mime_type, data }) => ({ mime_type, data }))
       }
-      const res = await api<LLMParseResponse>('/api/v1/llm/parse-subscription', {
-        method: 'POST',
-        body: JSON.stringify(body),
-      })
+      const res = await apiStream<LLMParseResponse>(
+        '/api/v1/llm/parse-subscription',
+        {
+          method: 'POST',
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        },
+        {
+          onStage: (stage, label) => {
+            if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
+            setStreamState((prev) => (prev ? { ...prev, stage, stageLabel: label } : prev))
+          },
+          onThought: (delta) => {
+            if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
+            thoughtAcc += delta
+            setStreamState((prev) => (prev ? { ...prev, thought: thoughtAcc } : prev))
+          },
+          onPartial: (field, value, append) => {
+            if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
+            if (field === 'items' && append) {
+              const safe = sanitizeStreamItem(value)
+              if (safe) {
+                setStreamItems((prev) => (prev.length >= 200 ? prev : [...prev, safe]))
+              }
+            }
+          },
+          onProgress: (chars) => {
+            if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
+            setStreamState((prev) => (prev ? { ...prev, chars } : prev))
+          },
+        },
+      )
+      if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
       const built = buildDraftItems(res, items, baseCur, lang, t)
       setRawResult(res)
       setDrafts(built)
@@ -211,9 +302,15 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
         onToast?.(t(toastKey), 'success')
       }
     } catch (e: any) {
+      if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller || isAbortError(e)) return
       setErr(e.message || t('subs.llm.parseFailed'))
     } finally {
-      setBusy(false)
+      if (reqId === parseReqIdRef.current && parseAbortRef.current === controller) {
+        parseAbortRef.current = null
+        setStreamState(null)
+        setStreamItems([])
+        setBusy(false)
+      }
     }
   }
 
@@ -227,6 +324,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
   }
 
   const handleSaveSelected = async () => {
+    if (saving) return
     const targets = drafts.filter((d) => d.selected && d.execStatus !== 'saved')
     if (targets.length === 0) return
 
@@ -480,10 +578,23 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
 
   const runBulkParse = async () => {
     if (!bulkText.trim() || busy) return
+    const reqId = ++parseReqIdRef.current
+    const controller = new AbortController()
+    parseAbortRef.current = controller
+    const startedAt = Date.now()
+    let thoughtAcc = ''
     setBusy(true)
     setErr('')
+    setStreamItems([])
+    setStreamState({
+      stage: 'thinking',
+      stageLabel: t('common.aiStream.stage.thinking'),
+      thought: '',
+      chars: 0,
+      startedAt,
+    })
     try {
-      const res = await api<{ drafts?: any[]; pending_count?: number }>(
+      const res = await apiStream<{ drafts?: any[]; pending_count?: number }>(
         '/api/v1/llm/import-parse',
         {
           method: 'POST',
@@ -492,8 +603,34 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
             filename: bulkFilename,
             save_to_drafts: true,
           }),
-        }
+          signal: controller.signal,
+        },
+        {
+          onStage: (stage, label) => {
+            if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
+            setStreamState((prev) => (prev ? { ...prev, stage, stageLabel: label } : prev))
+          },
+          onThought: (delta) => {
+            if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
+            thoughtAcc += delta
+            setStreamState((prev) => (prev ? { ...prev, thought: thoughtAcc } : prev))
+          },
+          onPartial: (field, value, append) => {
+            if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
+            if (field === 'items' && append) {
+              const safe = sanitizeStreamItem(value)
+              if (safe) {
+                setStreamItems((prev) => (prev.length >= 200 ? prev : [...prev, safe]))
+              }
+            }
+          },
+          onProgress: (chars) => {
+            if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
+            setStreamState((prev) => (prev ? { ...prev, chars } : prev))
+          },
+        },
       )
+      if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller) return
       const count = Array.isArray(res.drafts) ? res.drafts.length : 0
       onToast?.(t('subs.import.aiBulkSuccess', { count }), 'success')
       setBulkText('')
@@ -501,9 +638,15 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
       onClose()
       await onSaved('drafts')
     } catch (e: any) {
+      if (reqId !== parseReqIdRef.current || parseAbortRef.current !== controller || isAbortError(e)) return
       setErr(e.message || t('subs.import.aiBulkFailed'))
     } finally {
-      setBusy(false)
+      if (reqId === parseReqIdRef.current && parseAbortRef.current === controller) {
+        parseAbortRef.current = null
+        setStreamState(null)
+        setStreamItems([])
+        setBusy(false)
+      }
     }
   }
 
@@ -771,7 +914,12 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
           >
             <SegmentedControl
               value={inputMode}
-              onChange={setInputMode}
+              onChange={(next) => {
+                if (next === inputMode) return
+                cancelParse()
+                setErr('')
+                setInputMode(next)
+              }}
               className="!h-8 w-full [&>button]:flex-1 [&>button]:justify-center sm:w-auto sm:[&>button]:flex-none"
               items={[
                 { value: 'single', label: t('subs.import.aiModeSingle') },
@@ -826,6 +974,39 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                     </span>
                   )}
                 </div>
+                {busy && streamState && (
+                  <>
+                    <AIStreamStatus
+                      lang={lang}
+                      active
+                      compact
+                      stage={streamState.stage}
+                      stageLabel={streamState.stageLabel}
+                      thought={streamState.thought}
+                      hasOutput={streamItems.length > 0}
+                      chars={streamState.chars}
+                      startedAt={streamState.startedAt}
+                      onCancel={cancelParse}
+                    />
+                    {streamItems.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                        {streamItems.slice(0, MAX_STREAM_PREVIEW_BADGES).map((it, idx) => (
+                          <FluentBadge key={idx} color="brand" appearance="tint" className="!text-[10.5px] tabular-nums">
+                            {it.name}
+                            {typeof it.amount === 'number' && Number.isFinite(it.amount)
+                              ? ` · ${it.amount}${it.currency ? ` ${it.currency}` : ''}`
+                              : ''}
+                          </FluentBadge>
+                        ))}
+                        {streamItems.length > MAX_STREAM_PREVIEW_BADGES && (
+                          <FluentBadge color="neutral" appearance="tint" className="!text-[10.5px] tabular-nums">
+                            +{streamItems.length - MAX_STREAM_PREVIEW_BADGES}
+                          </FluentBadge>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
                 {err && (
                   <FluentInfoBar
                     intent="error"
@@ -940,6 +1121,40 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                   </button>
                 )}
               </div>
+            )}
+
+            {busy && streamState && (
+              <>
+                <AIStreamStatus
+                  lang={lang}
+                  active
+                  compact
+                  stage={streamState.stage}
+                  stageLabel={streamState.stageLabel}
+                  thought={streamState.thought}
+                  hasOutput={streamItems.length > 0}
+                  chars={streamState.chars}
+                  startedAt={streamState.startedAt}
+                  onCancel={cancelParse}
+                />
+                {streamItems.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    {streamItems.slice(0, MAX_STREAM_PREVIEW_BADGES).map((it, idx) => (
+                      <FluentBadge key={idx} color="brand" appearance="tint" className="!text-[10.5px] tabular-nums">
+                        {it.name}
+                        {typeof it.amount === 'number' && Number.isFinite(it.amount)
+                          ? ` · ${it.amount}${it.currency ? ` ${it.currency}` : ''}`
+                          : ''}
+                      </FluentBadge>
+                    ))}
+                    {streamItems.length > MAX_STREAM_PREVIEW_BADGES && (
+                      <FluentBadge color="neutral" appearance="tint" className="!text-[10.5px] tabular-nums">
+                        +{streamItems.length - MAX_STREAM_PREVIEW_BADGES}
+                      </FluentBadge>
+                    )}
+                  </div>
+                )}
+              </>
             )}
 
             {err && (

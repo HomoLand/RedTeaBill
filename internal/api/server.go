@@ -93,6 +93,7 @@ type Server struct {
 	assistantMu       sync.Mutex
 	assistantSessions map[string]*assistantSession
 	pendingActions    map[string]*pendingActionBatch
+	tgSuggestions     map[string]*tgPendingSuggestion
 
 	tgBotMu sync.Mutex
 	tgBots  map[string]*tgBotRunner
@@ -127,6 +128,7 @@ func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSv
 		bgCancel:           bgCancel,
 		assistantSessions:  map[string]*assistantSession{},
 		pendingActions:     map[string]*pendingActionBatch{},
+		tgSuggestions:      map[string]*tgPendingSuggestion{},
 		tgBots:             map[string]*tgBotRunner{},
 		elecState:          map[string]*userElecState{},
 	}
@@ -422,6 +424,10 @@ func (s *Server) GetLLMConfig(ctx context.Context, userID string) llm.Config {
 	cfg := llm.DefaultConfig()
 	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "llm_config"); err == nil && ok && st.ValueText != "" {
 		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
+	}
+	if cfg.StreamEnabled == nil {
+		t := true
+		cfg.StreamEnabled = &t
 	}
 	cfg.InsightsSchedule = llm.NormalizeInsightsSchedule(cfg.InsightsSchedule)
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.InsightsLang)), "en") {

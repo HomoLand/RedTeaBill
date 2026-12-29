@@ -101,6 +101,7 @@ export const SettingsPage: React.FC<{
     base_url: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
     api_key: '',
+    stream_enabled: true,
     supports_vision: true,
     smart_entry_enabled: true,
     insights_enabled: false,

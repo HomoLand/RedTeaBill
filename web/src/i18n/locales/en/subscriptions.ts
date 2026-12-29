@@ -317,7 +317,7 @@ export const enSubscriptions: Record<keyof typeof zhSubscriptions, string> = {
   'subs.draft.source.manual': 'Manual',
   'subs.draft.source.smart_entry': 'Smart Entry',
   'subs.draft.source.import': 'Bulk Import',
-  'subs.draft.source.ai_console': 'AI Console',
+  'subs.draft.source.ai_console': 'Sleepy Copilot',
   'subs.draft.source.telegram': 'Telegram',
   'subs.draft.source.mcp': 'MCP',
   'subs.draft.source.email': 'Email',

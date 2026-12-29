@@ -825,3 +825,299 @@ func TestTelegramBotDrivenByLLMConfig(t *testing.T) {
 		t.Fatalf("expected telegram bot stopped when disabled in LLM settings")
 	}
 }
+
+func TestTelegramBotStreamingAndSuggestions(t *testing.T) {
+	origInterval := tgStreamEditInterval
+	tgStreamEditInterval = 15 * time.Millisecond
+	t.Cleanup(func() { tgStreamEditInterval = origInterval })
+
+	srv, handler, adminCookie, _, _, _ := setupTwoUsersWithAI(t, func(_ int, _ string) string { return "{}" })
+	ctx := context.Background()
+	u, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	if u == nil {
+		t.Fatal("missing admin user")
+	}
+
+	// Mock upstream OpenAI SSE server emitting reasoning_content + answer + suggestions
+	var llmMu sync.Mutex
+	var llmBodies []string
+	sseLLM := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		raw, _ := json.Marshal(payload)
+		llmMu.Lock()
+		llmBodies = append(llmBodies, string(raw))
+		turn := len(llmBodies)
+		llmMu.Unlock()
+
+		rw.Header().Set("Content-Type", "text/event-stream")
+		if turn == 1 {
+			_, _ = rw.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Checking ledger totals...\"}}]}\n\n"))
+			time.Sleep(35 * time.Millisecond)
+			_, _ = rw.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"intent\\\":\\\"qa\\\",\\\"answer\\\":\\\"Spend is 120 CNY\\\",\\\"suggestions\\\":[\\\"Check idle VPS\\\",\\\"Show top vendors\\\"]}\"}}]}\n\n"))
+		} else {
+			_, _ = rw.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"intent\\\":\\\"qa\\\",\\\"answer\\\":\\\"Follow-up OK\\\"}\"}}]}\n\n"))
+		}
+		_, _ = rw.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer sseLLM.Close()
+
+	// Point admin's LLM config at the SSE mock
+	llmCfg := map[string]any{
+		"enabled":    true,
+		"provider":   "openai",
+		"base_url":   sseLLM.URL + "/v1",
+		"model":      "deepseek-reasoner",
+		"api_key":    "sk-test-stream-tg",
+		"qa_enabled": true,
+	}
+	b, _ := json.Marshal(llmCfg)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewReader(b))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update llm cfg failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Mock Telegram Bot API returning message_id: 77 on sendMessage
+	var tgMu sync.Mutex
+	var tgCalls []string
+	var lastSugCallback string
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := json.Marshal(body)
+		tgMu.Lock()
+		tgCalls = append(tgCalls, r.URL.Path+":"+string(raw))
+		if strings.Contains(string(raw), "sug:") && lastSugCallback == "" {
+			idx := strings.Index(string(raw), "sug:")
+			rest := string(raw)[idx:]
+			if end := strings.Index(rest, `"`); end > 0 {
+				lastSugCallback = rest[:end]
+			}
+		}
+		tgMu.Unlock()
+		rw.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			_, _ = rw.Write([]byte(`{"ok":true,"result":{"message_id":77}}`))
+			return
+		}
+		_, _ = rw.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer tgSrv.Close()
+
+	allowed := map[string]bool{"1001": true}
+	// 1. Regular message triggers typing, placeholder send, final edit with <blockquote expandable> + sug buttons
+	srv.handleTelegramUpdate(ctx, u.ID, tgSrv.Client(), tgSrv.URL, "tok", allowed, tgUpdate{
+		Message: &tgMessage{Chat: tgChat{ID: 1001}, Text: "What is my spend?"},
+	}, "en")
+
+	tgMu.Lock()
+	joined := strings.Join(tgCalls, "\n")
+	sugCB := lastSugCallback
+	tgMu.Unlock()
+
+	for _, want := range []string{"/sendChatAction", `"action":"typing"`, "/sendMessage", "/editMessageText", `"message_id":77`, "blockquote expandable", "Spend is 120 CNY", "Check idle VPS", "sug:"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in TG stream calls, got:\n%s", want, joined)
+		}
+	}
+	if !strings.HasPrefix(sugCB, "sug:") {
+		t.Fatalf("expected sug: callback data, got %q", sugCB)
+	}
+
+	// 2. Unauthorized chat trying to invoke sug callback must be ignored
+	tgMu.Lock()
+	prevCalls := len(tgCalls)
+	tgMu.Unlock()
+	srv.handleTelegramUpdate(ctx, u.ID, tgSrv.Client(), tgSrv.URL, "tok", allowed, tgUpdate{
+		CallbackQuery: &tgCallbackQuery{
+			ID:      "cb-unauth",
+			Data:    sugCB,
+			Message: &tgMessage{MessageID: 77, Chat: tgChat{ID: 9999}},
+		},
+	}, "en")
+	tgMu.Lock()
+	if len(tgCalls) != prevCalls {
+		tgMu.Unlock()
+		t.Fatalf("expected unauthorized sug callback ignored, got new calls: %v", tgCalls[prevCalls:])
+	}
+	tgMu.Unlock()
+
+	// 3. Authorized chat invoking sug callback answers query, clears markup, and runs follow-up prompt
+	srv.handleTelegramUpdate(ctx, u.ID, tgSrv.Client(), tgSrv.URL, "tok", allowed, tgUpdate{
+		CallbackQuery: &tgCallbackQuery{
+			ID:      "cb-sug",
+			Data:    sugCB,
+			Message: &tgMessage{MessageID: 77, Chat: tgChat{ID: 1001}},
+		},
+	}, "en")
+	tgMu.Lock()
+	joinedAfter := strings.Join(tgCalls[prevCalls:], "\n")
+	tgMu.Unlock()
+	for _, want := range []string{"/answerCallbackQuery", "/editMessageReplyMarkup", "Follow-up OK"} {
+		if !strings.Contains(joinedAfter, want) {
+			t.Fatalf("expected %q after sug callback, got:\n%s", want, joinedAfter)
+		}
+	}
+	llmMu.Lock()
+	if len(llmBodies) < 2 || !strings.Contains(llmBodies[1], "Check idle VPS") {
+		llmMu.Unlock()
+		t.Fatalf("expected follow-up LLM turn to contain 'Check idle VPS', got %v", llmBodies)
+	}
+	llmMu.Unlock()
+
+	// 4. Slash command with @bot suffix (/due@redteabot) executes cleanly
+	llmMu.Lock()
+	prevLLM := len(llmBodies)
+	llmMu.Unlock()
+	srv.handleTelegramUpdate(ctx, u.ID, tgSrv.Client(), tgSrv.URL, "tok", allowed, tgUpdate{
+		Message: &tgMessage{Chat: tgChat{ID: 1001}, Text: "/due@redteabot"},
+	}, "en")
+	llmMu.Lock()
+	if len(llmBodies) != prevLLM+1 || !strings.Contains(llmBodies[len(llmBodies)-1], "30 days") {
+		llmMu.Unlock()
+		t.Fatalf("expected /due@redteabot to trigger 30-day renewal prompt, got %v", llmBodies)
+	}
+	llmMu.Unlock()
+}
+
+func TestAssistantSuggestionsEndpoint(t *testing.T) {
+	srv, handler, adminCookie, _, bobCookie, _ := setupTwoUsersWithAI(t, func(_ int, _ string) string { return "{}" })
+	ctx := context.Background()
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	if admin == nil {
+		t.Fatal("missing admin")
+	}
+
+	dueSoon := time.Now().UTC().AddDate(0, 0, 5).Format("2006-01-02")
+	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
+		UserID:          admin.ID,
+		Name:            "Admin Secret VPS",
+		Vendor:          "Hetzner",
+		Category:        "vps",
+		Currency:        "EUR",
+		Amount:          5,
+		BillingCycle:    "monthly",
+		NextRenewalDate: dueSoon,
+		Status:          "active",
+	})
+	_ = srv.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID:    admin.ID,
+		Domain:    "admin-only.example",
+		Registrar: "Cloudflare",
+		ExpiresAt: dueSoon,
+	})
+
+	// zh starters & entities
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/llm/suggestions?lang=zh", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("suggestions zh failed: %d %s", w.Code, w.Body.String())
+	}
+	var zhResp struct {
+		Starters []string          `json:"starters"`
+		Entities []assistantEntity `json:"entities"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &zhResp); err != nil {
+		t.Fatalf("decode zh suggestions: %v", err)
+	}
+	if len(zhResp.Starters) != 4 {
+		t.Fatalf("expected 4 zh starters, got %d: %#v", len(zhResp.Starters), zhResp.Starters)
+	}
+	if !strings.Contains(w.Body.String(), "Admin Secret VPS") || !strings.Contains(w.Body.String(), `"name":"hetzner"`) || !strings.Contains(w.Body.String(), `"name":"cloudflare"`) || !strings.Contains(w.Body.String(), "admin-only.example") {
+		t.Fatalf("expected subscription, vendor, and domain in entities, got %s", w.Body.String())
+	}
+
+	// en starters
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/llm/suggestions?lang=en", nil)
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("suggestions en failed: %d %s", w.Code, w.Body.String())
+	}
+	var enResp struct {
+		Starters []string `json:"starters"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &enResp)
+	if len(enResp.Starters) != 4 || !strings.Contains(enResp.Starters[0], "30 days") {
+		t.Fatalf("expected localized upcoming-renewal starter first in en, got %#v", enResp.Starters)
+	}
+
+	// Cross-user isolation: bob must not see admin's assets
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/llm/suggestions?lang=en", nil)
+	req.AddCookie(bobCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("bob suggestions failed: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "Admin Secret VPS") || strings.Contains(w.Body.String(), "admin-only.example") {
+		t.Fatalf("cross-user leak in suggestions endpoint: %s", w.Body.String())
+	}
+}
+
+func TestMarkdownToTelegramHTML(t *testing.T) {
+	md := strings.Join([]string{
+		"## 未来 30 天到期",
+		"",
+		"| 到期日 | 项目 | 记录金额 | 自动续费 |",
+		"| --- | --- | --- | --- |",
+		"| 2026-12-31 | Claude Pro | 20 USD/月 | 是 |",
+		"| 2027-01-02 | GreenCloud Tokyo JP | 25 USD/年 | 否 |",
+		"",
+		"| 指标 | 值 |",
+		"| --- | --- |",
+		"| node_cpu_pct | `42%` |",
+		"",
+		"---",
+		"- **重点**: 检查 *vps_traffic_high* 与 ~~旧套餐~~",
+		"1. 打开 [官方文档](https://example.com/docs)",
+		"2. 忽略 [恶意](javascript:alert(1)) 与 <script>alert(1)</script>",
+		"> 引用说明",
+		"```go",
+		"x := a < b && c > d",
+		"```",
+	}, "\n")
+
+	got := markdownToTelegramHTML(md)
+	for _, want := range []string{
+		"<b>未来 30 天到期</b>",
+		"<b>到期日 · 项目 · 记录金额 · 自动续费</b>",
+		"• <b>2026-12-31</b> · Claude Pro · 20 USD/月 · 是",
+		"• <b>node_cpu_pct</b>: <code>42%</code>",
+		"────────",
+		"• <b>重点</b>: 检查 <i>vps_traffic_high</i> 与 <s>旧套餐</s>",
+		`1. 打开 <a href="https://example.com/docs">官方文档</a>`,
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+		"<blockquote>引用说明</blockquote>",
+		`<pre><code class="language-go">x := a &lt; b &amp;&amp; c &gt; d</code></pre>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in Telegram HTML, got:\n%s", want, got)
+		}
+	}
+	for _, forbid := range []string{"<script>", `href="javascript:`, "<i>cpu", "<i>traffic"} {
+		if strings.Contains(got, forbid) {
+			t.Fatalf("unexpected unsafe/mangled token %q in Telegram HTML:\n%s", forbid, got)
+		}
+	}
+
+	// Ensure formatTGFinalMessage still produces HTML even when thought is empty.
+	turn := &assistantTurnResponse{
+		AssistantTurnResult: &llm.AssistantTurnResult{
+			Answer: "**Summary**\n\n| A | B |\n|---|---|\n| 1 | 2 |",
+		},
+	}
+	htmlText, plainText := formatTGFinalMessage(turn, "", 0, "", false)
+	if !strings.Contains(htmlText, "<b>Summary</b>") || !strings.Contains(htmlText, "• <b>1</b>: 2") {
+		t.Fatalf("expected formatted HTML without thought, got html=%q plain=%q", htmlText, plainText)
+	}
+	if strings.Contains(htmlText, "blockquote expandable") {
+		t.Fatalf("did not expect reasoning blockquote when thought is empty: %q", htmlText)
+	}
+}

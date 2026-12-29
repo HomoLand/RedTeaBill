@@ -90,6 +90,7 @@ type Config struct {
 	Model                string          `json:"model"`
 	APIKey               string          `json:"api_key,omitempty"`
 	SourceID             string          `json:"source_id,omitempty"`
+	StreamEnabled        *bool           `json:"stream_enabled,omitempty"`
 	SupportsVision       bool            `json:"supports_vision"`
 	SmartEntryEnabled    bool            `json:"smart_entry_enabled"`
 	InsightsEnabled      bool            `json:"insights_enabled"`
@@ -149,6 +150,10 @@ func (c Config) IsReady() bool {
 	return c.Enabled && strings.TrimSpace(c.APIKey) != ""
 }
 
+func (c Config) IsStreamEnabled() bool {
+	return c.StreamEnabled == nil || *c.StreamEnabled
+}
+
 func (c Config) EffectiveInsightsScopes() InsightsScopes {
 	if c.InsightsScopes == nil {
 		return DefaultInsightsScopes()
@@ -172,10 +177,12 @@ func NormalizeInsightsSchedule(s string) string {
 
 func DefaultConfig() Config {
 	scopes := DefaultInsightsScopes()
+	streamEnabled := true
 	return Config{
 		Provider:             "openai",
 		BaseURL:              "https://api.openai.com/v1",
 		Model:                "gpt-4o-mini",
+		StreamEnabled:        &streamEnabled,
 		SupportsVision:       true,
 		SmartEntryEnabled:    true,
 		InsightsEnabled:      false,
@@ -457,8 +464,19 @@ func ParseSmartEntry(ctx context.Context, client *http.Client, cfg Config, rawTe
 }
 
 func completeText(ctx context.Context, client *http.Client, cfg Config, sysPrompt, rawText string, images []ImageInput) (string, error) {
+	obs := StreamObserverFromContext(ctx)
 	if client == nil {
-		client = &http.Client{Timeout: 55 * time.Second}
+		if obs != nil {
+			client = &http.Client{Timeout: 120 * time.Second}
+		} else {
+			client = &http.Client{Timeout: 55 * time.Second}
+		}
+	}
+	if obs != nil && cfg.IsStreamEnabled() {
+		if strings.EqualFold(cfg.Provider, "gemini") {
+			return callGeminiStream(ctx, client, cfg, sysPrompt, rawText, images, obs)
+		}
+		return callOpenAIStream(ctx, client, cfg, sysPrompt, rawText, images, obs)
 	}
 	if strings.EqualFold(cfg.Provider, "gemini") {
 		return callGeminiRaw(ctx, client, cfg, sysPrompt, rawText, images)
@@ -534,7 +552,9 @@ func callOpenAIRaw(ctx context.Context, client *http.Client, cfg Config, sysProm
 	var out struct {
 		Choices []struct {
 			Message struct {
-				Content json.RawMessage `json:"content"`
+				Content          json.RawMessage `json:"content"`
+				ReasoningContent string          `json:"reasoning_content"`
+				Reasoning        string          `json:"reasoning"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
@@ -544,7 +564,23 @@ func callOpenAIRaw(ctx context.Context, client *http.Client, cfg Config, sysProm
 	if len(out.Choices) == 0 {
 		return "", fmt.Errorf("LLM did not return message content")
 	}
-	text := extractOpenAIMessageText(out.Choices[0].Message.Content)
+	msg := out.Choices[0].Message
+	text := extractOpenAIMessageText(msg.Content)
+	if obs := StreamObserverFromContext(ctx); obs != nil {
+		if r := msg.ReasoningContent; r != "" {
+			obs(StreamEvent{Kind: "thought", Delta: r})
+		} else if r := msg.Reasoning; r != "" {
+			obs(StreamEvent{Kind: "thought", Delta: r})
+		}
+		splitter := newThinkTagSplitter(func(ev StreamEvent) {
+			if ev.Kind == "thought" {
+				obs(ev)
+			}
+		})
+		splitter.Feed(text)
+		splitter.Flush()
+		text = splitter.Output()
+	}
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("LLM did not return message content")
 	}
@@ -744,10 +780,17 @@ func callGeminiRaw(ctx context.Context, client *http.Client, cfg Config, sysProm
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return "", fmt.Errorf("decode gemini response: %w", err)
 	}
+	obs := StreamObserverFromContext(ctx)
 	for _, cand := range out.Candidates {
 		var b strings.Builder
 		for _, part := range cand.Content.Parts {
-			if !part.Thought && strings.TrimSpace(part.Text) != "" {
+			if part.Thought {
+				if obs != nil && part.Text != "" {
+					obs(StreamEvent{Kind: "thought", Delta: part.Text})
+				}
+				continue
+			}
+			if strings.TrimSpace(part.Text) != "" {
 				if b.Len() > 0 {
 					b.WriteByte('\n')
 				}
