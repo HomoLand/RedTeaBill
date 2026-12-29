@@ -33,13 +33,14 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 - **Multi-cloud balances, credits, and asset sync**
   Covers 12 cloud and edge providers, tracking cash balances, vouchers/credits, monthly spend, cloud domains, and prepaid instance billing cycles.
 - **VPS traffic and node usage**
-  Connects to VirtFusion and Virtualizor panels natively and pulls VPS cycle traffic plus CPU, memory, and disk utilization from read-only Prometheus. Supports both, outbound, inbound, and max-side billing modes, unlimited-traffic plans, and inline PromQL testing with live sample previews.
+  Connects to VirtFusion and Virtualizor panels natively and pulls VPS cycle traffic, utilization, and hardware specs from read-only Prometheus for cross-node cost comparisons. Supports both, outbound, inbound, and max-side billing modes, unlimited-traffic plans, and inline PromQL testing with live sample previews.
 - **AI assistant**
-  - **Smart Entry & screenshot vision**: Paste text or `Ctrl+V` receipts to parse multiple subscriptions, bills, and VPS traffic quotas at once.
-  - **Cost insights**: Run on demand or daily/weekly/monthly to flag idle nodes, overlapping plans, and unused credits using traffic and node metrics.
-  - **Periodic digest push**: Send concise weekly or monthly summaries via Telegram or Webhook.
-  - **Renewal advisor & ledger Q&A**: Check whether a subscription is worth renewing in the renew dialog or calendar, and ask natural-language questions from the top bar.
-  - **PromQL assist**: Generate one or multiple PromQL queries from plain language and apply/test them in place.
+  - **Smart Entry, bulk import & Drafts**: Parse text, `Ctrl+V` receipts, or bulk CSV/Markdown statements at once, and stage entries from AI, manual forms, Telegram, or MCP into the Drafts inbox for batch review.
+  - **Multi-turn AI console & What-If**: Natural-language ledger Q&A, buy-before-purchase simulations, and guided edits with diff confirmation before saving.
+  - **Cost insights, renewal advisor & alert attribution**: On-demand or scheduled optimization audits across traffic, node usage, and electricity; pre-renewal verdicts; concise root-cause notes on triggered alerts.
+  - **Periodic digest & Telegram Bot**: Scheduled weekly/monthly summaries plus bidirectional Telegram chat for Q&A, purchase checks, and screenshot billing with button confirmation.
+  - **PromQL & custom API assist**: Generate and test PromQL from plain language, and auto-map custom AI balance or usage APIs from sample JSON or OpenAPI specs.
+  - **Built-in MCP Server**: Connect external AI clients and agents to query your ledger or stage drafts.
 - **Domains, AI credits, and electricity**
   Registrar APIs (Spaceship, Dynadot, Sav, Cloudflare) plus zero-key RDAP expiry checks; OpenAI, OpenRouter, DeepSeek, SiliconFlow, and Moonshot/Kimi balances; flat, monthly tiered, and annual cumulative tiered electricity tariffs with last-known-good hold and static wattage fallback.
 - **Web-configured, single Go binary**
@@ -77,8 +78,8 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 | **Cloud** | AWS (free CloudWatch default, opt-in Cost Explorer & Route 53 Domains), GCP (BigQuery export & credits), Aliyun, Tencent, Huawei, **CTYun**, Azure, **Cloudflare** (paid subscriptions & Registrar domains), DigitalOcean, Vultr, Linode, Hetzner |
 | **VPS Panels** | **VirtFusion**, **Virtualizor** (monthly traffic, quotas, billing periods & optional instance sync) |
 | **Registrars & RDAP** | Spaceship, Dynadot, **Sav**, Cloudflare Registrar, zero-key universal RDAP |
-| **Model Providers** | **OpenAI** (usage-only or prepaid), OpenRouter, DeepSeek, SiliconFlow, Moonshot / Kimi, plus custom JSON balance endpoints |
-| **Power, Traffic & Alerts** | Read-only Prometheus (electricity, VPS traffic & node resources), Telegram Bot, generic Webhook (alert dedup + periodic digest) |
+| **Model Providers** | **OpenAI** (usage-only or prepaid), OpenRouter, DeepSeek, SiliconFlow, Moonshot / Kimi, plus custom balance and usage endpoints |
+| **Power, Traffic & Alerts** | Read-only Prometheus (electricity, VPS traffic, node resources & specs), Telegram Bot (alerts, digests & AI chat), Webhook, **MCP Server** |
 
 ## 🚀 Deployment
 
@@ -148,6 +149,7 @@ Metrics are split into two endpoints for multi-user isolation:
 
 - **System metrics (`GET /metrics`)**: Guarded by `METRICS_AUTH_MODE` (`none` or `bearer`). Exposes instance telemetry only — zero user billing, account, domain, or secret data.
 - **Per-user billing &amp; quota metrics (`GET /api/v1/metrics`)**: Strictly requires a Personal API Token (`Authorization: Bearer rtb_...` or `X-API-Key: rtb_...`). Session cookies and ForwardAuth headers return `401 Unauthorized`. Returns strictly the token owner's own metrics.
+- **MCP Server (`POST /api/v1/mcp`)**: Streamable HTTP endpoint accepting only Personal API Tokens (`rtb_...`), strictly isolated per user with read, draft-staging, and write tools. Copyable JSON client config is available under **Settings → Security**.
 - **SSO-only non-local accounts**: Accounts configured with `oidc` or `sso_header` authenticate exclusively via SSO and cannot set or sign in with a local password. Switching a local user to SSO clears their password hash and revokes active sessions.
 
 | Endpoint | Group | Labels | Description |

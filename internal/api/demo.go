@@ -353,7 +353,15 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		})
 	}
 
-	// 8. VPS Traffic Snapshots matching the 3 VPS subscriptions
+	// 8. VPS Traffic Snapshots matching the 3 VPS subscriptions + Prometheus node resource & capacity snapshots
+	f64 := func(v float64) *float64 { return &v }
+	promDemoCfg := promcol.DefaultConfig()
+	promDemoCfg.Enabled = true
+	promDemoCfg.URL = "http://127.0.0.1:19090"
+	promDemoCfg.AuthType = "none"
+	if promBytes, err := json.Marshal(promDemoCfg); err == nil {
+		_ = s.Store.SetUserSetting(ctx, uid, "prometheus_config", string(promBytes), false)
+	}
 	if len(vpsIDs) >= 3 {
 		ps, pe, _ := promcol.BillingCycleWindow(15, now)
 		_ = s.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
@@ -372,6 +380,20 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 			UsedGB: 492.0, QuotaGB: 2000.0, PercentUsed: 24.6,
 			PeriodStart: ps2.Format("2006-01-02"), PeriodEnd: pe2.Format("2006-01-02"), SyncedAt: nowStr,
 		})
+		s.saveNodeResourceSnapshots(ctx, uid, map[string]NodeResourceSnapshot{
+			vpsIDs[0]: {
+				Node: "jp-tyo-01", CPUAvg7dPct: f64(18.4), MemAvg7dPct: f64(41.2), DiskUsedPct: f64(32.5),
+				CPUCores: f64(2), MemTotalGB: f64(2.0), DiskTotalGB: f64(40.0), Status: "ok", SyncedAt: nowStr,
+			},
+			vpsIDs[1]: {
+				Node: "hk-edge-02", CPUAvg7dPct: f64(54.6), MemAvg7dPct: f64(61.8), DiskUsedPct: f64(48.2),
+				CPUCores: f64(4), MemTotalGB: f64(8.0), DiskTotalGB: f64(160.0), Status: "ok", SyncedAt: nowStr,
+			},
+			vpsIDs[2]: {
+				Node: "de-fsn-01", CPUAvg7dPct: f64(6.2), MemAvg7dPct: f64(22.4), DiskUsedPct: f64(71.3),
+				CPUCores: f64(4), MemTotalGB: f64(8.0), DiskTotalGB: f64(2048.0), Status: "ok", SyncedAt: nowStr,
+			},
+		})
 		_ = s.Store.ReplacePanelTrafficSnapshots(ctx, uid, vfID, []db.PanelTrafficSnapshot{
 			{
 				UserID: uid, SourceID: vfID, Provider: "virtfusion", AccountName: "Crunchbits · VirtFusion",
@@ -380,6 +402,28 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 				PeriodStart: ps2.Format("2006-01-02"), PeriodEnd: pe2.Format("2006-01-02"), SyncedAt: nowStr,
 			},
 		})
+	}
+
+	// 8b. Seed 3 pending EntryDraft items (Telegram / Bulk Import / MCP)
+	demoDrafts := []*db.EntryDraft{
+		{
+			UserID: uid, Source: "telegram", Status: "pending", Title: "RackNerd Los Angeles DC-02", Action: "create_subscription_and_bill",
+			PayloadJSON: `{"action":"create_subscription_and_bill","name":"RackNerd Los Angeles DC-02","category":"vps","vendor":"RackNerd","currency":"USD","amount":17.88,"paid_amount":17.88,"billing_cycle":"annual","paid_date":"` + day(0) + `","next_renewal_date":"` + day(365) + `"}`,
+			Note:        "Telegram 截图识别 · 待确认入账",
+		},
+		{
+			UserID: uid, Source: "import", Status: "pending", Title: "Cloudflare Registrar 续费账单", Action: "add_bill",
+			PayloadJSON: `{"action":"add_bill","name":"Cloudflare Registrar 续费账单","title":"Cloudflare Registrar 续费账单","category":"domain","vendor":"Cloudflare","currency":"USD","paid_amount":10.44,"paid_date":"` + day(-1) + `"}`,
+			Note:        "批量账单清洗 (alipay-2026-12.csv)",
+		},
+		{
+			UserID: uid, Source: "mcp", Status: "pending", Title: "Cursor Pro", Action: "create_subscription",
+			PayloadJSON: `{"action":"create_subscription","name":"Cursor Pro","category":"ai_member","vendor":"Cursor","currency":"USD","amount":20,"billing_cycle":"monthly","next_renewal_date":"` + day(30) + `"}`,
+			Note:        "由外部 Agent 通过 MCP 暂存",
+		},
+	}
+	for _, dr := range demoDrafts {
+		_ = s.Store.CreateEntryDraft(ctx, dr)
 	}
 
 	// 9. Historical 11 months of spend trend (plus current month rolled up live)
@@ -405,7 +449,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 	tgEnc, _ := s.Cipher.EncryptMap(map[string]string{"bot_token": "000000000:AAHdemoTokenOnlyForPreview"})
 	tgCh := &db.NotificationChannel{
 		UserID: uid, Name: "Homelab Telegram Bot (Demo)", Type: "telegram", Enabled: false,
-		ConfigJSON: `{"chat_id":"-1001234567890"}`, SecretsEnc: tgEnc,
+		ConfigJSON: `{"chat_id":"-1001234567890","bot_enabled":true}`, SecretsEnc: tgEnc,
 	}
 	_ = s.Store.CreateNotificationChannel(ctx, tgCh)
 	_ = s.Store.UpdateNotificationChannelTest(ctx, uid, tgCh.ID, "ok", "")
@@ -414,7 +458,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 	_ = s.Store.InsertAlertLog(ctx, &db.AlertLog{
 		UserID: uid, RuleType: "vps_traffic_high", EntityKey: "demo:jp-tyo-01", DedupDate: today,
 		Severity: "warning", Title: "VPS traffic high: jp-tyo-01 (88.4%)",
-		Message: "Node jp-tyo-01 used 884.0 / 1000.0 GB (88.4% >= 85%)",
+		Message: "Node jp-tyo-01 used 884.0 / 1000.0 GB (88.4% >= 85%)\n\nAI 归因：当前节点 CPU/内存负载平稳（18.4% / 41.2%），高流量主要来自出站转发；建议将部分流量切至 hk-edge-02（62.1%）以避免触发限速。",
 		ChannelID: tgCh.ID, Status: "sent",
 	})
 	_ = s.Store.InsertAlertLog(ctx, &db.AlertLog{
@@ -448,9 +492,10 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		DigestEnabled:        false,
 		DigestSchedule:       "monthly",
 		DigestLang:           "zh",
-		RenewalAdviceEnabled: true,
-		PromQLAssistEnabled:  true,
-		QAEnabled:            true,
+		RenewalAdviceEnabled:    true,
+		PromQLAssistEnabled:     true,
+		QAEnabled:               true,
+		AlertAttributionEnabled: true,
 	}
 	if llmBytes, err := json.Marshal(demoLLMCfg); err == nil {
 		_ = s.Store.SetUserSetting(ctx, uid, "llm_config", string(llmBytes), false)

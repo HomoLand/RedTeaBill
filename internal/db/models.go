@@ -269,3 +269,17 @@ type AlertLog struct {
 	ErrorText string `json:"error_text"`
 	CreatedAt string `json:"created_at"`
 }
+
+// EntryDraft stores a staged subscription/bill/update draft awaiting user review and apply.
+type EntryDraft struct {
+	ID          string `json:"id"`
+	UserID      string `json:"-"`
+	Source      string `json:"source"` // manual | smart_entry | import | ai_console | telegram | mcp
+	Status      string `json:"status"` // pending | applied | discarded
+	Title       string `json:"title"`
+	Action      string `json:"action"` // create_subscription | create_subscription_and_bill | add_bill | update_subscription
+	PayloadJSON string `json:"payload_json"`
+	Note        string `json:"note"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}

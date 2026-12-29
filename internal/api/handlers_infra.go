@@ -35,6 +35,9 @@ type vpsTrafficView struct {
 	CPUAvg7dPct       *float64 `json:"cpu_avg_7d_pct,omitempty"`
 	MemAvg7dPct       *float64 `json:"mem_avg_7d_pct,omitempty"`
 	DiskUsedPct       *float64 `json:"disk_used_pct,omitempty"`
+	CPUCores          *float64 `json:"cpu_cores,omitempty"`
+	MemTotalGB        *float64 `json:"mem_total_gb,omitempty"`
+	DiskTotalGB       *float64 `json:"disk_total_gb,omitempty"`
 	ResourcesStatus   string   `json:"resources_status,omitempty"` // ok | partial | no_data | error | unlinked | disabled
 	ResourcesSyncedAt string   `json:"resources_synced_at,omitempty"`
 }
@@ -46,6 +49,18 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 	promCfg := s.GetPrometheusConfig(ctx, userID)
 	promEnabled := promCfg.Enabled && strings.TrimSpace(promCfg.URL) != ""
 	nodeResSnaps := s.loadNodeResourceSnapshots(ctx, userID)
+	nodeResByName := make(map[string]NodeResourceSnapshot, len(nodeResSnaps))
+	for _, snap := range nodeResSnaps {
+		key := strings.ToLower(strings.TrimSpace(snap.Node))
+		if key == "" {
+			continue
+		}
+		if existing, ok := nodeResByName[key]; !ok ||
+			((existing.CPUAvg7dPct == nil && existing.MemAvg7dPct == nil && existing.DiskUsedPct == nil) &&
+				(snap.CPUAvg7dPct != nil || snap.MemAvg7dPct != nil || snap.DiskUsedPct != nil)) {
+			nodeResByName[key] = snap
+		}
+	}
 
 	attachResources := func(item *vpsTrafficView, linkedSub *db.Subscription) {
 		if !promEnabled {
@@ -56,11 +71,20 @@ func (s *Server) buildVPSTrafficViews(ctx context.Context, userID string, now ti
 		var hasRS bool
 		if linkedSub != nil {
 			rs, hasRS = nodeResSnaps[linkedSub.ID]
+			if (!hasRS || (rs.CPUAvg7dPct == nil && rs.MemAvg7dPct == nil && rs.DiskUsedPct == nil)) && strings.TrimSpace(linkedSub.EffectivePrometheusNode()) != "" {
+				if byName, ok := nodeResByName[strings.ToLower(strings.TrimSpace(linkedSub.EffectivePrometheusNode()))]; ok {
+					rs = byName
+					hasRS = true
+				}
+			}
 		}
 		if hasRS && (rs.CPUAvg7dPct != nil || rs.MemAvg7dPct != nil || rs.DiskUsedPct != nil) {
 			item.CPUAvg7dPct = rs.CPUAvg7dPct
 			item.MemAvg7dPct = rs.MemAvg7dPct
 			item.DiskUsedPct = rs.DiskUsedPct
+			item.CPUCores = rs.CPUCores
+			item.MemTotalGB = rs.MemTotalGB
+			item.DiskTotalGB = rs.DiskTotalGB
 			item.ResourcesStatus = rs.Status
 			item.ResourcesSyncedAt = rs.SyncedAt
 			return

@@ -101,7 +101,7 @@ export const App: React.FC = () => {
   const [infraTab, setInfraTab] = useState<InfraSection>('cloud')
   const [billIntent, setBillIntent] = useState<{ category: string; nonce: number } | null>(null)
   const [subsNavIntent, setSubsNavIntent] = useState<{
-    tab?: 'plans' | 'bills'
+    tab?: 'plans' | 'bills' | 'drafts'
     category?: string
     q?: string
     nonce: number
@@ -181,7 +181,14 @@ export const App: React.FC = () => {
 
   const handleQANavHint = useCallback((hint: QANavHint) => {
     if (hint.page === 'subscriptions') {
-      const tab = hint.sub_tab === 'bills' ? 'bills' : hint.sub_tab === 'plans' ? 'plans' : undefined
+      const tab =
+        hint.sub_tab === 'bills'
+          ? 'bills'
+          : hint.sub_tab === 'drafts'
+            ? 'drafts'
+            : hint.sub_tab === 'plans'
+              ? 'plans'
+              : undefined
       setSubsNavIntent({
         tab,
         category: hint.category || undefined,
@@ -335,8 +342,11 @@ export const App: React.FC = () => {
         <AIAskModal
           lang={lang}
           open={aiAskOpen}
+          visionEnabled={Boolean(auth.ai?.vision)}
           onClose={() => setAiAskOpen(false)}
           onNavigateHint={handleQANavHint}
+          onChanged={bumpRefresh}
+          onToast={showToast}
         />
       )}
 

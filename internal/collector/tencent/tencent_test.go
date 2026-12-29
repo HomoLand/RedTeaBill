@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -19,6 +20,7 @@ func TestTencentTC3SignAndCollect(t *testing.T) {
 		t.Fatalf("unexpected TC3 header: %s", req.Header.Get("Authorization"))
 	}
 
+	var mu sync.Mutex
 	var lhCalls int
 	var lhBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,9 +36,11 @@ func TestTencentTC3SignAndCollect(t *testing.T) {
 				{"BusinessCodeName":"COS","RealTotalCost":"11.50","VoucherPayAmount":"5.00"}
 			]}}`))
 		case "DescribeInstancesTrafficPackages":
-			lhCalls++
 			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			lhCalls++
 			lhBody = string(raw)
+			mu.Unlock()
 			// Return the same InstanceId across both regions to verify deduplication
 			_, _ = w.Write([]byte(`{"Response":{"InstanceTrafficPackageSet":[{"InstanceId":"ins-tx1","TrafficPackageSet":[
 				{"TrafficPackageTotal":107374182400,"TrafficPackageRemaining":53687091200,"TrafficUsed":53687091200,"StartTime":"2026-12-15 00:00:00","EndTime":"2027-01-14 23:59:59"}
@@ -60,8 +64,11 @@ func TestTencentTC3SignAndCollect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}
-	if lhCalls != 2 || !strings.Contains(lhBody, `"Limit":100`) {
-		t.Fatalf("expected 2 deduped region calls with Limit=100, got calls=%d body=%s", lhCalls, lhBody)
+	mu.Lock()
+	gotLHCalls, gotLHBody := lhCalls, lhBody
+	mu.Unlock()
+	if gotLHCalls != 2 || !strings.Contains(gotLHBody, `"Limit":100`) {
+		t.Fatalf("expected 2 deduped region calls with Limit=100, got calls=%d body=%s", gotLHCalls, gotLHBody)
 	}
 	if res.SkipTrafficReplace {
 		t.Fatalf("expected SkipTrafficReplace=false when Lighthouse succeeded")
@@ -87,6 +94,7 @@ func TestTencentTC3SignAndCollect(t *testing.T) {
 }
 
 func TestTencentClassificationAndAutoRegionDiscovery(t *testing.T) {
+	var mu sync.Mutex
 	var seenRegions []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -102,7 +110,10 @@ func TestTencentClassificationAndAutoRegionDiscovery(t *testing.T) {
 				{"InstanceId":"ins-isolated","InstanceName":"iso-cvm","ProductCode":"p_cvm","Status":"isolated","ExpireTime":"2027-06-01 00:00:00","Fee":88}
 			]}}`))
 		case "DescribeInstancesTrafficPackages":
-			seenRegions = append(seenRegions, r.Header.Get("X-TC-Region"))
+			reg := r.Header.Get("X-TC-Region")
+			mu.Lock()
+			seenRegions = append(seenRegions, reg)
+			mu.Unlock()
 			_, _ = w.Write([]byte(`{"Response":{"InstanceTrafficPackageSet":[{"InstanceId":"lhins-abc","TrafficPackageSet":[
 				{"TrafficPackageTotal":214748364800,"TrafficPackageRemaining":107374182400,"TrafficUsed":107374182400,"StartTime":"2026-12-05 00:00:00","EndTime":"2027-01-04 23:59:59"}
 			]}]}}`))
@@ -123,8 +134,11 @@ func TestTencentClassificationAndAutoRegionDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}
-	if len(seenRegions) != 1 || seenRegions[0] != "ap-guangzhou" {
-		t.Fatalf("expected auto-discovered ap-guangzhou, got %#v", seenRegions)
+	mu.Lock()
+	gotRegions := append([]string(nil), seenRegions...)
+	mu.Unlock()
+	if len(gotRegions) != 1 || gotRegions[0] != "ap-guangzhou" {
+		t.Fatalf("expected auto-discovered ap-guangzhou, got %#v", gotRegions)
 	}
 	if len(res.Subscriptions) != 2 {
 		t.Fatalf("expected 2 subscriptions (domain skipped), got %#v", res.Subscriptions)
@@ -176,6 +190,7 @@ func TestTencentLighthouseAllRegionsFailedSkipsReplace(t *testing.T) {
 }
 
 func TestTencentLighthouseUnlimitedRazorspeedAndRegionDiscovery(t *testing.T) {
+	var mu sync.Mutex
 	var tpRegions []string
 	var renewCalls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -187,8 +202,11 @@ func TestTencentLighthouseUnlimitedRazorspeedAndRegionDiscovery(t *testing.T) {
 		case "DescribeAccountBalance":
 			_, _ = w.Write([]byte(`{"Response":{"RealBalance":10000}}`))
 		case "DescribeRenewInstances":
+			mu.Lock()
 			renewCalls++
-			if renewCalls == 1 {
+			callNum := renewCalls
+			mu.Unlock()
+			if callNum == 1 {
 				_, _ = w.Write([]byte(`{"Response":{"NextToken":"page2","InstanceList":[
 					{"InstanceId":"lhins-razor1","InstanceName":"sh-锐驰","ProductCode":"p_lighthouse","RegionCode":"ap-others","ExpireTime":"2027-08-01 00:00:00","RenewFlag":"NOTIFY_AND_AUTO_RENEW","Fee":40,"RenewPeriod":1,"RenewPeriodUnit":"m"}
 				]}}`))
@@ -227,7 +245,9 @@ func TestTencentLighthouseUnlimitedRazorspeedAndRegionDiscovery(t *testing.T) {
 				t.Errorf("unexpected DescribeInstances region: %s", reg)
 			}
 		case "DescribeInstancesTrafficPackages":
+			mu.Lock()
 			tpRegions = append(tpRegions, reg)
+			mu.Unlock()
 			switch reg {
 			case "ap-shanghai":
 				// lhins-razor1 is intentionally omitted; lhins-razor2 has empty TrafficPackageSet; lhins-razor3 has 0 quota + 30 GiB used
@@ -263,12 +283,16 @@ func TestTencentLighthouseUnlimitedRazorspeedAndRegionDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}
-	if renewCalls != 2 {
-		t.Fatalf("expected 2 DescribeRenewInstances pages, got %d", renewCalls)
+	mu.Lock()
+	gotRenewCalls := renewCalls
+	gotTPRegions := append([]string(nil), tpRegions...)
+	mu.Unlock()
+	if gotRenewCalls != 2 {
+		t.Fatalf("expected 2 DescribeRenewInstances pages, got %d", gotRenewCalls)
 	}
-	for _, r := range tpRegions {
+	for _, r := range gotTPRegions {
 		if r == "ap-tokyo" || r == "ap-disabled" {
-			t.Fatalf("unexpected TrafficPackages call on region %s (all: %v)", r, tpRegions)
+			t.Fatalf("unexpected TrafficPackages call on region %s (all: %v)", r, gotTPRegions)
 		}
 	}
 	if math.Abs(res.Cloud.TrafficTotalGB-200) > 1e-6 || math.Abs(res.Cloud.TrafficRemainingGB-100) > 1e-6 {

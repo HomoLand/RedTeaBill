@@ -255,6 +255,7 @@ type Evaluator struct {
 	AccountingCurrency func(ctx context.Context, userID string) string
 	Budget             func(ctx context.Context, userID string) float64
 	TotalSpend         func(ctx context.Context, userID string) float64
+	AttributeAlert     func(ctx context.Context, userID string, alert AlertPayload) string
 }
 
 func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) (int, error) {
@@ -526,9 +527,11 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 	if err != nil {
 		return 0, err
 	}
-	dedupDate := now.UTC().Format("2006-01-02")
-	sentCount := 0
-
+	type preparedChannel struct {
+		ch       db.NotificationChannel
+		notifier Channel
+	}
+	prepared := make([]preparedChannel, 0, len(channels))
 	for _, ch := range channels {
 		if !ch.Enabled {
 			continue
@@ -543,12 +546,37 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 			slog.Warn("build notification channel failed", "user_id", userID, "channel_id", ch.ID, "err", err)
 			continue
 		}
-		for _, alert := range alerts {
-			dup, err := e.Store.HasAlertLogToday(ctx, userID, alert.RuleType, alert.EntityKey, dedupDate, ch.ID)
+		prepared = append(prepared, preparedChannel{ch: ch, notifier: notifier})
+	}
+	if len(prepared) == 0 {
+		return 0, nil
+	}
+
+	dedupDate := now.UTC().Format("2006-01-02")
+	sentCount := 0
+
+	for _, alert := range alerts {
+		var targets []preparedChannel
+		for _, pc := range prepared {
+			dup, err := e.Store.HasAlertLogToday(ctx, userID, alert.RuleType, alert.EntityKey, dedupDate, pc.ch.ID)
 			if err != nil || dup {
 				continue
 			}
-			sendErr := notifier.Send(ctx, alert)
+			targets = append(targets, pc)
+		}
+		if len(targets) == 0 {
+			continue
+		}
+		if e.AttributeAlert != nil && alert.RuleType != "sync_failure" {
+			attrCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			diag := strings.TrimSpace(e.AttributeAlert(attrCtx, userID, alert))
+			cancel()
+			if diag != "" {
+				alert.Message = alert.Message + "\n\n" + diag
+			}
+		}
+		for _, pc := range targets {
+			sendErr := pc.notifier.Send(ctx, alert)
 			status := "sent"
 			errTxt := ""
 			if sendErr != nil {
@@ -565,7 +593,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 				Severity:  alert.Severity,
 				Title:     alert.Title,
 				Message:   alert.Message,
-				ChannelID: ch.ID,
+				ChannelID: pc.ch.ID,
 				Status:    status,
 				ErrorText: errTxt,
 			})

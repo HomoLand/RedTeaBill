@@ -57,7 +57,9 @@ paths:
         "200":
           description: Prometheus text exposition format for the authenticated user
         "401":
-          description: Personal API Token required (WWW-Authenticate Bearer realm="user-metrics")
+          description: Personal API Token required
+        "405":
+          description: Method not allowed (Allow POST, DELETE) (WWW-Authenticate Bearer realm="user-metrics")
   /api/v1/auth/status:
     get:
       summary: Auth & first-run setup status (includes authenticated user's ai capability flags)
@@ -380,6 +382,106 @@ paths:
           description: Subscription not found
         "502":
           description: Upstream LLM failure
+  /api/v1/mcp:
+    post:
+      summary: Streamable HTTP MCP JSON-RPC 2.0 endpoint (requires Personal API Token)
+      responses:
+        "200":
+          description: JSON-RPC 2.0 response
+        "401":
+          description: Personal API Token required
+        "405":
+          description: Method not allowed (Allow POST, DELETE)
+  /api/v1/drafts:
+    get:
+      summary: List staged entry drafts
+      responses:
+        "200":
+          description: Drafts list and pending_count
+    post:
+      summary: Stage one or more entry drafts for human review
+      responses:
+        "201":
+          description: Created drafts
+  /api/v1/drafts/apply-batch:
+    post:
+      summary: Apply multiple pending drafts into subscriptions/bills (max 100 IDs)
+      responses:
+        "200":
+          description: Batch apply summary
+        "400":
+          description: Empty or oversized ID list
+  /api/v1/drafts/{id}:
+    put:
+      summary: Edit a staged entry draft
+      responses:
+        "200":
+          description: Updated draft
+    delete:
+      summary: Delete a staged entry draft
+      responses:
+        "200":
+          description: Deleted
+  /api/v1/drafts/{id}/apply:
+    post:
+      summary: Apply a pending draft into subscriptions/bills
+      responses:
+        "200":
+          description: Applied result
+  /api/v1/llm/import-parse:
+    post:
+      summary: Parse messy CSV/Markdown/statement text into entry drafts (max 64 KB)
+      responses:
+        "200":
+          description: Parsed entries and optional saved drafts
+        "400":
+          description: AI unconfigured, empty content, or content exceeds 64 KB
+  /api/v1/llm/adapt-api:
+    post:
+      summary: Infer custom_ai balance/usage dot-paths, headers, and scale divisor from sample JSON or OpenAPI schema (max 64 KB each)
+      responses:
+        "200":
+          description: Inferred custom_ai configuration
+        "400":
+          description: AI unconfigured, empty input, or payload exceeds 64 KB
+  /api/v1/llm/chat:
+    post:
+      summary: Multi-turn AI command console with auto-intent routing (qa, what_if, entry, mutate) and human-confirmed actions
+      responses:
+        "200":
+          description: Assistant turn response with optional what_if report or pending action_id/proposed_actions
+        "400":
+          description: Invalid/oversized message or session_id
+  /api/v1/llm/what-if:
+    post:
+      summary: Evaluate a prospective purchase against budget, existing assets, and RedTea bottles
+      responses:
+        "200":
+          description: WhatIfReport with deterministic budget impact
+        "400":
+          description: AI unconfigured, no scopes selected, or empty/oversized input
+  /api/v1/llm/actions/{id}/confirm:
+    post:
+      summary: Execute a pending assistant action batch after human confirmation
+      responses:
+        "200":
+          description: Execution summary
+        "400":
+          description: Malformed request body
+        "404":
+          description: Pending action not found or expired
+  /api/v1/llm/actions/{id}/draft:
+    post:
+      summary: Save pending assistant entry/update actions to the Drafts box
+      responses:
+        "200":
+          description: Saved drafts
+  /api/v1/llm/actions/{id}/cancel:
+    post:
+      summary: Cancel and discard a pending assistant action batch
+      responses:
+        "200":
+          description: Canceled
   /api/v1/llm/ask:
     post:
       summary: Answer a natural-language ledger question using strictly pre-aggregated exact figures

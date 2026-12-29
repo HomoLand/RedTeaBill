@@ -343,3 +343,58 @@ func TestRenderPromQLNodeEscaping(t *testing.T) {
 		t.Fatalf("unexpected escaped RenderVPSTrafficExpr: %q", got)
 	}
 }
+
+func TestQueryNodeResourcesWithConfigCapacity(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(q, "cap_empty"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+		case strings.Contains(q, "cap_cores"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1700000000,"4"]}]}}`))
+		case strings.Contains(q, "cap_mem"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1700000000,"15.63"]}]}}`))
+		case strings.Contains(q, "cap_disk"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1700000000,"2048.4"]}]}}`))
+		case strings.Contains(q, "u_cpu"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1700000000,"63.6"]}]}}`))
+		case strings.Contains(q, "u_mem"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1700000000,"62.77"]}]}}`))
+		case strings.Contains(q, "u_disk"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1700000000,"71.26"]}]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+		}
+	}))
+	defer srv.Close()
+
+	cli := &Client{Config: Config{URL: srv.URL}, HTTPClient: srv.Client()}
+	res := cli.QueryNodeResourcesWithConfig(context.Background(), "hoh.ap-east-1.edge", Config{
+		NodeCPUExpr:       "u_cpu",
+		NodeMemExpr:       "u_mem",
+		NodeDiskExpr:      "u_disk",
+		NodeCPUCoresExpr:  "cap_cores",
+		NodeMemTotalExpr:  "cap_mem",
+		NodeDiskTotalExpr: "cap_disk",
+	})
+	if res.Status() != "ok" {
+		t.Fatalf("expected status ok, got %s", res.Status())
+	}
+	if res.CPUCores == nil || *res.CPUCores != 4 || res.MemTotalGB == nil || *res.MemTotalGB != 15.6 || res.DiskTotalGB == nil || *res.DiskTotalGB != 2048.4 {
+		t.Fatalf("unexpected capacity specs: %#v", res)
+	}
+
+	// Missing/failed capacity queries must NOT degrade healthy utilization Status()
+	resEmpty := cli.QueryNodeResourcesWithConfig(context.Background(), "hoh.ap-east-1.edge", Config{
+		NodeCPUExpr:       "u_cpu",
+		NodeMemExpr:       "u_mem",
+		NodeDiskExpr:      "u_disk",
+		NodeCPUCoresExpr:  "cap_empty",
+		NodeMemTotalExpr:  "cap_empty",
+		NodeDiskTotalExpr: "cap_empty",
+	})
+	if resEmpty.Status() != "ok" || resEmpty.CPUCores != nil || resEmpty.MemTotalGB != nil || resEmpty.DiskTotalGB != nil {
+		t.Fatalf("expected ok status with nil specs, got %#v (%s)", resEmpty, resEmpty.Status())
+	}
+}

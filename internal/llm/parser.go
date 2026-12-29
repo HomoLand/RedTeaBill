@@ -99,9 +99,10 @@ type Config struct {
 	DigestEnabled        bool            `json:"digest_enabled"`
 	DigestSchedule       string          `json:"digest_schedule,omitempty"` // monthly | weekly
 	DigestLang           string          `json:"digest_lang,omitempty"`     // zh | en
-	RenewalAdviceEnabled bool            `json:"renewal_advice_enabled"`
-	PromQLAssistEnabled  bool            `json:"promql_assist_enabled"`
-	QAEnabled            bool            `json:"qa_enabled"`
+	RenewalAdviceEnabled    bool            `json:"renewal_advice_enabled"`
+	PromQLAssistEnabled     bool            `json:"promql_assist_enabled"`
+	QAEnabled               bool            `json:"qa_enabled"`
+	AlertAttributionEnabled bool            `json:"alert_attribution_enabled"`
 }
 
 func (c Config) IsReady() bool {
@@ -144,25 +145,31 @@ func DefaultConfig() Config {
 		DigestEnabled:        false,
 		DigestSchedule:       "monthly",
 		DigestLang:           "zh",
-		RenewalAdviceEnabled: true,
-		PromQLAssistEnabled:  true,
-		QAEnabled:            true,
+		RenewalAdviceEnabled:    true,
+		PromQLAssistEnabled:     true,
+		QAEnabled:               true,
+		AlertAttributionEnabled: true,
 	}
 }
 
 // ExistingSubscription carries strictly non-secret metadata for LLM match & routing.
 type ExistingSubscription struct {
-	ID              string  `json:"id"`
-	Name            string  `json:"name"`
-	Vendor          string  `json:"vendor,omitempty"`
-	Category        string  `json:"category,omitempty"`
-	Currency        string  `json:"currency,omitempty"`
-	Amount          float64 `json:"amount,omitempty"`
-	BillingCycle    string  `json:"billing_cycle,omitempty"`
-	NextRenewalDate string  `json:"next_renewal_date,omitempty"`
-	AutoRenew       bool    `json:"auto_renew"`
-	Status          string  `json:"status,omitempty"`
-	LinkedEntity    string  `json:"linked_entity,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Vendor            string   `json:"vendor,omitempty"`
+	Category          string   `json:"category,omitempty"`
+	Currency          string   `json:"currency,omitempty"`
+	Amount            float64  `json:"amount,omitempty"`
+	BillingCycle      string   `json:"billing_cycle,omitempty"`
+	CustomCycleMonths int      `json:"custom_cycle_months,omitempty"`
+	NextRenewalDate   string   `json:"next_renewal_date,omitempty"`
+	AutoRenew         bool     `json:"auto_renew"`
+	Status            string   `json:"status,omitempty"`
+	LinkedEntity      string   `json:"linked_entity,omitempty"`
+	Tags              []string `json:"tags,omitempty"`
+	TrafficQuotaGB    float64  `json:"traffic_quota_gb,omitempty"`
+	TrafficResetDay   int      `json:"traffic_reset_day,omitempty"`
+	TrafficMode       string   `json:"traffic_mode,omitempty"`
 }
 
 // ParsedSubscription represents a single structured entry parsed from the LLM's JSON response.
@@ -1518,6 +1525,14 @@ func looksLikePaymentText(rawText string) bool {
 
 func round2(v float64) float64 {
 	return math.Round(v*100) / 100
+}
+
+// NormalizeParsedItem normalizes a ParsedSubscription using the shared parser rules.
+func NormalizeParsedItem(p *ParsedSubscription) {
+	if p == nil {
+		return
+	}
+	normalizeParsed(p)
 }
 
 func normalizeParsed(p *ParsedSubscription) {

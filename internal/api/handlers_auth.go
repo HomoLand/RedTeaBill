@@ -40,14 +40,17 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		cfg := s.GetLLMConfig(ctx, user.ID)
 		ready := cfg.IsReady()
 		aiCaps = map[string]bool{
-			"ready":          ready,
-			"smart_entry":    ready && cfg.SmartEntryEnabled,
-			"vision":         ready && cfg.SmartEntryEnabled && cfg.SupportsVision,
-			"insights":       ready && cfg.InsightsEnabled,
-			"digest":         ready && cfg.DigestEnabled,
-			"renewal_advice": ready && cfg.RenewalAdviceEnabled,
-			"promql_assist":  ready && cfg.PromQLAssistEnabled,
-			"qa":             ready && cfg.QAEnabled,
+			"ready":             ready,
+			"smart_entry":       ready && cfg.SmartEntryEnabled,
+			"vision":            ready && cfg.SmartEntryEnabled && cfg.SupportsVision,
+			"insights":          ready && cfg.InsightsEnabled,
+			"digest":            ready && cfg.DigestEnabled,
+			"renewal_advice":    ready && cfg.RenewalAdviceEnabled,
+			"promql_assist":     ready && cfg.PromQLAssistEnabled,
+			"qa":                ready && cfg.QAEnabled,
+			"assistant":         ready && cfg.QAEnabled,
+			"what_if":           ready,
+			"alert_attribution": ready && cfg.AlertAttributionEnabled,
 		}
 	}
 	resp := map[string]any{

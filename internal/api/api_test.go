@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,6 +77,7 @@ func newTestServer(t *testing.T) (*Server, http.Handler) {
 	reg.Register(ai.NewCustomAI())
 
 	srv := NewServer(store, cipher, fx, authSvc, reg, rdap, "CNY")
+	t.Cleanup(srv.WaitBackground)
 	return srv, srv.NewRouter()
 }
 
@@ -3533,9 +3536,12 @@ func TestPrometheusNodeDecoupledFromLinkedEntity(t *testing.T) {
 	cookie := sw.Result().Cookies()[0]
 	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
 
+	var queriesMu sync.Mutex
 	var queries []string
 	mockProm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queriesMu.Lock()
 		queries = append(queries, r.URL.Query().Get("query"))
+		queriesMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		// 10 GiB
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"10737418240"]}]}}`))
@@ -3571,10 +3577,13 @@ func TestPrometheusNodeDecoupledFromLinkedEntity(t *testing.T) {
 	if err := srv.SyncPrometheus(ctx, admin.ID); err != nil {
 		t.Fatalf("SyncPrometheus: %v", err)
 	}
-	if len(queries) != 5 {
-		t.Fatalf("expected 5 PromQL queries (tx+rx+cpu+mem+disk), got %d: %v", len(queries), queries)
+	queriesMu.Lock()
+	gotQueries := append([]string(nil), queries...)
+	queriesMu.Unlock()
+	if len(gotQueries) != 8 {
+		t.Fatalf("expected 8 PromQL queries (tx+rx+cpu+mem+disk+cpu_cores+mem_total+disk_total), got %d: %v", len(gotQueries), gotQueries)
 	}
-	for _, q := range queries {
+	for _, q := range gotQueries {
 		if !strings.Contains(q, "sh-ecs-01") || strings.Contains(q, "i-bp1ecs123") {
 			t.Fatalf("expected PromQL to use prometheus_node sh-ecs-01, got: %s", q)
 		}
@@ -4537,18 +4546,26 @@ func TestLLMCostInsightsScopeFiltering(t *testing.T) {
 	srv, handler := newTestServer(t)
 	ctx := context.Background()
 
-	promQueries := 0
+	var promQueries atomic.Int64
 	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		promQueries++
+		promQueries.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"25.0"]}]}}`))
 	}))
 	defer promSrv.Close()
 
+	var seenMu sync.Mutex
 	var seenBody string
+	getSeenBody := func() string {
+		seenMu.Lock()
+		defer seenMu.Unlock()
+		return seenBody
+	}
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
+		seenMu.Lock()
 		seenBody = string(raw)
+		seenMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		content := "```json\n" + `{"summary":"Scoped analysis.","health_score":85,"potential_monthly_saving":0,"recommendations":[]}` + "\n```"
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -4624,7 +4641,7 @@ func TestLLMCostInsightsScopeFiltering(t *testing.T) {
 				Content string `json:"content"`
 			} `json:"messages"`
 		}
-		if err := json.Unmarshal([]byte(seenBody), &llmReq); err != nil {
+		if err := json.Unmarshal([]byte(getSeenBody()), &llmReq); err != nil {
 			t.Fatalf("unmarshal llm req: %v", err)
 		}
 		var userMsg string
@@ -4662,8 +4679,9 @@ func TestLLMCostInsightsScopeFiltering(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST insights (vps-only) failed: %d %s", w.Code, w.Body.String())
 	}
+	body1 := getSeenBody()
 	for _, excluded := range []string{"SecretSaaSPlan", "SecretCloudAcct", "SecretAIAcct", "homelab_power"} {
-		if strings.Contains(seenBody, excluded) {
+		if strings.Contains(body1, excluded) {
 			t.Fatalf("vps-only insights leaked excluded data %q", excluded)
 		}
 	}
@@ -4676,7 +4694,7 @@ func TestLLMCostInsightsScopeFiltering(t *testing.T) {
 	}
 
 	// 3. Subscriptions + AI only: NO VPS/cloud/electricity and ZERO Prometheus queries
-	promQueries = 0
+	promQueries.Store(0)
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(fmt.Sprintf(
 		`{"enabled":true,"provider":"openai","base_url":%q,"model":"mock-gpt","insights_enabled":true,"insights_scopes":{"subscriptions":true,"vps":false,"cloud":false,"ai":true,"electricity":false}}`,
@@ -4694,10 +4712,11 @@ func TestLLMCostInsightsScopeFiltering(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST insights (subs+ai) failed: %d %s", w.Code, w.Body.String())
 	}
-	if promQueries != 0 {
-		t.Fatalf("expected 0 Prometheus queries when vps scope disabled, got %d", promQueries)
+	if gotProm := promQueries.Load(); gotProm != 0 {
+		t.Fatalf("expected 0 Prometheus queries when vps scope disabled, got %d", gotProm)
 	}
-	if strings.Contains(seenBody, "SecretCloudAcct") || strings.Contains(seenBody, "cpu_avg_7d_pct") {
+	body2 := getSeenBody()
+	if strings.Contains(body2, "SecretCloudAcct") || strings.Contains(body2, "cpu_avg_7d_pct") {
 		t.Fatalf("subs+ai insights leaked cloud or Prometheus node metrics")
 	}
 	snap2 := parseSnap()
@@ -5145,17 +5164,20 @@ func TestScheduledCostInsightsPeriodAndBackoff(t *testing.T) {
 		t.Fatalf("get admin failed: %v", err)
 	}
 
-	failLLM := false
-	llmCalls := 0
+	var failLLM atomic.Bool
+	var llmCalls atomic.Int64
+	var llmMu sync.Mutex
 	var lastPrompt string
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		llmCalls++
-		if failLLM {
+		llmCalls.Add(1)
+		if failLLM.Load() {
 			http.Error(w, "upstream failure", http.StatusInternalServerError)
 			return
 		}
 		raw, _ := io.ReadAll(r.Body)
+		llmMu.Lock()
 		lastPrompt = string(raw)
+		llmMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{
@@ -5199,8 +5221,11 @@ func TestScheduledCostInsightsPeriodAndBackoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunScheduledCostInsights weekly failed: %v", err)
 	}
-	if report.Language != "en" || llmCalls != 1 || !strings.Contains(lastPrompt, "English") {
-		t.Fatalf("expected English report on first scheduled run, report=%+v calls=%d", report, llmCalls)
+	llmMu.Lock()
+	gotLastPrompt := lastPrompt
+	llmMu.Unlock()
+	if report.Language != "en" || llmCalls.Load() != 1 || !strings.Contains(gotLastPrompt, "English") {
+		t.Fatalf("expected English report on first scheduled run, report=%+v calls=%d", report, llmCalls.Load())
 	}
 	if srv.isInsightsDue(ctx, admin.ID, cfg, now.Add(48*time.Hour)) {
 		t.Fatalf("expected isInsightsDue=false within same ISO week")
@@ -5228,7 +5253,7 @@ func TestScheduledCostInsightsPeriodAndBackoff(t *testing.T) {
 	}
 
 	// 4. Upstream error triggers 1-hour retry backoff; saving settings clears backoff
-	failLLM = true
+	failLLM.Store(true)
 	nextWeek := now.Add(7 * 24 * time.Hour)
 	if _, err := srv.RunScheduledCostInsights(ctx, admin.ID, cfg, nextWeek); err == nil {
 		t.Fatalf("expected error on upstream 500")
@@ -5271,23 +5296,27 @@ func TestPrometheusQueryTestAllGoals(t *testing.T) {
 		return w
 	}
 
+	var promMu sync.Mutex
 	var lastQuery string
-	emptyMode := false
+	var emptyMode atomic.Bool
 	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lastQuery = r.URL.Query().Get("query")
+		q := r.URL.Query().Get("query")
+		promMu.Lock()
+		lastQuery = q
+		promMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if emptyMode {
+		if emptyMode.Load() {
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
 			return
 		}
 		switch {
-		case strings.Contains(lastQuery, "ha_energy"):
+		case strings.Contains(q, "ha_energy"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"200.5"]}]}}`))
-		case strings.Contains(lastQuery, "sgcc_year"):
+		case strings.Contains(q, "sgcc_year"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"scalar","result":[1735000000,"3210.4"]}}`))
-		case strings.Contains(lastQuery, "tx_bytes"):
+		case strings.Contains(q, "tx_bytes"):
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"10737418240"]}]}}`))
-		case strings.Contains(lastQuery, "cpu_usage"):
+		case strings.Contains(q, "cpu_usage"):
 			// Deliberately > 100 to verify no clamping on query-test
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"123.45"]}]}}`))
 		default:
@@ -5357,8 +5386,11 @@ func TestPrometheusQueryTestAllGoals(t *testing.T) {
 		TestedWindow string  `json:"tested_window"`
 	}
 	_ = json.Unmarshal(doReq(http.MethodPost, "/api/v1/settings/prometheus/query-test", `{"goal":"vps_tx","expr":"tx_bytes{instance=~\"{{node}}.*\"}[{{window}}]"}`).Body.Bytes(), &rTX)
-	if !rTX.OK || !rTX.HasSample || rTX.TestedNode != "jp-tyo-01" || rTX.TestedWindow != "30d" || math.Abs(rTX.SampleGB-10.0) > 0.01 || !strings.Contains(lastQuery, "jp-tyo-01") || !strings.Contains(lastQuery, "[30d]") {
-		t.Fatalf("unexpected vps_tx response: %+v lastQuery=%q", rTX, lastQuery)
+	promMu.Lock()
+	gotLastQuery := lastQuery
+	promMu.Unlock()
+	if !rTX.OK || !rTX.HasSample || rTX.TestedNode != "jp-tyo-01" || rTX.TestedWindow != "30d" || math.Abs(rTX.SampleGB-10.0) > 0.01 || !strings.Contains(gotLastQuery, "jp-tyo-01") || !strings.Contains(gotLastQuery, "[30d]") {
+		t.Fatalf("unexpected vps_tx response: %+v lastQuery=%q", rTX, gotLastQuery)
 	}
 
 	// 4. node_cpu uses explicit node override and stays unclamped
@@ -5374,7 +5406,7 @@ func TestPrometheusQueryTestAllGoals(t *testing.T) {
 	}
 
 	// 5. Empty vector returns ok=true, has_sample=false
-	emptyMode = true
+	emptyMode.Store(true)
 	var rEmpty struct {
 		OK        bool `json:"ok"`
 		HasSample bool `json:"has_sample"`
@@ -5431,10 +5463,11 @@ func TestAIHardeningScopesBoundsRedactionAndBackoff(t *testing.T) {
 	}
 	u, _ := srv2.Store.GetUserByUsername(ctx, "admin")
 
-	failLLM := false
+	var failLLM atomic.Bool
+	var llmMu sync.Mutex
 	var lastPromQLUser string
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if failLLM {
+		if failLLM.Load() {
 			http.Error(w, "upstream down", http.StatusBadGateway)
 			return
 		}
@@ -5455,7 +5488,9 @@ func TestAIHardeningScopesBoundsRedactionAndBackoff(t *testing.T) {
 		}
 		var out string
 		if strings.Contains(sys, "PromQL expert") {
+			llmMu.Lock()
 			lastPromQLUser = user
+			llmMu.Unlock()
 			out = "```json\n{\"items\":[{\"goal\":\"power_30d\",\"expr\":\"sum(increase(ha_kwh[30d]))\",\"explanation\":\"ok\"}]}\n```"
 		} else {
 			out = "```json\n{\"title\":\"Digest\",\"body\":\"- OK\",\"severity\":\"info\"}\n```"
@@ -5486,8 +5521,11 @@ func TestAIHardeningScopesBoundsRedactionAndBackoff(t *testing.T) {
 	if pqRR.Code != http.StatusOK {
 		t.Fatalf("promql assist failed: %d %s", pqRR.Code, pqRR.Body.String())
 	}
-	if strings.Contains(lastPromQLUser, "prom-super-secret-token") || !strings.Contains(lastPromQLUser, "[REDACTED]") || strings.Contains(lastPromQLUser, "bogus_key") || !strings.Contains(lastPromQLUser, `ha_kwh{token=\"[REDACTED]\"}`) {
-		t.Fatalf("expected prom secret redacted in last_error and current_exprs and bogus_key dropped, got: %s", lastPromQLUser)
+	llmMu.Lock()
+	gotPromQLUser := lastPromQLUser
+	llmMu.Unlock()
+	if strings.Contains(gotPromQLUser, "prom-super-secret-token") || !strings.Contains(gotPromQLUser, "[REDACTED]") || strings.Contains(gotPromQLUser, "bogus_key") || !strings.Contains(gotPromQLUser, `ha_kwh{token=\"[REDACTED]\"}`) {
+		t.Fatalf("expected prom secret redacted in last_error and current_exprs and bogus_key dropped, got: %s", gotPromQLUser)
 	}
 
 	// 3. buildLedgerQAContext with subscriptions=false & electricity=true populates BOTH YTD and PrevYear
@@ -5539,7 +5577,7 @@ func TestAIHardeningScopesBoundsRedactionAndBackoff(t *testing.T) {
 		t.Fatalf("set digest cfg failed: %v", err)
 	}
 	monday := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
-	failLLM = true
+	failLLM.Store(true)
 	if _, _, err := srv2.SendAIDigest(ctx, u.ID, monday, false); err == nil {
 		t.Fatalf("expected scheduled digest failure on 502")
 	}
@@ -5549,7 +5587,7 @@ func TestAIHardeningScopesBoundsRedactionAndBackoff(t *testing.T) {
 	if !srv2.isDigestDue(ctx, u.ID, "weekly", monday.Add(61*time.Minute)) {
 		t.Fatalf("expected isDigestDue=true after 1h retry backoff expires")
 	}
-	failLLM = false
+	failLLM.Store(false)
 	if _, sent, err := srv2.SendAIDigest(ctx, u.ID, monday.Add(61*time.Minute), false); err != nil || sent != 1 {
 		t.Fatalf("expected scheduled digest success after backoff, sent=%d err=%v", sent, err)
 	}
@@ -5557,6 +5595,188 @@ func TestAIHardeningScopesBoundsRedactionAndBackoff(t *testing.T) {
 		t.Fatalf("expected isDigestDue=false after digest sent in same ISO week")
 	}
 	_ = handler
+}
+
+func TestEnrichedLLMContextsAndElectricityTiers(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	wSetup := httptest.NewRecorder()
+	handler.ServeHTTP(wSetup, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"strongpassword123","base_currency":"CNY"}`)))
+	if wSetup.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", wSetup.Code, wSetup.Body.String())
+	}
+	cookies := wSetup.Result().Cookies()
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	// Annual tiered electricity with unsorted tiers + baseline + historical bills
+	if rr := doReq(http.MethodPut, "/api/v1/settings/electricity", `{"mode":"tiered","tier_cycle":"annual","currency":"CNY","tiers":[{"up_to_kwh":0,"rate":0.9},{"up_to_kwh":5000,"rate":0.65},{"up_to_kwh":2000,"rate":0.6}],"ytd_base_kwh":4200,"ytd_base_year":2026,"ytd_base_month":10}`); rr.Code != http.StatusOK {
+		t.Fatalf("save electricity failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/settings/power-source", `{"mode":"static","static_watts":500}`); rr.Code != http.StatusOK {
+		t.Fatalf("save power source failed: %d %s", rr.Code, rr.Body.String())
+	}
+	// Nov 2026 bill (300 kWh) -> priorYTD = 4200 + 300 = 4500; static 500W = 360 kWh -> total 4860, remaining to 5000 = 140 @ next rate 0.9
+	_ = srv.Store.CreateBill(ctx, &db.Bill{UserID: admin.ID, Title: "Nov Power", Vendor: "State Grid", Category: "electricity", PaidDate: "2026-11-15", PeriodStart: "2026-11-01", PeriodEnd: "2026-11-30", PaidAmount: 195, ListAmount: 195, BaseAmount: 195, BaseCurrency: "CNY", FXRate: 1, Currency: "CNY", UsageKWh: 300})
+	_ = srv.Store.CreateBill(ctx, &db.Bill{UserID: admin.ID, Title: "2025 Dec Power", Vendor: "State Grid", Category: "electricity", PaidDate: "2025-12-15", PaidAmount: 210, ListAmount: 210, BaseAmount: 210, BaseCurrency: "CNY", FXRate: 1, Currency: "CNY", UsageKWh: 350})
+
+	// VPS with tags, traffic, promo cliff bill, and private fields that must NOT leak
+	vpsSub := &db.Subscription{
+		UserID: admin.ID, Name: "Tokyo Relay", Category: "vps", Vendor: "dmit",
+		Currency: "USD", Amount: 20, BillingCycle: "monthly", Status: "active",
+		NextRenewalDate: "2027-01-15", Tags: []string{"proxy", "edge"},
+		TrafficQuotaGB: 1000, TrafficResetDay: 5, TrafficMode: "both",
+		LinkedEntity: "secret-vps-uuid", PrometheusNode: "priv-node-10-0-0-5",
+		Notes: "SECRET-VPS-NOTE", ExternalRef: "source:priv-src:vf:9",
+	}
+	_ = srv.Store.CreateSubscription(ctx, vpsSub)
+	_ = srv.Store.InsertVPSTrafficSnapshot(ctx, &db.VPSTrafficSnapshot{
+		UserID: admin.ID, SubscriptionID: vpsSub.ID, NodeName: "priv-node-10-0-0-5",
+		UsedGB: 180, QuotaGB: 1000, PercentUsed: 18, PeriodStart: "2026-12-05", PeriodEnd: "2027-01-04",
+		SyncedAt: "2026-12-28T00:00:00Z",
+	})
+	_ = srv.Store.CreateBill(ctx, &db.Bill{
+		UserID: admin.ID, SubscriptionID: vpsSub.ID, Title: "Tokyo Relay Promo", Vendor: "dmit",
+		Category: "vps", PaidDate: "2026-12-15", PeriodStart: "2026-12-15", PeriodEnd: "2027-01-15",
+		ListAmount: 20, DiscountAmount: 10, PaidAmount: 10, Currency: "USD",
+		BaseAmount: 72, BaseCurrency: "CNY", FXRate: 7.2, PromoNote: "HALF50", Notes: "SECRET-BILL-NOTE",
+	})
+	// Peer VPS & domain with EPP status
+	_ = srv.Store.CreateSubscription(ctx, &db.Subscription{
+		UserID: admin.ID, Name: "Backup EU", Category: "vps", Vendor: "hetzner",
+		Currency: "EUR", Amount: 5, BillingCycle: "monthly", Status: "active", Tags: []string{"backup"},
+	})
+	domSub := &db.Subscription{
+		UserID: admin.ID, Name: "tea.example", Category: "domain", Vendor: "spaceship",
+		Currency: "USD", Amount: 10, BillingCycle: "annual", Status: "active",
+		LinkedEntity: "tea.example", NextRenewalDate: "2027-06-01",
+	}
+	_ = srv.Store.CreateSubscription(ctx, domSub)
+	_ = srv.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID: admin.ID, Domain: "tea.example", Registrar: "spaceship", ExpiresAt: "2027-06-01T00:00:00Z",
+		AutoRenew: true, SourceType: "spaceship", StatusJSON: `["clientTransferProhibited"]`, SyncedAt: "2026-12-28T00:00:00Z",
+	})
+
+	// Cloud snapshot (balance_supported=false + private account_id that must NOT leak) & AI snapshot (usage_only=true)
+	_ = srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID: admin.ID, SourceID: "ct-1", Provider: "ctyun", AccountName: "CTYun Main",
+		Balance: 0, CreditsApplied: 15, MTDSpend: 80, Currency: "CNY",
+		ServicesJSON: `[{"service":"ECS","amount":80,"currency":"CNY"}]`,
+		ExtraJSON:    `{"balance_supported":false,"account_id":"SECRET_ACCT_ID_777"}`,
+		SyncedAt:     "2026-12-28T00:00:00Z",
+	})
+	_ = srv.Store.InsertAICreditSnapshot(ctx, &db.AICreditSnapshot{
+		UserID: admin.ID, SourceID: "oa-1", Provider: "openai", AccountName: "OpenAI Org",
+		RemainingBalance: 0, TotalUsage: 18.6, Currency: "USD",
+		ExtraJSON: `{"usage_only":true}`, SyncedAt: "2026-12-28T00:00:00Z",
+	})
+
+	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+
+	// 1. Electricity-only InsightsSnapshot includes full tier definitions, breakdown, and historical bills
+	elecSnap := srv.buildInsightsSnapshot(ctx, admin.ID, now, llm.InsightsScopes{Electricity: true})
+	if elecSnap.Electricity == nil || elecSnap.Electricity.TariffMode != "tiered" || elecSnap.Electricity.TierCycle != "annual" || elecSnap.Electricity.PowerSourceMode != "static" {
+		t.Fatalf("missing electricity tariff metadata: %+v", elecSnap.Electricity)
+	}
+	if len(elecSnap.Electricity.Tiers) != 3 || elecSnap.Electricity.Tiers[0].UpToKWh != 2000 || elecSnap.Electricity.Tiers[1].UpToKWh != 5000 || elecSnap.Electricity.Tiers[2].UpToKWh != 0 {
+		t.Fatalf("expected sorted tiers [2000,5000,0], got %+v", elecSnap.Electricity.Tiers)
+	}
+	if math.Abs(elecSnap.Electricity.PriorYTDKWh-4500) > 0.01 || math.Abs(elecSnap.Electricity.CurrentYTDTotalKWh-4860) > 0.01 || math.Abs(elecSnap.Electricity.RemainingToNextTierKWh-140) > 0.01 || elecSnap.Electricity.NextTierRate != 0.9 {
+		t.Fatalf("unexpected annual tier proximity math: %+v", elecSnap.Electricity)
+	}
+	if len(elecSnap.Electricity.CurrentBreakdown) != 1 || math.Abs(elecSnap.Electricity.YTDUsageKWh-300) > 0.01 || math.Abs(elecSnap.Electricity.PrevYearUsageKWh-350) > 0.01 || len(elecSnap.Electricity.RecentBills) != 2 {
+		t.Fatalf("unexpected electricity breakdown/history: %+v", elecSnap.Electricity)
+	}
+
+	// 2. Full InsightsSnapshot populates enriched fields and leaks ZERO secrets/internal fields
+	fullSnap := srv.buildInsightsSnapshot(ctx, admin.ID, now, llm.DefaultInsightsScopes())
+	rawFull, _ := json.Marshal(fullSnap)
+	fullStr := string(rawFull)
+	for _, secret := range []string{"secret-vps-uuid", "priv-node-10-0-0-5", "SECRET-VPS-NOTE", "SECRET-BILL-NOTE", "source:priv-src", "SECRET_ACCT_ID_777", vpsSub.ID} {
+		if strings.Contains(fullStr, secret) {
+			t.Fatalf("full InsightsSnapshot leaked sensitive value %q", secret)
+		}
+	}
+	if len(fullSnap.VPSTraffic) != 1 || fullSnap.VPSTraffic[0].PeriodStart == "" || len(fullSnap.VPSTraffic[0].Tags) != 2 {
+		t.Fatalf("expected VPS cycle window and tags, got %+v", fullSnap.VPSTraffic)
+	}
+	if len(fullSnap.Domains) != 1 || len(fullSnap.Domains[0].Status) != 1 || len(fullSnap.RecentBills) != 1 {
+		t.Fatalf("expected enriched domains and recent_bills, got doms=%+v bills=%+v", fullSnap.Domains, fullSnap.RecentBills)
+	}
+	var foundPromoSub bool
+	for _, sItem := range fullSnap.Subscriptions {
+		if sItem.Name == "Tokyo Relay" && sItem.DiscountedActive && sItem.LastPromoNote == "HALF50" && sItem.RegularMonthlyCost > sItem.MonthlyCost {
+			foundPromoSub = true
+		}
+	}
+	if !foundPromoSub {
+		t.Fatalf("expected promo cliff metadata on Tokyo Relay, got %+v", fullSnap.Subscriptions)
+	}
+	if len(fullSnap.CloudAccounts) != 1 || fullSnap.CloudAccounts[0].BalanceSupported == nil || *fullSnap.CloudAccounts[0].BalanceSupported || fullSnap.CloudAccounts[0].CreditsApplied != 15 {
+		t.Fatalf("expected enriched cloud account metadata, got %+v", fullSnap.CloudAccounts)
+	}
+	if len(fullSnap.AIAccounts) != 1 || !fullSnap.AIAccounts[0].UsageOnly {
+		t.Fatalf("expected usage_only=true on OpenAI account, got %+v", fullSnap.AIAccounts)
+	}
+
+	// 3. Q&A context mirrors enriched electricity tiers & history
+	qaCtx := srv.buildLedgerQAContext(ctx, admin.ID, now, llm.InsightsScopes{Electricity: true})
+	if qaCtx.Electricity == nil || len(qaCtx.Electricity.Tiers) != 3 || len(qaCtx.Electricity.RecentBills) != 2 || math.Abs(qaCtx.Electricity.RemainingToNextTierKWh-140) > 0.01 {
+		t.Fatalf("expected enriched electricity in QA context, got %+v", qaCtx.Electricity)
+	}
+
+	// 4. Renewal advisor endpoint sends enriched native_currency, peers_same_category, domain_info without leaking secrets
+	var renewalMu sync.Mutex
+	var lastRenewalReq string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		renewalMu.Lock()
+		lastRenewalReq = string(raw)
+		renewalMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": "```json\n{\"verdict\":\"review\",\"headline\":\"Promo cliff\",\"summary\":\"Verify renewal price\",\"reasons\":[\"HALF50\"],\"suggested_action\":\"Check coupon\",\"estimated_annual_saving\":120}\n```"}}},
+		})
+	}))
+	defer llmSrv.Close()
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":%q,"model":"gpt-test","api_key":"sk-ren","renewal_advice_enabled":true}`, llmSrv.URL)); rr.Code != http.StatusOK {
+		t.Fatalf("save llm failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/llm/renewal-advice", fmt.Sprintf(`{"subscription_id":%q,"lang":"en"}`, vpsSub.ID)); rr.Code != http.StatusOK {
+		t.Fatalf("renewal advice vps failed: %d %s", rr.Code, rr.Body.String())
+	}
+	renewalMu.Lock()
+	vpsDossier := lastRenewalReq
+	renewalMu.Unlock()
+	for _, want := range []string{`\"native_currency\":\"USD\"`, `\"peers_same_category\"`, "Backup EU", `\"proxy\"`, `\"period_start\"`} {
+		if !strings.Contains(vpsDossier, want) {
+			t.Fatalf("expected VPS renewal dossier to contain %s, got: %s", want, vpsDossier)
+		}
+	}
+	for _, secret := range []string{"secret-vps-uuid", "priv-node-10-0-0-5", "SECRET-VPS-NOTE", "SECRET-BILL-NOTE", "sk-ren"} {
+		if strings.Contains(vpsDossier, secret) {
+			t.Fatalf("VPS renewal dossier leaked %q", secret)
+		}
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/llm/renewal-advice", fmt.Sprintf(`{"subscription_id":%q,"lang":"en"}`, domSub.ID)); rr.Code != http.StatusOK {
+		t.Fatalf("renewal advice domain failed: %d %s", rr.Code, rr.Body.String())
+	}
+	renewalMu.Lock()
+	domDossier := lastRenewalReq
+	renewalMu.Unlock()
+	if !strings.Contains(domDossier, "clientTransferProhibited") {
+		t.Fatalf("expected domain EPP status in renewal dossier, got: %s", domDossier)
+	}
 }
 
 func floatPtr(v float64) *float64 { return &v }

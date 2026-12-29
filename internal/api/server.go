@@ -33,6 +33,9 @@ type NodeResourceSnapshot struct {
 	CPUAvg7dPct *float64 `json:"cpu_avg_7d_pct,omitempty"`
 	MemAvg7dPct *float64 `json:"mem_avg_7d_pct,omitempty"`
 	DiskUsedPct *float64 `json:"disk_used_pct,omitempty"`
+	CPUCores    *float64 `json:"cpu_cores,omitempty"`
+	MemTotalGB  *float64 `json:"mem_total_gb,omitempty"`
+	DiskTotalGB *float64 `json:"disk_total_gb,omitempty"`
 	Status      string   `json:"status"` // ok | partial | no_data | error
 	SyncedAt    string   `json:"synced_at,omitempty"`
 }
@@ -70,38 +73,58 @@ type Server struct {
 	Notifier       *notify.Evaluator
 	BaseCurDefault string
 	StartedAt      time.Time
+	DemoMode       bool
 
 	syncMu             sync.Mutex
 	running            map[string]bool
 	promRunning        map[string]bool
+	nodeResRunning     map[string]bool
 	evalRunning        map[string]bool
 	insightsRunning    map[string]bool
 	insightsRetryAfter map[string]time.Time
 	digestRunning      map[string]bool
 	digestRetryAfter   map[string]time.Time
 
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWg     sync.WaitGroup
+
+	assistantMu       sync.Mutex
+	assistantSessions map[string]*assistantSession
+	pendingActions    map[string]*pendingActionBatch
+
+	tgBotMu sync.Mutex
+	tgBots  map[string]*tgBotRunner
+
 	elecMu    sync.RWMutex
 	elecState map[string]*userElecState
 }
 
 func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSvc *auth.Service, reg *collector.Registry, rdap *registrar.RDAP, baseCur string) *Server {
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Server{
-		Store:          store,
-		Cipher:         cipher,
-		FX:             fx,
-		Auth:           authSvc,
-		Registry:       reg,
-		RDAP:           rdap,
-		BaseCurDefault: baseCur,
-		StartedAt:      time.Now().UTC(),
+		Store:              store,
+		Cipher:             cipher,
+		FX:                 fx,
+		Auth:               authSvc,
+		Registry:           reg,
+		RDAP:               rdap,
+		BaseCurDefault:     baseCur,
+		StartedAt:          time.Now().UTC(),
 		running:            map[string]bool{},
 		promRunning:        map[string]bool{},
+		nodeResRunning:     map[string]bool{},
 		evalRunning:        map[string]bool{},
 		insightsRunning:    map[string]bool{},
 		insightsRetryAfter: map[string]time.Time{},
 		digestRunning:      map[string]bool{},
 		digestRetryAfter:   map[string]time.Time{},
-		elecState:       map[string]*userElecState{},
+		bgCtx:              bgCtx,
+		bgCancel:           bgCancel,
+		assistantSessions:  map[string]*assistantSession{},
+		pendingActions:     map[string]*pendingActionBatch{},
+		tgBots:             map[string]*tgBotRunner{},
+		elecState:          map[string]*userElecState{},
 	}
 	s.Notifier = &notify.Evaluator{
 		Store:              store,
@@ -111,8 +134,34 @@ func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSv
 		AccountingCurrency: s.GetAccountingCurrency,
 		Budget:             s.GetMonthlyBudget,
 		TotalSpend:         s.ComputeCurrentMonthlyTotal,
+		AttributeAlert:     s.attributeAlertForNotify,
 	}
 	return s
+}
+
+func (s *Server) attributeAlertForNotify(ctx context.Context, userID string, alert notify.AlertPayload) string {
+	cfg := s.GetLLMConfig(ctx, userID)
+	if !cfg.AlertAttributionEnabled || !cfg.IsReady() {
+		return ""
+	}
+	scopes := cfg.EffectiveInsightsScopes()
+	if !scopes.Any() {
+		return ""
+	}
+	lang := cfg.InsightsLang
+	if lang != "en" {
+		lang = "zh"
+	}
+	now := time.Now().UTC()
+	snap := s.buildInsightsSnapshotWithOptions(ctx, userID, now, scopes, false)
+	diag, err := llm.GenerateAlertAttribution(ctx, nil, cfg, alert.RuleType, alert.Title, alert.Message, snap, lang, now)
+	if err != nil || strings.TrimSpace(diag) == "" {
+		return ""
+	}
+	if lang == "en" {
+		return "AI Diagnosis:\n" + diag
+	}
+	return "AI 诊断：\n" + diag
 }
 
 func (s *Server) clearUserElecState(userID string) {
@@ -225,6 +274,15 @@ func (s *Server) GetPrometheusConfig(ctx context.Context, userID string) promcol
 	}
 	if strings.TrimSpace(cfg.NodeDiskExpr) == "" {
 		cfg.NodeDiskExpr = promcol.DefaultNodeDiskExpr
+	}
+	if strings.TrimSpace(cfg.NodeCPUCoresExpr) == "" {
+		cfg.NodeCPUCoresExpr = promcol.DefaultNodeCPUCoresExpr
+	}
+	if strings.TrimSpace(cfg.NodeMemTotalExpr) == "" {
+		cfg.NodeMemTotalExpr = promcol.DefaultNodeMemTotalExpr
+	}
+	if strings.TrimSpace(cfg.NodeDiskTotalExpr) == "" {
+		cfg.NodeDiskTotalExpr = promcol.DefaultNodeDiskTotalExpr
 	}
 	return cfg
 }
@@ -408,9 +466,48 @@ func (s *Server) saveNodeResourceSnapshots(ctx context.Context, userID string, s
 	_ = s.Store.SetUserSetting(ctx, userID, nodeResourcesSettingKey, string(b), false)
 }
 
-// SyncPrometheusNodeResources queries Prometheus on demand for 7d avg CPU, 7d avg Memory, and Disk
-// usage across active VPS/cloud_fixed/hardware subscriptions that have a node label, persists
-// the sanitized snapshot map, and returns it keyed by subscription ID.
+// WaitBackground cancels and waits for tracked background tasks started via triggerNodeResourceSync.
+func (s *Server) WaitBackground() {
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	s.bgWg.Wait()
+}
+
+func (s *Server) triggerNodeResourceSync(userID string, timeout time.Duration) {
+	if userID == "" {
+		return
+	}
+	s.syncMu.Lock()
+	if s.nodeResRunning[userID] {
+		s.syncMu.Unlock()
+		return
+	}
+	s.nodeResRunning[userID] = true
+	baseCtx := s.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	s.bgWg.Add(1)
+	s.syncMu.Unlock()
+	go func() {
+		defer s.bgWg.Done()
+		defer func() {
+			s.syncMu.Lock()
+			delete(s.nodeResRunning, userID)
+			s.syncMu.Unlock()
+		}()
+		bgCtx, cancel := context.WithTimeout(baseCtx, timeout)
+		defer cancel()
+		s.SyncPrometheusNodeResources(bgCtx, userID, nil)
+	}()
+}
+
+// SyncPrometheusNodeResources queries Prometheus on demand for 7d avg CPU, 7d avg Memory, Disk
+// usage, and optional hardware capacity across active VPS/cloud_fixed/hardware subscriptions.
+// Pass 1 prioritizes subscriptions with an explicit PrometheusNode; Pass 2 fills fallback
+// LinkedEntity matches up to 100 unique nodes. Existing good snapshots for the same node are
+// preserved (up to 24h) when a refresh encounters a transient error, timeout, or empty scrape.
 func (s *Server) SyncPrometheusNodeResources(ctx context.Context, userID string, subs []db.Subscription) map[string]NodeResourceSnapshot {
 	promCfg := s.GetPrometheusConfig(ctx, userID)
 	if !promCfg.Enabled || strings.TrimSpace(promCfg.URL) == "" {
@@ -419,35 +516,54 @@ func (s *Server) SyncPrometheusNodeResources(ctx context.Context, userID string,
 	if subs == nil {
 		subs, _ = s.Store.ListSubscriptions(ctx, userID)
 	}
+	prev := s.loadNodeResourceSnapshots(ctx, userID)
 	subToNode := make(map[string]string)
 	uniqueNodes := make([]string, 0)
 	seenNode := make(map[string]bool)
-	for _, sub := range subs {
+	const maxUniqueNodes = 100
+
+	collectSub := func(sub db.Subscription, explicitOnly bool) {
 		if sub.Status != "active" {
-			continue
+			return
 		}
 		cat := strings.ToLower(strings.TrimSpace(sub.Category))
 		if cat != "vps" && cat != "cloud_fixed" && cat != "hardware" {
-			continue
+			return
+		}
+		hasExplicit := strings.TrimSpace(sub.PrometheusNode) != ""
+		if explicitOnly && !hasExplicit {
+			return
+		}
+		if !explicitOnly && hasExplicit {
+			return
 		}
 		node := strings.TrimSpace(sub.EffectivePrometheusNode())
 		if node == "" {
-			continue
+			return
 		}
-		if len(subToNode) >= 30 {
-			break
-		}
-		subToNode[sub.ID] = node
 		if !seenNode[node] {
+			if len(uniqueNodes) >= maxUniqueNodes {
+				return
+			}
 			seenNode[node] = true
 			uniqueNodes = append(uniqueNodes, node)
 		}
+		subToNode[sub.ID] = node
 	}
+	// Pass 1: explicit PrometheusNode always takes priority
+	for _, sub := range subs {
+		collectSub(sub, true)
+	}
+	// Pass 2: fallback LinkedEntity
+	for _, sub := range subs {
+		collectSub(sub, false)
+	}
+
 	if len(uniqueNodes) == 0 {
 		s.saveNodeResourceSnapshots(ctx, userID, map[string]NodeResourceSnapshot{})
 		return map[string]NodeResourceSnapshot{}
 	}
-	qCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	qCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cli := promcol.NewClient(promCfg)
 	nowStr := time.Now().UTC().Format(time.RFC3339)
@@ -463,16 +579,24 @@ func (s *Server) SyncPrometheusNodeResources(ctx context.Context, userID string,
 			select {
 			case sem <- struct{}{}:
 			case <-qCtx.Done():
+				mu.Lock()
+				byNode[n] = NodeResourceSnapshot{Node: n, Status: "error", SyncedAt: nowStr}
+				mu.Unlock()
 				return
 			}
 			defer func() { <-sem }()
-			res := cli.QueryNodeResources(qCtx, n, promCfg.NodeCPUExpr, promCfg.NodeMemExpr, promCfg.NodeDiskExpr)
+			nCtx, nCancel := context.WithTimeout(qCtx, 10*time.Second)
+			res := cli.QueryNodeResourcesWithConfig(nCtx, n, promCfg)
+			nCancel()
 			mu.Lock()
 			byNode[n] = NodeResourceSnapshot{
 				Node:        n,
 				CPUAvg7dPct: res.CPUAvg7dPct,
 				MemAvg7dPct: res.MemAvg7dPct,
 				DiskUsedPct: res.DiskUsedPct,
+				CPUCores:    res.CPUCores,
+				MemTotalGB:  res.MemTotalGB,
+				DiskTotalGB: res.DiskTotalGB,
 				Status:      res.Status(),
 				SyncedAt:    nowStr,
 			}
@@ -480,10 +604,37 @@ func (s *Server) SyncPrometheusNodeResources(ctx context.Context, userID string,
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	const maxCachedNodeResAge = 24 * time.Hour
+	canPreserve := func(p NodeResourceSnapshot, node string) bool {
+		if !strings.EqualFold(strings.TrimSpace(p.Node), node) {
+			return false
+		}
+		if p.CPUAvg7dPct == nil && p.MemAvg7dPct == nil && p.DiskUsedPct == nil {
+			return false
+		}
+		if t, err := time.Parse(time.RFC3339, p.SyncedAt); err == nil {
+			return now.Sub(t) <= maxCachedNodeResAge
+		}
+		return false
+	}
 	out := make(map[string]NodeResourceSnapshot, len(subToNode))
 	for subID, node := range subToNode {
 		if snap, ok := byNode[node]; ok {
+			if snap.Status == "error" || snap.Status == "no_data" {
+				if p, hasPrev := prev[subID]; hasPrev && canPreserve(p, node) {
+					out[subID] = p
+					continue
+				}
+			}
 			out[subID] = snap
+		} else if p, hasPrev := prev[subID]; hasPrev && canPreserve(p, node) {
+			out[subID] = p
+		} else {
+			out[subID] = NodeResourceSnapshot{Node: node, Status: "error", SyncedAt: nowStr}
 		}
 	}
 	s.saveNodeResourceSnapshots(ctx, userID, out)
@@ -1389,8 +1540,12 @@ func (s *Server) StartScheduler(ctx context.Context, tickSeconds int) <-chan str
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer s.stopAllTelegramBots()
 		var wg sync.WaitGroup
 		defer wg.Wait()
+
+		// Start opt-in Telegram polling bots (skipped in DEMO_MODE)
+		s.reconcileTelegramBots(ctx)
 
 		// Initial async FX & monthly rollup for every enabled user (bounded timeout).
 		fxCtx, fxCancel := context.WithTimeout(ctx, 15*time.Second)
@@ -1414,6 +1569,8 @@ func (s *Server) StartScheduler(ctx context.Context, tickSeconds int) <-chan str
 			case now := <-ticker.C:
 				utc := now.UTC()
 				today := utc.Format("2006-01-02")
+
+				s.reconcileTelegramBots(ctx)
 
 				users, err := s.Store.ListEnabledUsers(ctx)
 				if err != nil {

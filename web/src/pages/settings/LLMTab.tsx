@@ -147,6 +147,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           renewal_advice_enabled: llmCfg.renewal_advice_enabled !== false,
           promql_assist_enabled: llmCfg.promql_assist_enabled !== false,
           qa_enabled: llmCfg.qa_enabled !== false,
+          alert_attribution_enabled: llmCfg.alert_attribution_enabled !== false,
         }),
       })
       setLlmCfg(res)
@@ -490,6 +491,17 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               }
               label={t('settings.llm.promqlAssistLabel')}
               description={t('settings.llm.promqlAssistDesc')}
+            />
+          </div>
+          <div className="px-4 py-3">
+            <FluentToggle
+              id="llm-alert-attr-enabled"
+              checked={llmCfg.alert_attribution_enabled !== false}
+              onChange={(checked) =>
+                setLlmCfg({ ...llmCfg, alert_attribution_enabled: checked })
+              }
+              label={t('settings.llm.alertAttrLabel')}
+              description={t('settings.llm.alertAttrDesc')}
             />
           </div>
         </div>

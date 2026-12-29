@@ -157,14 +157,32 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Put("/api/v1/bills/{id}", s.handleUpdateBill)
 		pr.Delete("/api/v1/bills/{id}", s.handleDeleteBill)
 
-		// LLM Smart Entry, Cost Insights, AI Helpers & Full Backup
+		// MCP Streamable HTTP endpoint (strictly requires Personal API Token rtb_...)
+		pr.HandleFunc("/api/v1/mcp", s.handleMCP)
+
+		// Entry Drafts Box (manual, smart entry, bulk import, AI console, Telegram, MCP)
+		pr.Get("/api/v1/drafts", s.handleListDrafts)
+		pr.Post("/api/v1/drafts", s.handleCreateDrafts)
+		pr.Post("/api/v1/drafts/apply-batch", s.handleApplyDraftBatch)
+		pr.Put("/api/v1/drafts/{id}", s.handleUpdateDraft)
+		pr.Delete("/api/v1/drafts/{id}", s.handleDeleteDraft)
+		pr.Post("/api/v1/drafts/{id}/apply", s.handleApplyDraft)
+
+		// LLM Smart Entry, Cost Insights, AI Helpers, Multi-Turn Console & Full Backup
 		pr.Post("/api/v1/llm/parse-subscription", s.handleLLMParseSubscription)
+		pr.Post("/api/v1/llm/import-parse", s.handleLLMImportParse)
+		pr.Post("/api/v1/llm/adapt-api", s.handleLLMAdaptAPI)
 		pr.Get("/api/v1/llm/insights", s.handleGetCostInsights)
 		pr.Post("/api/v1/llm/insights", s.handleGenerateCostInsights)
 		pr.Post("/api/v1/llm/digest/send", s.handleSendAIDigest)
 		pr.Post("/api/v1/llm/promql-assist", s.handleLLMPromQLAssist)
 		pr.Post("/api/v1/llm/renewal-advice", s.handleLLMRenewalAdvice)
 		pr.Post("/api/v1/llm/ask", s.handleLLMAsk)
+		pr.Post("/api/v1/llm/chat", s.handleLLMChat)
+		pr.Post("/api/v1/llm/what-if", s.handleLLMWhatIf)
+		pr.Post("/api/v1/llm/actions/{id}/confirm", s.handleConfirmAssistantAction)
+		pr.Post("/api/v1/llm/actions/{id}/draft", s.handleDraftAssistantAction)
+		pr.Post("/api/v1/llm/actions/{id}/cancel", s.handleCancelAssistantAction)
 		pr.Get("/api/v1/backup/export", s.handleBackupExport)
 
 		// Notifications & Alert Rules

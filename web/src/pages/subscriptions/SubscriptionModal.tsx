@@ -20,6 +20,7 @@ interface SubscriptionModalProps {
   saving: boolean
   onChange: (next: SubFormState) => void
   onSubmit: (e: React.FormEvent) => void
+  onSaveDraft?: () => void
   onClose: () => void
 }
 
@@ -31,6 +32,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   saving,
   onChange,
   onSubmit,
+  onSaveDraft,
   onClose,
 }) => {
   const { t } = createTranslator(lang)
@@ -55,6 +57,16 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           >
             {t('cancel')}
           </button>
+          {!editingId && onSaveDraft && (
+            <button
+              type="button"
+              onClick={onSaveDraft}
+              disabled={saving}
+              className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            >
+              {t('subs.draft.saveBtn')}
+            </button>
+          )}
           <button
             type="submit"
             form="sub-edit-form"

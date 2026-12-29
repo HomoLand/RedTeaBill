@@ -380,6 +380,24 @@ var migrations = []migration{
 				ALTER COLUMN total_amount TYPE DOUBLE PRECISION USING total_amount::text::double precision`,
 		},
 	},
+	{
+		version: 6,
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS entry_drafts (
+				id TEXT PRIMARY KEY,
+				user_id TEXT NOT NULL DEFAULT '',
+				source TEXT NOT NULL DEFAULT 'manual',
+				status TEXT NOT NULL DEFAULT 'pending',
+				title TEXT NOT NULL DEFAULT '',
+				action TEXT NOT NULL DEFAULT 'create_subscription',
+				payload_json TEXT NOT NULL DEFAULT '{}',
+				note TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_entry_drafts_user ON entry_drafts(user_id, status, created_at DESC)`,
+		},
+	},
 }
 
 // Migrate applies all pending schema migrations and seeds default alert rules.

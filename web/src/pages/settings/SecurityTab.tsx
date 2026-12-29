@@ -230,6 +230,26 @@ spec:
       ? `${window.location.origin}/api/v1/metrics`
       : 'https://redteabill.example.com/api/v1/metrics'
 
+  const mcpUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/v1/mcp`
+      : 'https://redteabill.example.com/api/v1/mcp'
+
+  const mcpConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        redteabill: {
+          url: mcpUrl,
+          headers: {
+            Authorization: 'Bearer <YOUR_PERSONAL_API_TOKEN>',
+          },
+        },
+      },
+    },
+    null,
+    2
+  )
+
   const userCurlSnippet = `curl -H "Authorization: Bearer <YOUR_PERSONAL_API_TOKEN>" \\
   "${userMetricsUrl}"`
 
@@ -799,6 +819,30 @@ spec:
               : userSnippetTab === 'servicemonitor'
                 ? userServiceMonitorYaml
                 : userCurlSnippet}
+          </pre>
+        </div>
+
+        {/* MCP Server JSON Config */}
+        <div className="rounded-lg border border-[var(--border)] overflow-hidden bg-[var(--surface-solid)]">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[var(--surface-2)]/60 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-[160px] sm:min-w-0 flex-1">
+              <div className="font-semibold text-xs text-[var(--text)]">
+                {t('settings.security.mcpTitle')}
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                {t('settings.security.mcpDesc')}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyText(mcpConfigJson, 'MCP JSON')}
+              className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
+            >
+              <Copy className="w-3 h-3" /> {t('settings.security.copyJson')}
+            </button>
+          </div>
+          <pre className="p-3 sm:p-4 text-[11px] sm:text-[11.5px] font-mono overflow-x-auto leading-relaxed text-[var(--text)] m-0 border-0">
+            {mcpConfigJson}
           </pre>
         </div>
       </SectionCard>

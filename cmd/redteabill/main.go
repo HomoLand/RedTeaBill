@@ -154,6 +154,7 @@ func main() {
 	reg.Register(ai.NewCustomAI())
 
 	srv := api.NewServer(store, cipher, fx, authSvc, reg, rdapCol, cfg.BaseCurrency)
+	srv.DemoMode = cfg.DemoMode
 	if cfg.DemoMode {
 		if err := srv.SeedDemoData(ctx); err != nil {
 			slog.Warn("failed to seed demo data", "err", err)
@@ -186,4 +187,5 @@ func main() {
 	case <-shutdownCtx.Done():
 		slog.Warn("scheduler did not finish before shutdown deadline")
 	}
+	srv.WaitBackground()
 }

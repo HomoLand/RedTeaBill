@@ -116,6 +116,63 @@ func TestAICollectors(t *testing.T) {
 	}, map[string]string{"api_key": "secret_tok_xyz"}); err == nil || containsStr(err.Error(), "secret_tok_xyz") {
 		t.Fatalf("expected redacted HTTP error, got %v", err)
 	}
+
+	// CustomAI usage_path + scale_divisor (OneAPI 500000) + usage_only
+	oneAPISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/quota":
+			_, _ = w.Write([]byte(`{"data":{"remain_quota":2500000,"used_quota":750000}}`))
+		case "/usage-only":
+			_, _ = w.Write([]byte(`{"data":{"used_quota":1500000}}`))
+		}
+	}))
+	defer oneAPISrv.Close()
+	ca3 := &CustomAI{Client: oneAPISrv.Client()}
+	rQ, err := ca3.Collect(ctx, map[string]any{
+		"endpoint_url":  oneAPISrv.URL + "/quota",
+		"balance_path":  "data.remain_quota",
+		"usage_path":    "data.used_quota",
+		"scale_divisor": 500000,
+		"currency":      "USD",
+	}, map[string]string{"api_key": "k"})
+	if err != nil || math.Abs(rQ.AI.RemainingBalance-5.0) > 1e-6 || math.Abs(rQ.AI.TotalUsage-1.5) > 1e-6 {
+		t.Fatalf("oneapi scaled quota mismatch: %#v err=%v", rQ, err)
+	}
+	if uo, ok := rQ.AI.Extra["usage_only"].(bool); ok && uo {
+		t.Fatalf("expected usage_only=false when balance_path present, got %#v", rQ.AI.Extra)
+	}
+	rU, err := ca3.Collect(ctx, map[string]any{
+		"endpoint_url":  oneAPISrv.URL + "/usage-only",
+		"usage_path":    "data.used_quota",
+		"scale_divisor": 500000,
+		"usage_only":    true,
+		"currency":      "USD",
+	}, map[string]string{"api_key": "k"})
+	if err != nil || rU.AI.RemainingBalance != 0 || math.Abs(rU.AI.TotalUsage-3.0) > 1e-6 {
+		t.Fatalf("custom ai usage_only mismatch: %#v err=%v", rU, err)
+	}
+	if uo, ok := rU.AI.Extra["usage_only"].(bool); !ok || !uo {
+		t.Fatalf("expected usage_only=true, got %#v", rU.AI.Extra)
+	}
+
+	// Missing both balance_path and usage_path returns error; NaN scale_divisor falls back to 1
+	if _, err := ca3.Collect(ctx, map[string]any{
+		"endpoint_url": oneAPISrv.URL + "/usage-only",
+		"balance_path": "",
+		"usage_path":   "",
+		"usage_only":   true,
+	}, map[string]string{"api_key": "k"}); err == nil {
+		t.Fatal("expected error when both balance_path and usage_path are empty")
+	}
+	rNaNDiv, err := ca3.Collect(ctx, map[string]any{
+		"endpoint_url":  oneAPISrv.URL + "/quota",
+		"balance_path":  "data.remain_quota",
+		"scale_divisor": math.NaN(),
+	}, map[string]string{"api_key": "k"})
+	if err != nil || math.Abs(rNaNDiv.AI.RemainingBalance-2500000) > 1e-6 {
+		t.Fatalf("expected NaN scale_divisor to fall back to 1, got %#v err=%v", rNaNDiv, err)
+	}
 }
 
 func containsStr(s, sub string) bool {

@@ -20,39 +20,52 @@ import (
 
 // Default node_exporter PromQL templates used by AI Cost & Utilization Insights.
 const (
-	DefaultNodeCPUExpr  = `100 * (1 - avg(rate(node_cpu_seconds_total{instance=~"{{node}}.*",mode="idle"}[7d])))`
-	DefaultNodeMemExpr  = `100 * (1 - avg(avg_over_time(node_memory_MemAvailable_bytes{instance=~"{{node}}.*"}[7d])) / avg(avg_over_time(node_memory_MemTotal_bytes{instance=~"{{node}}.*"}[7d])))`
-	DefaultNodeDiskExpr = `100 * (1 - sum(node_filesystem_avail_bytes{instance=~"{{node}}.*",fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|autofs|fuse.*",mountpoint!~"/boot.*|/run.*|/dev.*|/sys.*|/proc.*"}) / sum(node_filesystem_size_bytes{instance=~"{{node}}.*",fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|autofs|fuse.*",mountpoint!~"/boot.*|/run.*|/dev.*|/sys.*|/proc.*"}))`
+	DefaultNodeCPUExpr       = `100 * (1 - avg(rate(node_cpu_seconds_total{instance=~"{{node}}.*",mode="idle"}[7d])))`
+	DefaultNodeMemExpr       = `100 * (1 - avg(avg_over_time(node_memory_MemAvailable_bytes{instance=~"{{node}}.*"}[7d])) / avg(avg_over_time(node_memory_MemTotal_bytes{instance=~"{{node}}.*"}[7d])))`
+	DefaultNodeDiskExpr      = `100 * (1 - sum(node_filesystem_avail_bytes{instance=~"{{node}}.*",fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|autofs|fuse.*",mountpoint!~"/boot.*|/run.*|/dev.*|/sys.*|/proc.*"}) / sum(node_filesystem_size_bytes{instance=~"{{node}}.*",fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|autofs|fuse.*",mountpoint!~"/boot.*|/run.*|/dev.*|/sys.*|/proc.*"}))`
+	DefaultNodeCPUCoresExpr  = `count(count by (cpu) (node_cpu_seconds_total{instance=~"{{node}}.*"}))`
+	DefaultNodeMemTotalExpr  = `max(node_memory_MemTotal_bytes{instance=~"{{node}}.*"}) / 1073741824`
+	DefaultNodeDiskTotalExpr = `sum(max by (device) (node_filesystem_size_bytes{instance=~"{{node}}.*",fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|autofs|fuse.*",mountpoint!~"/boot.*|/run.*|/dev.*|/sys.*|/proc.*"})) / 1073741824`
 )
 
 // Config holds external read-only Prometheus connection settings.
 type Config struct {
-	Enabled      bool   `json:"enabled"`
-	URL          string `json:"url"`
-	AuthType     string `json:"auth_type"` // none | basic | bearer
-	Username     string `json:"username"`
-	Password     string `json:"password,omitempty"`
-	BearerToken  string `json:"bearer_token,omitempty"`
-	NodeCPUExpr  string `json:"node_cpu_expr,omitempty"`
-	NodeMemExpr  string `json:"node_mem_expr,omitempty"`
-	NodeDiskExpr string `json:"node_disk_expr,omitempty"`
+	Enabled           bool   `json:"enabled"`
+	URL               string `json:"url"`
+	AuthType          string `json:"auth_type"` // none | basic | bearer
+	Username          string `json:"username"`
+	Password          string `json:"password,omitempty"`
+	BearerToken       string `json:"bearer_token,omitempty"`
+	NodeCPUExpr       string `json:"node_cpu_expr,omitempty"`
+	NodeMemExpr       string `json:"node_mem_expr,omitempty"`
+	NodeDiskExpr      string `json:"node_disk_expr,omitempty"`
+	NodeCPUCoresExpr  string `json:"node_cpu_cores_expr,omitempty"`
+	NodeMemTotalExpr  string `json:"node_mem_total_expr,omitempty"`
+	NodeDiskTotalExpr string `json:"node_disk_total_expr,omitempty"`
 }
 
 func DefaultConfig() Config {
 	return Config{
-		AuthType:     "none",
-		NodeCPUExpr:  DefaultNodeCPUExpr,
-		NodeMemExpr:  DefaultNodeMemExpr,
-		NodeDiskExpr: DefaultNodeDiskExpr,
+		AuthType:          "none",
+		NodeCPUExpr:       DefaultNodeCPUExpr,
+		NodeMemExpr:       DefaultNodeMemExpr,
+		NodeDiskExpr:      DefaultNodeDiskExpr,
+		NodeCPUCoresExpr:  DefaultNodeCPUCoresExpr,
+		NodeMemTotalExpr:  DefaultNodeMemTotalExpr,
+		NodeDiskTotalExpr: DefaultNodeDiskTotalExpr,
 	}
 }
 
-// NodeResourceUsage holds optional Prometheus-sampled compute utilization percentages (0..100).
+// NodeResourceUsage holds optional Prometheus-sampled compute utilization percentages (0..100)
+// and optional node hardware capacities (vCPU / RAM GB / Disk GB).
 // Nil fields indicate missing or unavailable metrics and must not be treated as 0% idle.
 type NodeResourceUsage struct {
 	CPUAvg7dPct *float64 `json:"cpu_avg_7d_pct,omitempty"`
 	MemAvg7dPct *float64 `json:"mem_avg_7d_pct,omitempty"`
 	DiskUsedPct *float64 `json:"disk_used_pct,omitempty"`
+	CPUCores    *float64 `json:"cpu_cores,omitempty"`
+	MemTotalGB  *float64 `json:"mem_total_gb,omitempty"`
+	DiskTotalGB *float64 `json:"disk_total_gb,omitempty"`
 	HadError    bool     `json:"-"`
 }
 
@@ -418,6 +431,15 @@ func clampPct(v float64) *float64 {
 	return &r
 }
 
+func clampPositive(v float64, decimals int) *float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return nil
+	}
+	pow := math.Pow(10, float64(decimals))
+	r := math.Round(v*pow) / pow
+	return &r
+}
+
 // ListMetricNames fetches sorted metric names from Prometheus via /api/v1/label/__name__/values.
 func (c *Client) ListMetricNames(ctx context.Context) ([]string, error) {
 	base := strings.TrimRight(strings.TrimSpace(c.Config.URL), "/")
@@ -642,20 +664,47 @@ func FilterRelevantMetrics(all []string, goal, description string, limit int) []
 // QueryNodeResources samples 7d avg CPU, 7d avg Memory, and current Disk usage percentages
 // for one node from Prometheus. Missing, invalid, or failed metrics remain nil.
 func (c *Client) QueryNodeResources(ctx context.Context, node, cpuExpr, memExpr, diskExpr string) NodeResourceUsage {
+	return c.QueryNodeResourcesWithConfig(ctx, node, Config{
+		NodeCPUExpr:  cpuExpr,
+		NodeMemExpr:  memExpr,
+		NodeDiskExpr: diskExpr,
+	})
+}
+
+// QueryNodeResourcesWithConfig samples utilization percentages plus optional hardware capacity
+// specs (CPU cores, total RAM GB, total Disk GB). Missing or failed capacity queries never flip
+// an otherwise healthy utilization Status() to error.
+func (c *Client) QueryNodeResourcesWithConfig(ctx context.Context, node string, cfg Config) NodeResourceUsage {
 	var out NodeResourceUsage
 	n := strings.TrimSpace(node)
 	if n == "" {
 		return out
 	}
-	if strings.TrimSpace(cpuExpr) == "" {
+	cpuExpr := strings.TrimSpace(cfg.NodeCPUExpr)
+	if cpuExpr == "" {
 		cpuExpr = DefaultNodeCPUExpr
 	}
-	if strings.TrimSpace(memExpr) == "" {
+	memExpr := strings.TrimSpace(cfg.NodeMemExpr)
+	if memExpr == "" {
 		memExpr = DefaultNodeMemExpr
 	}
-	if strings.TrimSpace(diskExpr) == "" {
+	diskExpr := strings.TrimSpace(cfg.NodeDiskExpr)
+	if diskExpr == "" {
 		diskExpr = DefaultNodeDiskExpr
 	}
+	cpuCoresExpr := strings.TrimSpace(cfg.NodeCPUCoresExpr)
+	if cpuCoresExpr == "" {
+		cpuCoresExpr = DefaultNodeCPUCoresExpr
+	}
+	memTotalExpr := strings.TrimSpace(cfg.NodeMemTotalExpr)
+	if memTotalExpr == "" {
+		memTotalExpr = DefaultNodeMemTotalExpr
+	}
+	diskTotalExpr := strings.TrimSpace(cfg.NodeDiskTotalExpr)
+	if diskTotalExpr == "" {
+		diskTotalExpr = DefaultNodeDiskTotalExpr
+	}
+
 	if v, found, err := c.QueryScalarOptional(ctx, RenderNodeExpr(cpuExpr, n)); err != nil {
 		out.HadError = true
 	} else if found {
@@ -670,6 +719,17 @@ func (c *Client) QueryNodeResources(ctx context.Context, node, cpuExpr, memExpr,
 		out.HadError = true
 	} else if found {
 		out.DiskUsedPct = clampPct(v)
+	}
+
+	// Optional capacity specs (best-effort; do not affect utilization Status/HadError)
+	if v, found, err := c.QueryScalarOptional(ctx, RenderNodeExpr(cpuCoresExpr, n)); err == nil && found {
+		out.CPUCores = clampPositive(v, 1)
+	}
+	if v, found, err := c.QueryScalarOptional(ctx, RenderNodeExpr(memTotalExpr, n)); err == nil && found {
+		out.MemTotalGB = clampPositive(v, 1)
+	}
+	if v, found, err := c.QueryScalarOptional(ctx, RenderNodeExpr(diskTotalExpr, n)); err == nil && found {
+		out.DiskTotalGB = clampPositive(v, 1)
 	}
 	return out
 }

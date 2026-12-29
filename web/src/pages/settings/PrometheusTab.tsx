@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Database, Sparkles, Loader2 } from 'lucide-react'
+import { Database, Sparkles, Loader2, ChevronDown, ChevronUp } from 'lucide-react'
 import { FluentToggle, FluentSelect, FluentInfoBar, FluentBadge } from '../../components/FluentUI'
 import { SectionCard, FormField, SegmentedControl } from '../../components/PagePrimitives'
 import { api, fmtMoney } from '../../lib/api'
@@ -50,6 +50,7 @@ interface PromQueryTestResult {
   currency?: string
   sample_gb?: number
   sample_pct?: number
+  sample_cores?: number
   tested_node?: string
   tested_window?: string
   rendered_expr?: string
@@ -98,6 +99,7 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
   const [promTest, setPromTest] = useState<any>(null)
   const [testingProm, setTestingProm] = useState(false)
   const [promqlTab, setPromqlTab] = useState<'power' | 'traffic' | 'node'>('power')
+  const [capacityOpen, setCapacityOpen] = useState(false)
   const [testingGoal, setTestingGoal] = useState<Record<string, boolean>>({})
   const [goalTestRes, setGoalTestRes] = useState<Record<string, PromQueryTestResult | null>>({})
   const [knownNodes, setKnownNodes] = useState<{ node: string; name: string }[]>([])
@@ -144,7 +146,15 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
 
   const tabForGoal = (goal: string): 'power' | 'traffic' | 'node' => {
     if (goal === 'vps_tx' || goal === 'vps_rx') return 'traffic'
-    if (goal === 'node_cpu' || goal === 'node_mem' || goal === 'node_disk') return 'node'
+    if (
+      goal === 'node_cpu' ||
+      goal === 'node_mem' ||
+      goal === 'node_disk' ||
+      goal === 'node_cpu_cores' ||
+      goal === 'node_mem_total' ||
+      goal === 'node_disk_total'
+    )
+      return 'node'
     return 'power'
   }
 
@@ -162,6 +172,12 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
         return t('settings.prom.aiGoalNodeMem')
       case 'node_disk':
         return t('settings.prom.aiGoalNodeDisk')
+      case 'node_cpu_cores':
+        return t('settings.prom.aiGoalNodeCpuCores')
+      case 'node_mem_total':
+        return t('settings.prom.aiGoalNodeMemTotal')
+      case 'node_disk_total':
+        return t('settings.prom.aiGoalNodeDiskTotal')
       default:
         return t('settings.prom.aiGoalPower30d')
     }
@@ -189,6 +205,12 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
         return prom.node_mem_expr || ''
       case 'node_disk':
         return prom.node_disk_expr || ''
+      case 'node_cpu_cores':
+        return prom.node_cpu_cores_expr || ''
+      case 'node_mem_total':
+        return prom.node_mem_total_expr || ''
+      case 'node_disk_total':
+        return prom.node_disk_total_expr || ''
       default:
         return ''
     }
@@ -217,6 +239,18 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
       case 'node_disk':
         setProm((prev) => ({ ...prev, node_disk_expr: expr }))
         break
+      case 'node_cpu_cores':
+        setProm((prev) => ({ ...prev, node_cpu_cores_expr: expr }))
+        setCapacityOpen(true)
+        break
+      case 'node_mem_total':
+        setProm((prev) => ({ ...prev, node_mem_total_expr: expr }))
+        setCapacityOpen(true)
+        break
+      case 'node_disk_total':
+        setProm((prev) => ({ ...prev, node_disk_total_expr: expr }))
+        setCapacityOpen(true)
+        break
     }
     clearGoalTest(goal)
   }
@@ -241,7 +275,7 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
         ? ['power_30d', 'power_ytd']
         : promqlTab === 'traffic'
           ? ['vps_tx', 'vps_rx']
-          : ['node_cpu', 'node_mem', 'node_disk']
+          : ['node_cpu', 'node_mem', 'node_disk', 'node_cpu_cores', 'node_mem_total', 'node_disk_total']
     for (const g of goals) {
       const r = goalTestRes[g]
       if (r && !r.ok && r.error) return r.error
@@ -269,6 +303,9 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
             node_cpu: prom.node_cpu_expr || '',
             node_mem: prom.node_mem_expr || '',
             node_disk: prom.node_disk_expr || '',
+            node_cpu_cores: prom.node_cpu_cores_expr || '',
+            node_mem_total: prom.node_mem_total_expr || '',
+            node_disk_total: prom.node_disk_total_expr || '',
           },
           last_error: currentTabError(),
           lang,
@@ -365,6 +402,24 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
       return res.tested_node
         ? t('settings.prom.queryOkTraffic', { value: valStr, node: res.tested_node, window: win })
         : t('settings.prom.queryOkTrafficNoNode', { value: valStr, window: win })
+    }
+    if (goal === 'node_cpu_cores') {
+      const c = Number(res.sample_cores ?? res.raw_value ?? 0)
+      const coresStr = Number.isFinite(c) ? (Number.isInteger(c) ? String(c) : c.toFixed(1)) : '—'
+      return res.tested_node
+        ? t('settings.prom.queryOkCores', { cores: coresStr, node: res.tested_node })
+        : t('settings.prom.queryOkCoresNoNode', { cores: coresStr })
+    }
+    if (goal === 'node_mem_total' || goal === 'node_disk_total') {
+      const gb = Number(res.sample_gb ?? res.raw_value ?? 0)
+      const value = Number.isFinite(gb)
+        ? gb >= 1024
+          ? `${(gb / 1024).toFixed(2)} TB`
+          : `${gb.toFixed(1)} GB`
+        : '—'
+      return res.tested_node
+        ? t('settings.prom.queryOkCapGb', { value, node: res.tested_node })
+        : t('settings.prom.queryOkCapGbNoNode', { value })
     }
     const pct = Number(res.sample_pct ?? res.raw_value ?? 0).toFixed(2)
     return res.tested_node
@@ -921,6 +976,91 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
               </div>
               {renderGoalTestResult('node_disk')}
             </FormField>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/30 px-3.5 py-2.5 space-y-3">
+              <button
+                type="button"
+                onClick={() => setCapacityOpen((v) => !v)}
+                aria-expanded={capacityOpen}
+                className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  {t('settings.prom.nodeCapacityTitle')}
+                </span>
+                {capacityOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                )}
+              </button>
+              {capacityOpen && (
+                <div className="space-y-3 pt-1">
+                  <FormField label={t('settings.prom.nodeCpuCoresLabel')}>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
+                        value={prom.node_cpu_cores_expr || ''}
+                        onChange={(e) => {
+                          setProm({ ...prom, node_cpu_cores_expr: e.target.value })
+                          clearGoalTest('node_cpu_cores')
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void testPromQLGoal('node_cpu_cores')}
+                        disabled={!!testingGoal['node_cpu_cores']}
+                        className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
+                      >
+                        {testingGoal['node_cpu_cores'] ? t('testing') : t('settings.prom.testBtn')}
+                      </button>
+                    </div>
+                    {renderGoalTestResult('node_cpu_cores')}
+                  </FormField>
+                  <FormField label={t('settings.prom.nodeMemTotalLabel')}>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
+                        value={prom.node_mem_total_expr || ''}
+                        onChange={(e) => {
+                          setProm({ ...prom, node_mem_total_expr: e.target.value })
+                          clearGoalTest('node_mem_total')
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void testPromQLGoal('node_mem_total')}
+                        disabled={!!testingGoal['node_mem_total']}
+                        className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
+                      >
+                        {testingGoal['node_mem_total'] ? t('testing') : t('settings.prom.testBtn')}
+                      </button>
+                    </div>
+                    {renderGoalTestResult('node_mem_total')}
+                  </FormField>
+                  <FormField label={t('settings.prom.nodeDiskTotalLabel')}>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
+                        value={prom.node_disk_total_expr || ''}
+                        onChange={(e) => {
+                          setProm({ ...prom, node_disk_total_expr: e.target.value })
+                          clearGoalTest('node_disk_total')
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void testPromQLGoal('node_disk_total')}
+                        disabled={!!testingGoal['node_disk_total']}
+                        className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
+                      >
+                        {testingGoal['node_disk_total'] ? t('testing') : t('settings.prom.testBtn')}
+                      </button>
+                    </div>
+                    {renderGoalTestResult('node_disk_total')}
+                  </FormField>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

@@ -104,6 +104,8 @@ export const AlertsTab: React.FC<{
   const [chEnabled, setChEnabled] = useState(true)
   const [tgChatID, setTgChatID] = useState('')
   const [tgToken, setTgToken] = useState('')
+  const [tgBotEnabled, setTgBotEnabled] = useState(false)
+  const [tgAllowedChats, setTgAllowedChats] = useState('')
   const [whURL, setWhURL] = useState('')
   const [whMethod, setWhMethod] = useState('POST')
   const [whAuthHdrName, setWhAuthHdrName] = useState('')
@@ -169,6 +171,8 @@ export const AlertsTab: React.FC<{
     setChEnabled(true)
     setTgToken('')
     setTgChatID('')
+    setTgBotEnabled(false)
+    setTgAllowedChats('')
     setWhURL('')
     setWhMethod('POST')
     setWhAuthHdrName('')
@@ -187,6 +191,12 @@ export const AlertsTab: React.FC<{
     if (ch.type === 'telegram') {
       setTgChatID(cfg.chat_id || '')
       setTgToken('')
+      setTgBotEnabled(Boolean(cfg.bot_enabled))
+      setTgAllowedChats(
+        Array.isArray(cfg.allowed_chat_ids)
+          ? cfg.allowed_chat_ids.join(', ')
+          : String(cfg.allowed_chat_ids || '')
+      )
       setWhURL('')
       setWhMethod('POST')
       setWhAuthHdrName('')
@@ -235,7 +245,11 @@ export const AlertsTab: React.FC<{
             name: chName.trim() || 'Telegram Bot',
             type: 'telegram',
             enabled: chEnabled,
-            config: { chat_id: tgChatID.trim() },
+            config: {
+              chat_id: tgChatID.trim(),
+              bot_enabled: tgBotEnabled,
+              ...(tgAllowedChats.trim() ? { allowed_chat_ids: tgAllowedChats.trim() } : {}),
+            },
             ...(editingChannel && Object.keys(secrets).length === 0 ? {} : { secrets }),
           }
         : {
@@ -562,6 +576,8 @@ export const AlertsTab: React.FC<{
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {channels.map((ch) => {
               const isTelegram = String(ch.type || '').toLowerCase() === 'telegram'
+              const tgCfg = isTelegram ? safeJsonParse<Record<string, any>>(ch.config_json, {}) : {}
+              const isTgBotOn = isTelegram && Boolean(tgCfg.bot_enabled)
               const isEnabled = !!ch.enabled
               const isErr = ch.last_test_status === 'error'
               const isOk = ch.last_test_status === 'ok'
@@ -620,6 +636,15 @@ export const AlertsTab: React.FC<{
                           >
                             {isTelegram ? 'Telegram' : 'Webhook'}
                           </FluentBadge>
+                          {isTgBotOn && (
+                            <FluentBadge
+                              appearance="tint"
+                              color="success"
+                              className="text-[10px] shrink-0"
+                            >
+                              {t('settings.alerts.tgBotBadge')}
+                            </FluentBadge>
+                          )}
                         </div>
                         {(target || ch.last_test_at) && (
                           <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
@@ -917,6 +942,25 @@ export const AlertsTab: React.FC<{
                   onChange={(e) => setTgChatID(e.target.value)}
                 />
               </FormField>
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 space-y-3">
+                <FluentToggle
+                  id="modal-tg-bot-enabled"
+                  checked={tgBotEnabled}
+                  onChange={setTgBotEnabled}
+                  label={t('settings.alerts.tgBotEnabled')}
+                  description={t('settings.alerts.tgBotDesc')}
+                />
+                {tgBotEnabled && (
+                  <FormField label={t('settings.alerts.tgAllowedChats')}>
+                    <input
+                      className="input font-mono"
+                      placeholder={t('settings.alerts.tgAllowedPlaceholder')}
+                      value={tgAllowedChats}
+                      onChange={(e) => setTgAllowedChats(e.target.value)}
+                    />
+                  </FormField>
+                )}
+              </div>
             </>
           ) : (
             <>

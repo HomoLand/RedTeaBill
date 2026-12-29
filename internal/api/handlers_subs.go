@@ -139,6 +139,9 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.RollupCurrentMonth(ctx, uid)
+	if shouldRefreshNodeResources(&sub) {
+		s.triggerNodeResourceSync(uid, 15*time.Second)
+	}
 	writeJSON(w, http.StatusCreated, sub)
 }
 
@@ -180,7 +183,22 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.RollupCurrentMonth(ctx, uid)
+	if shouldRefreshNodeResources(&sub) &&
+		(existing.EffectivePrometheusNode() != sub.EffectivePrometheusNode() ||
+			existing.Status != sub.Status ||
+			existing.Category != sub.Category) {
+		s.triggerNodeResourceSync(uid, 15*time.Second)
+	}
 	writeJSON(w, http.StatusOK, sub)
+}
+
+func shouldRefreshNodeResources(sub *db.Subscription) bool {
+	if sub == nil || sub.Status != "active" {
+		return false
+	}
+	cat := strings.ToLower(strings.TrimSpace(sub.Category))
+	return (cat == "vps" || cat == "cloud_fixed" || cat == "hardware") &&
+		strings.TrimSpace(sub.EffectivePrometheusNode()) != ""
 }
 
 func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
@@ -475,27 +493,7 @@ func (s *Server) handleLLMParseSubscription(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Screenshot vision is disabled. Enable it in Settings -> AI Assistant."})
 		return
 	}
-	var existing []llm.ExistingSubscription
-	if subs, err := s.Store.ListSubscriptions(ctx, uid); err == nil {
-		for _, sub := range subs {
-			if strings.EqualFold(sub.Status, "retired") {
-				continue
-			}
-			existing = append(existing, llm.ExistingSubscription{
-				ID:              sub.ID,
-				Name:            sub.Name,
-				Vendor:          sub.Vendor,
-				Category:        sub.Category,
-				Currency:        sub.Currency,
-				Amount:          sub.Amount,
-				BillingCycle:    sub.BillingCycle,
-				NextRenewalDate: sub.NextRenewalDate,
-				AutoRenew:       sub.AutoRenew,
-				Status:          sub.Status,
-				LinkedEntity:    sub.LinkedEntity,
-			})
-		}
-	}
+	existing := s.buildExistingSubscriptionsForLLM(ctx, uid)
 	parsed, err := llm.ParseSmartEntry(ctx, nil, cfg, req.Text, req.Images, existing, time.Now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

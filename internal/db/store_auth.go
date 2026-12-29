@@ -279,6 +279,7 @@ func (d *DB) DeleteUser(ctx context.Context, userID string) error {
 		"data_sources",
 		"bills",
 		"subscriptions",
+		"entry_drafts",
 		"monthly_spend_history",
 		"notification_channels",
 		"alert_rules",

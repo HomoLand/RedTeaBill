@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronUp,
@@ -7,6 +7,8 @@ import {
   KeyRound,
   Settings2,
   SlidersHorizontal,
+  Sparkles,
+  Upload,
 } from 'lucide-react'
 import {
   FluentBadge,
@@ -15,6 +17,7 @@ import {
   FluentToggle,
 } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
+import { api } from '../../lib/api'
 import { isMultiVendorPanel, type ProviderMetaInfo } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 
@@ -106,9 +109,76 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
 
   const [revealed, setRevealed] = useState<Record<string, boolean>>({})
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [adaptOpen, setAdaptOpen] = useState(false)
+  const [adaptText, setAdaptText] = useState('')
+  const [adaptBusy, setAdaptBusy] = useState(false)
+  const [adaptMsg, setAdaptMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const adaptFileRef = useRef<HTMLInputElement>(null)
+  const adaptReqIdRef = useRef(0)
+
+  const runAIAdapt = async () => {
+    const raw = adaptText.trim()
+    if (!raw || adaptBusy) return
+    const reqId = ++adaptReqIdRef.current
+    setAdaptBusy(true)
+    setAdaptMsg(null)
+    try {
+      const looksSchema =
+        /"openapi"\s*:|"swagger"\s*:|^\s*openapi\s*:|^\s*swagger\s*:/im.test(raw)
+      const res = await api<{
+        endpoint_url?: string
+        auth_header?: string
+        auth_prefix?: string
+        balance_path?: string
+        usage_path?: string
+        currency?: string
+        scale_divisor?: number
+        usage_only?: boolean
+        explanation?: string
+      }>('/api/v1/llm/adapt-api', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint_url: String(cfgValues.endpoint_url || '').trim(),
+          sample_json: looksSchema ? '' : raw,
+          openapi_schema: looksSchema ? raw : '',
+          lang,
+        }),
+      })
+      if (adaptReqIdRef.current !== reqId) return
+      const next: Record<string, any> = { ...cfgValues }
+      if (res.endpoint_url) next.endpoint_url = res.endpoint_url
+      if (res.auth_header) next.auth_header = res.auth_header
+      if (res.auth_prefix !== undefined) next.auth_prefix = res.auth_prefix
+      if (res.balance_path !== undefined) next.balance_path = res.balance_path
+      if (res.usage_path !== undefined) next.usage_path = res.usage_path
+      if (res.currency) next.currency = res.currency
+      if (res.scale_divisor && res.scale_divisor > 0) next.scale_divisor = res.scale_divisor
+      if (res.usage_only !== undefined) next.usage_only = res.usage_only
+      onCfgChange(next)
+      setAdaptMsg({
+        ok: true,
+        text: res.explanation || '',
+      })
+    } catch (e: any) {
+      if (adaptReqIdRef.current !== reqId) return
+      setAdaptMsg({
+        ok: false,
+        text: e.message || '',
+      })
+    } finally {
+      if (adaptReqIdRef.current === reqId) {
+        setAdaptBusy(false)
+      }
+    }
+  }
 
   useEffect(() => {
+    adaptReqIdRef.current += 1
     setRevealed({})
+    setAdaptOpen(false)
+    setAdaptText('')
+    setAdaptBusy(false)
+    setAdaptMsg(null)
     setAdvancedOpen(
       hasCustomAdvancedValue(advancedFields, editingSource, cfgValues)
     )
@@ -386,6 +456,90 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
           </div>
         </FormField>
       </div>
+
+      {/* AI Auto-Adapt Panel for custom_ai */}
+      {provider?.provider === 'custom_ai' && (
+        <div className="rounded-xl border border-violet-500/25 bg-violet-500/[0.04] px-3.5 py-2.5 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setAdaptOpen((v) => !v)}
+            aria-expanded={adaptOpen}
+            className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-600 dark:text-violet-300">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('settings.wizard.aiAdaptTitle')}</span>
+            </span>
+            {adaptOpen ? (
+              <ChevronUp className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            )}
+          </button>
+          {adaptOpen && (
+            <div className="space-y-2.5 pt-1">
+              <div className="text-[11px] text-[var(--text-muted)]">
+                {t('settings.wizard.aiAdaptHint')}
+              </div>
+              <textarea
+                className="input font-mono text-[11px]"
+                rows={4}
+                value={adaptText}
+                onChange={(e) => setAdaptText(e.target.value)}
+                placeholder={t('settings.wizard.aiAdaptPlaceholder')}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <input
+                    ref={adaptFileRef}
+                    type="file"
+                    accept=".json,.yaml,.yml,.txt"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (!f) return
+                      const reader = new FileReader()
+                      reader.onload = () => {
+                        setAdaptText(String(reader.result || ''))
+                      }
+                      reader.readAsText(f.slice(0, 65536))
+                      e.target.value = ''
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => adaptFileRef.current?.click()}
+                    className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px]"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>{t('settings.wizard.aiAdaptLoadFile')}</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={adaptBusy || !adaptText.trim()}
+                  onClick={() => void runAIAdapt()}
+                  className="btn-primary !h-7 !min-h-0 !py-0 !px-3 text-[11px]"
+                >
+                  <Sparkles className={`w-3 h-3 ${adaptBusy ? 'animate-pulse' : ''}`} />
+                  <span>
+                    {adaptBusy
+                      ? t('settings.wizard.aiAdaptBusy')
+                      : t('settings.wizard.aiAdaptBtn')}
+                  </span>
+                </button>
+              </div>
+              {adaptMsg && (
+                <FluentInfoBar
+                  intent={adaptMsg.ok ? 'success' : 'error'}
+                  title={adaptMsg.ok ? t('settings.wizard.aiAdaptOk') : t('settings.wizard.aiAdaptFail')}
+                  message={adaptMsg.text || undefined}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Section 1: Credentials */}
       {visibleAuthFields.length > 0 && (

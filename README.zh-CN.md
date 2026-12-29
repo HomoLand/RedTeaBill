@@ -33,13 +33,14 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 - **多云余额、赠金与资产同步**
   接入 12 家公有云和边缘平台，同步现金余额、代金券/赠金、当月消耗、云上域名和包年包月实例账期。
 - **VPS 流量与节点监控**
-  原生对接 VirtFusion / Virtualizor 面板，小厂 VPS 可通过外部只读 Prometheus 补齐周期流量和 CPU、内存、磁盘使用率。支持双向、出站、入站、单边最大值计费模式与不限流量实例，PromQL 表达式可在网页内直接测试查看采样值。
+  原生对接 VirtFusion / Virtualizor 面板，并通过外部只读 Prometheus 补齐周期流量、资源使用率与节点硬件规格，方便跨节点对比性价比。支持双向、出站、入站、单边最大值计费模式与不限流量实例，PromQL 可在网页内直接测试查看采样值。
 - **AI 助手**
-  - **智能录入与截图识别**：粘贴文字或 `Ctrl+V` 截图，一次识别多个订阅、账单及 VPS 流量配额。
-  - **成本巡检与建议**：按需或按天/周/月自动更新，结合流量和节点用量排查闲置资源、重叠订阅和待消化赠金。
-  - **定期摘要推送**：通过 Telegram / Webhook 定时推送周报或月报。
-  - **续费评估与查账问答**：续费前快速评估值不值得续，顶部栏随时用自然语言查账。
-  - **PromQL 帮写**：根据你的需求一次生成一条或多条 PromQL，并一键填入测试。
+  - **智能录入、批量清洗与草稿箱**：支持文字、`Ctrl+V` 截图和 CSV / Markdown 账单批量识别；手动表单、智能录入、Telegram 与 MCP 提交的记录统一暂存进草稿箱，方便批量核对入账。
+  - **多轮 AI 操作台与买前推演**：支持多轮自然语言查账、买前预算与重叠评估，以及变更前后的差异预览与人工确认。
+  - **成本巡检、续费评估与告警归因**：按需或定期结合流量、节点用量与阶梯电价排查闲置与重叠；续费前快速评估是否值得续；告警时附带简短根因与建议。
+  - **定期摘要与 Telegram 双向 Bot**：定时推送周报或月报；支持在 Telegram 直接发文字或截图查账、推演、记账并点击按钮确认。
+  - **PromQL 与自定义接口辅助**：自然语言生成并测试 PromQL；粘贴示例 JSON 或 OpenAPI Schema 自动识别自定义 AI 接口字段映射。
+  - **内置 MCP Server**：接入外部 AI 客户端与 Agent，用于查账和暂存草稿。
 - **域名到期、AI 额度与电费计算**
   支持 Spaceship、Dynadot、Sav、Cloudflare 注册商 API 和零密钥 RDAP 到期追踪；汇总 OpenAI、OpenRouter、DeepSeek、硅基流动、Moonshot/Kimi 额度；内置单一、月度阶梯和年度累计阶梯电价，断线时保持上次读数或按静态功率估算。
 - **全网页配置，单二进制部署**
@@ -77,8 +78,8 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 | **公有云** | AWS（默认免费 CloudWatch，可选 Cost Explorer / Route 53 域名）、GCP（BigQuery 导出与赠金）、阿里云、腾讯云、华为云、**天翼云（CTYun）**、Azure、**Cloudflare**（付费订阅与 Registrar 域名）、DigitalOcean、Vultr、Linode、Hetzner |
 | **VPS 面板** | **VirtFusion**、**Virtualizor**（实例月流量、配额、计费周期与可选实例同步） |
 | **域名注册商** | Spaceship、Dynadot、**Sav**、Cloudflare Registrar、零密钥通用 RDAP |
-| **模型厂商** | **OpenAI**（按量或预付）、OpenRouter、DeepSeek、硅基流动（SiliconFlow）、Moonshot / Kimi，以及自定义余额接口 |
-| **电费、流量与通知** | 外部只读 Prometheus（电费、VPS 流量与节点资源）、Telegram Bot、通用 Webhook（告警去重 + 定期摘要） |
+| **模型厂商** | **OpenAI**（按量或预付）、OpenRouter、DeepSeek、硅基流动（SiliconFlow）、Moonshot / Kimi，以及自定义余额与已用接口 |
+| **电费、流量与通知** | 外部只读 Prometheus（电费、VPS 流量、节点资源与规格）、Telegram Bot（告警、摘要与 AI 对话）、通用 Webhook、**MCP Server** |
 
 ## 🚀 部署方式
 
@@ -148,6 +149,7 @@ make build
 
 - **系统级指标（`GET /metrics`）**：受 `METRICS_AUTH_MODE`（`none` / `bearer`）控制，仅暴露实例健康与聚合计数，不含任何用户的账单、账号、域名或密钥信息。
 - **用户级账单与额度指标（`GET /api/v1/metrics`）**：严格要求个人 API 令牌（`Authorization: Bearer rtb_...` 或 `X-API-Key: rtb_...`），浏览器会话 Cookie 与 ForwardAuth 请求头均返回 `401 Unauthorized`，严格只返回令牌所属用户的指标。
+- **MCP Server（`POST /api/v1/mcp`）**：Streamable HTTP 接口，仅接受 Personal API Token（`rtb_...`），按用户严格隔离并提供查询、草稿暂存与写入工具；可在**设置 → 安全与令牌**直接复制 JSON 配置。
 - **SSO 账号无本地密码**：`oidc` / `sso_header` 非本地账号仅允许通过外部单点登录认证，不可设置或使用本地密码；将本地账号切换为 SSO 会清除密码哈希并吊销现有会话。
 
 | 端点 | 指标分组 | 标签 | 说明 |

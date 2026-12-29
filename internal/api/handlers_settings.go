@@ -276,6 +276,18 @@ func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.R
 	if req.NodeDiskExpr == "" {
 		req.NodeDiskExpr = promcol.DefaultNodeDiskExpr
 	}
+	req.NodeCPUCoresExpr = strings.TrimSpace(req.NodeCPUCoresExpr)
+	if req.NodeCPUCoresExpr == "" {
+		req.NodeCPUCoresExpr = promcol.DefaultNodeCPUCoresExpr
+	}
+	req.NodeMemTotalExpr = strings.TrimSpace(req.NodeMemTotalExpr)
+	if req.NodeMemTotalExpr == "" {
+		req.NodeMemTotalExpr = promcol.DefaultNodeMemTotalExpr
+	}
+	req.NodeDiskTotalExpr = strings.TrimSpace(req.NodeDiskTotalExpr)
+	if req.NodeDiskTotalExpr == "" {
+		req.NodeDiskTotalExpr = promcol.DefaultNodeDiskTotalExpr
+	}
 	b, err := json.Marshal(req)
 	if err != nil {
 		writeInternalError(w, "marshal prometheus_config failed", err)
@@ -293,6 +305,9 @@ func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.R
 	if err := s.Store.SetUserSetting(ctx, uid, "prometheus_secrets", enc, true); err != nil {
 		writeInternalError(w, "save prometheus_secrets failed", err)
 		return
+	}
+	if req.Enabled && strings.TrimSpace(req.URL) != "" {
+		s.triggerNodeResourceSync(uid, 20*time.Second)
 	}
 	s.handleGetPrometheusSettings(w, r)
 }
@@ -421,6 +436,21 @@ func (s *Server) handleTestPrometheusQuery(w http.ResponseWriter, r *http.Reques
 			if expr == "" {
 				expr = promcol.DefaultNodeDiskExpr
 			}
+		case "node_cpu_cores":
+			expr = strings.TrimSpace(promCfg.NodeCPUCoresExpr)
+			if expr == "" {
+				expr = promcol.DefaultNodeCPUCoresExpr
+			}
+		case "node_mem_total":
+			expr = strings.TrimSpace(promCfg.NodeMemTotalExpr)
+			if expr == "" {
+				expr = promcol.DefaultNodeMemTotalExpr
+			}
+		case "node_disk_total":
+			expr = strings.TrimSpace(promCfg.NodeDiskTotalExpr)
+			if expr == "" {
+				expr = promcol.DefaultNodeDiskTotalExpr
+			}
 		}
 	}
 	if expr == "" {
@@ -435,7 +465,9 @@ func (s *Server) handleTestPrometheusQuery(w http.ResponseWriter, r *http.Reques
 	}
 	window := ""
 	rendered := expr
-	isNodeGoal := goal == "vps_tx" || goal == "vps_rx" || goal == "node_cpu" || goal == "node_mem" || goal == "node_disk"
+	isNodeGoal := goal == "vps_tx" || goal == "vps_rx" ||
+		goal == "node_cpu" || goal == "node_mem" || goal == "node_disk" ||
+		goal == "node_cpu_cores" || goal == "node_mem_total" || goal == "node_disk_total"
 	if isNodeGoal {
 		if node == "" && strings.Contains(expr, "{{node}}") {
 			if subs, err := s.Store.ListSubscriptions(ctx, uid); err == nil {
@@ -535,6 +567,12 @@ func (s *Server) handleTestPrometheusQuery(w http.ResponseWriter, r *http.Reques
 	case "node_cpu", "node_mem", "node_disk":
 		resp["unit"] = "%"
 		resp["sample_pct"] = round2(val)
+	case "node_cpu_cores":
+		resp["unit"] = "vCPU"
+		resp["sample_cores"] = round2(val)
+	case "node_mem_total", "node_disk_total":
+		resp["unit"] = "GB"
+		resp["sample_gb"] = round2(val)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

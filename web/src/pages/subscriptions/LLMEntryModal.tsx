@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Sparkles, ChevronDown, ChevronUp, ImagePlus, X } from 'lucide-react'
+import { Plus, Sparkles, ChevronDown, ChevronUp, ImagePlus, Inbox, Upload, X } from 'lucide-react'
 import { api, fmtBytes } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
@@ -9,6 +9,7 @@ import {
   FluentBadge,
   type ToastFn,
 } from '../../components/FluentUI'
+import { SegmentedControl } from '../../components/PagePrimitives'
 import {
   type BillFormState,
   type LLMDraftItem,
@@ -41,7 +42,7 @@ interface LLMEntryModalProps {
   onClose: () => void
   onEditSub: (preset: Partial<SubFormState>) => void
   onEditBill: (draft: BillFormState) => void
-  onSaved: (targetTab: 'plans' | 'bills') => void | Promise<void>
+  onSaved: (targetTab: 'plans' | 'bills' | 'drafts') => void | Promise<void>
   onToast?: ToastFn
 }
 
@@ -58,6 +59,10 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
 }) => {
   const { t } = createTranslator(lang)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const bulkFileInputRef = useRef<HTMLInputElement>(null)
+  const [inputMode, setInputMode] = useState<'single' | 'bulk'>('single')
+  const [bulkText, setBulkText] = useState('')
+  const [bulkFilename, setBulkFilename] = useState('')
   const [text, setText] = useState('')
   const [images, setImages] = useState<AttachedImage[]>([])
   const [dragOver, setDragOver] = useState(false)
@@ -77,6 +82,7 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
     setDrafts([])
     setShowRaw(false)
     setStep('input')
+    setInputMode('single')
     setImages([])
     setDragOver(false)
     setSupportsVision(true)
@@ -472,6 +478,134 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
     }
   }
 
+  const runBulkParse = async () => {
+    if (!bulkText.trim() || busy) return
+    setBusy(true)
+    setErr('')
+    try {
+      const res = await api<{ drafts?: any[]; pending_count?: number }>(
+        '/api/v1/llm/import-parse',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            content: bulkText,
+            filename: bulkFilename,
+            save_to_drafts: true,
+          }),
+        }
+      )
+      const count = Array.isArray(res.drafts) ? res.drafts.length : 0
+      onToast?.(t('subs.import.aiBulkSuccess', { count }), 'success')
+      setBulkText('')
+      setBulkFilename('')
+      onClose()
+      await onSaved('drafts')
+    } catch (e: any) {
+      setErr(e.message || t('subs.import.aiBulkFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveSelectedToDrafts = async () => {
+    const targets = drafts.filter((d) => d.selected && d.execStatus !== 'saved')
+    if (targets.length === 0 || saving) return
+    setSaving(true)
+    try {
+      const itemsPayload = targets.map((d) => {
+        const ytdFields =
+          d.category === 'electricity' &&
+          d.syncElecYtd &&
+          Number.isFinite(Number(d.ytdCumulativeKWh)) &&
+          Number(d.ytdCumulativeKWh) > 0
+            ? {
+                ytd_cumulative_kwh: Number(d.ytdCumulativeKWh),
+                ytd_year: Math.min(
+                  2100,
+                  Math.max(2000, Math.trunc(Number(d.ytdYear) || new Date().getFullYear())),
+                ),
+                ytd_month: Math.min(
+                  12,
+                  Math.max(1, Math.trunc(Number(d.ytdMonth) || new Date().getMonth() + 1)),
+                ),
+              }
+            : {}
+
+        let subLike: Record<string, any>
+        if (d.action === 'add_bill') {
+          const billPayload = buildBillPayload(
+            d,
+            items,
+            d.matchedSubId !== 'standalone' ? d.matchedSubId : '',
+          )
+          subLike = {
+            ...billPayload,
+            matched_subscription_id: billPayload.subscription_id || '',
+            name: billPayload.title,
+            advance_renewal: Boolean(d.advanceRenewal),
+            update_default_amount: Boolean(d.updateDefault),
+            ...ytdFields,
+            action: 'add_bill',
+          }
+        } else if (d.action === 'update_subscription') {
+          const existing =
+            d.matchedSubId !== 'standalone'
+              ? items.find((it) => it.id === d.matchedSubId) || null
+              : null
+          subLike = existing
+            ? {
+                ...buildSubUpdatePayload(d, existing),
+                action: 'update_subscription',
+                matched_subscription_id: existing.id,
+              }
+            : {
+                ...buildSubCreatePayload(d),
+                action: 'update_subscription',
+                matched_subscription_id: d.matchedSubId !== 'standalone' ? d.matchedSubId : '',
+              }
+        } else {
+          subLike = {
+            ...buildSubCreatePayload(d),
+            action: d.action,
+            ...(d.action === 'create_subscription_and_bill'
+              ? {
+                  paid_amount: Number(d.paidAmount) || 0,
+                  list_amount: Number(d.listAmount) || 0,
+                  discount_amount: Number(d.discountAmount) || 0,
+                  paid_date: d.paidDate,
+                  period_start: d.periodStart.trim(),
+                  period_end: d.periodEnd.trim(),
+                  promo_note: d.promoNote,
+                  usage_kwh: d.category === 'electricity' ? Math.max(0, Number(d.usageKWh) || 0) : 0,
+                  ...ytdFields,
+                }
+              : {}),
+          }
+        }
+
+        return {
+          source: 'smart_entry',
+          title: d.name.trim() || String(subLike.name || '').trim() || d.vendor.trim() || d.action,
+          action: d.action,
+          payload: subLike,
+        }
+      })
+      await api('/api/v1/drafts', {
+        method: 'POST',
+        body: JSON.stringify({ items: itemsPayload }),
+      })
+      onToast?.(t('subs.draft.savedToast'), 'success')
+      setText('')
+      setImages([])
+      onClose()
+      await onSaved('drafts')
+    } catch (e: any) {
+      onToast?.(e.message || t('subs.draft.saveFailed'), 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const canParse = !busy && (text.trim().length > 0 || images.length > 0)
 
   const unsavedDrafts = useMemo(
@@ -527,15 +661,29 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
             >
               {t('cancel')}
             </button>
-            <button
-              type="button"
-              onClick={runParse}
-              disabled={!canParse}
-              className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
-            >
-              <Sparkles className={`w-4 h-4 ${busy ? 'animate-pulse' : ''}`} />
-              <span>{busy ? t('subs.llm.parsing') : t('subs.llm.parseBtn')}</span>
-            </button>
+            {inputMode === 'bulk' ? (
+              <button
+                type="button"
+                onClick={() => void runBulkParse()}
+                disabled={busy || !bulkText.trim()}
+                className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+              >
+                <Sparkles className={`w-4 h-4 ${busy ? 'animate-pulse' : ''}`} />
+                <span>
+                  {busy ? t('subs.import.aiBulkParsing') : t('subs.import.aiBulkSubmit')}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={runParse}
+                disabled={!canParse}
+                className="btn-primary !h-9 !min-h-0 !py-0 px-4 text-xs"
+              >
+                <Sparkles className={`w-4 h-4 ${busy ? 'animate-pulse' : ''}`} />
+                <span>{busy ? t('subs.llm.parsing') : t('subs.llm.parseBtn')}</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -563,6 +711,17 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                       : t('subs.llm.editSubBtn')}
                   </button>
                 )}
+              {selectedDrafts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void saveSelectedToDrafts()}
+                  disabled={saving}
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs"
+                >
+                  <Inbox className="w-3.5 h-3.5" />
+                  <span>{t('subs.draft.saveSelected', { count: selectedDrafts.length })}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSaveSelected}
@@ -611,6 +770,72 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
               if (files.length > 0) void addFiles(files)
             }}
           >
+            <SegmentedControl
+              value={inputMode}
+              onChange={setInputMode}
+              items={[
+                { value: 'single', label: t('subs.import.aiModeSingle') },
+                { value: 'bulk', label: t('subs.import.aiModeBulk') },
+              ]}
+            />
+
+            {inputMode === 'bulk' ? (
+              <div className="space-y-3">
+                <textarea
+                  className="input font-mono text-xs"
+                  rows={8}
+                  placeholder={t('subs.import.aiBulkPlaceholder')}
+                  value={bulkText}
+                  onChange={(e) => setBulkText(e.target.value)}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <input
+                      ref={bulkFileInputRef}
+                      type="file"
+                      accept=".csv,.md,.txt"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (!f) return
+                        setBulkFilename(f.name)
+                        const reader = new FileReader()
+                        reader.onload = () => {
+                          const raw = String(reader.result || '')
+                          if (f.size > 65536 || raw.length > 65536) {
+                            onToast?.(t('subs.draft.bulkTruncatedWarn'), 'warning')
+                          }
+                          setBulkText(raw.slice(0, 65536))
+                        }
+                        reader.readAsText(f)
+                        e.target.value = ''
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => bulkFileInputRef.current?.click()}
+                      className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{t('subs.import.aiBulkLoadFile')}</span>
+                    </button>
+                  </div>
+                  {bulkFilename && (
+                    <span className="text-[11px] text-[var(--text-muted)] font-mono truncate max-w-[200px]">
+                      {bulkFilename}
+                    </span>
+                  )}
+                </div>
+                {err && (
+                  <FluentInfoBar
+                    intent="error"
+                    title={t('subs.import.aiBulkFailed')}
+                    message={err}
+                  />
+                )}
+              </div>
+            ) : (
+              <>
             <FluentInfoBar
               intent="info"
               title={t('subs.llm.infoTitle')}
@@ -729,6 +954,8 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
                 title={t('subs.llm.parseFailed')}
                 message={err}
               />
+            )}
+              </>
             )}
           </div>
         )}

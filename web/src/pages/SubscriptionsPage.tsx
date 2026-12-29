@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Layers, Receipt } from 'lucide-react'
-import { api, fmtMoney } from '../lib/api'
+import { Inbox, Layers, Receipt } from 'lucide-react'
+import { api, fmtMoney, safeJsonParse } from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
 import { FluentPivot, ConfirmDialog, type ToastFn } from '../components/FluentUI'
 import {
@@ -22,6 +22,7 @@ import {
 } from './subscriptions/types'
 import { PlansTab } from './subscriptions/PlansTab'
 import { BillsTab } from './subscriptions/BillsTab'
+import { DraftsTab, type EntryDraftItem } from './subscriptions/DraftsTab'
 import { SubscriptionModal } from './subscriptions/SubscriptionModal'
 import { BillModal } from './subscriptions/BillModal'
 import { RenewModal } from './subscriptions/RenewModal'
@@ -41,7 +42,7 @@ interface SubscriptionsPageProps {
   onToast?: ToastFn
   billIntent?: { category: string; nonce: number } | null
   onConsumeBillIntent?: () => void
-  navIntent?: { tab?: 'plans' | 'bills'; category?: string; q?: string; nonce: number } | null
+  navIntent?: { tab?: 'plans' | 'bills' | 'drafts'; category?: string; q?: string; nonce: number } | null
   onConsumeNavIntent?: () => void
 }
 
@@ -67,7 +68,11 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   const [accountingCur, setAccountingCur] = useState(
     baseCurrency && baseCurrency !== 'RTB' ? baseCurrency : 'CNY',
   )
-  const [activeTab, setActiveTab] = useState<'plans' | 'bills'>('plans')
+  const [activeTab, setActiveTab] = useState<'plans' | 'bills' | 'drafts'>('plans')
+  const [drafts, setDrafts] = useState<EntryDraftItem[]>([])
+  const [draftsLoading, setDraftsLoading] = useState(false)
+  const [draftBusy, setDraftBusy] = useState(false)
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null)
   const [plansCat, setPlansCat] = useState<string>('all')
   const [plansQuery, setPlansQuery] = useState('')
   const [billsCat, setBillsCat] = useState<string>('all')
@@ -117,6 +122,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   const [importOpen, setImportOpen] = useState(false)
   const subsReqIdRef = useRef(0)
   const billsReqIdRef = useRef(0)
+  const draftsReqIdRef = useRef(0)
 
   const getLiveRate = (fromCur: string, toCur: string) => computeLiveRate(fxRates, fromCur, toCur)
 
@@ -190,9 +196,26 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     }
   }
 
+  const loadDrafts = async () => {
+    const reqId = ++draftsReqIdRef.current
+    setDraftsLoading(true)
+    try {
+      const res = await api<{ items?: EntryDraftItem[]; pending_count?: number }>(
+        '/api/v1/drafts?status=pending'
+      )
+      if (reqId !== draftsReqIdRef.current) return
+      setDrafts(res.items || [])
+    } catch {
+      // Optional drafts fetch
+    } finally {
+      if (reqId === draftsReqIdRef.current) setDraftsLoading(false)
+    }
+  }
+
   useEffect(() => {
     load()
     loadBills()
+    loadDrafts()
     loadRates()
     if (!aiCaps) {
       loadLLMFlag()
@@ -204,7 +227,9 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     const targetTab = navIntent.tab || activeTab
     const rawCat = String(navIntent.category || '').trim()
     const nextQ = String(navIntent.q || '').trim()
-    if (targetTab === 'bills') {
+    if (targetTab === 'drafts') {
+      setActiveTab('drafts')
+    } else if (targetTab === 'bills') {
       const validCat = (BILL_CATEGORIES as readonly string[]).includes(rawCat) ? rawCat : 'all'
       setActiveTab('bills')
       setBillSubFilter('all')
@@ -241,12 +266,217 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
   const openCreateSub = (preset?: Partial<SubFormState>) => {
     setEditingId(null)
+    setEditingDraftId(null)
     setSubForm({ ...createEmptySubForm(), ...(preset || {}) })
+    setFormOpen(true)
+  }
+
+  const saveSubDraft = async () => {
+    if (!subForm.name.trim()) {
+      onToast?.(t('subs.draft.nameRequired'), 'warning')
+      return
+    }
+    setSaving(true)
+    try {
+      const payload = {
+        ...subForm,
+        amount: Number(subForm.amount) || 0,
+        custom_cycle_months: Number(subForm.custom_cycle_months) || 1,
+        traffic_quota_gb: Number(subForm.traffic_quota_gb) || 0,
+        traffic_reset_day: Number(subForm.traffic_reset_day) || 1,
+        tags: String(subForm.tagsText || '')
+          .split(/[,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        action: 'create_subscription',
+      }
+      delete (payload as any).tagsText
+      await api('/api/v1/drafts', {
+        method: 'POST',
+        body: JSON.stringify({
+          source: 'manual',
+          title: subForm.name.trim(),
+          action: 'create_subscription',
+          payload,
+        }),
+      })
+      onToast?.(t('subs.draft.savedToast'), 'success')
+      setFormOpen(false)
+      setActiveTab('drafts')
+      await loadDrafts()
+    } catch (e: any) {
+      onToast?.(e.message || t('subs.draft.saveFailed'), 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveBillDraft = async () => {
+    if (!billForm.title.trim()) {
+      onToast?.(t('bills.titleRequired'), 'warning')
+      return
+    }
+    setBillSaving(true)
+    try {
+      const payload: Record<string, any> = {
+        subscription_id: billForm.subscription_id || '',
+        matched_subscription_id: billForm.subscription_id || '',
+        title: billForm.title.trim(),
+        name: billForm.title.trim(),
+        vendor: billForm.vendor.trim(),
+        category: billForm.category,
+        currency: billForm.currency,
+        list_amount: Number(billForm.list_amount) || 0,
+        discount_amount: Number(billForm.discount_amount) || 0,
+        paid_amount: Number(billForm.paid_amount) || 0,
+        usage_kwh: billForm.category === 'electricity' ? Math.max(0, Number(billForm.usage_kwh) || 0) : 0,
+        paid_date: billForm.paid_date || todayISO(),
+        period_start: billForm.period_start.trim(),
+        period_end: billForm.period_end.trim(),
+        promo_note: billForm.promo_note.trim(),
+        notes: billForm.notes.trim(),
+        action: 'add_bill',
+      }
+      await api('/api/v1/drafts', {
+        method: 'POST',
+        body: JSON.stringify({
+          source: 'manual',
+          title: payload.title,
+          action: 'add_bill',
+          payload,
+        }),
+      })
+      onToast?.(t('subs.draft.savedToast'), 'success')
+      setBillModalOpen(false)
+      setActiveTab('drafts')
+      await loadDrafts()
+    } catch (e: any) {
+      onToast?.(e.message || t('subs.draft.saveFailed'), 'error')
+    } finally {
+      setBillSaving(false)
+    }
+  }
+
+  const applyDraftOne = async (draft: EntryDraftItem) => {
+    setDraftBusy(true)
+    try {
+      await api(`/api/v1/drafts/${draft.id}/apply`, { method: 'POST', body: '{}' })
+      onToast?.(t('subs.draft.appliedToast', { title: draft.title }), 'success')
+      await Promise.all([load(), loadBills(), loadDrafts()])
+      onChanged()
+    } catch (e: any) {
+      onToast?.(e.message || t('subs.draft.applyFailed'), 'error')
+    } finally {
+      setDraftBusy(false)
+    }
+  }
+
+  const applyDraftBatch = async (ids: string[]) => {
+    if (ids.length === 0) return
+    setDraftBusy(true)
+    try {
+      const res = await api<{ applied: number; failed: number }>('/api/v1/drafts/apply-batch', {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      })
+      onToast?.(
+        t('subs.draft.batchAppliedToast', { ok: res.applied || 0, fail: res.failed || 0 }),
+        res.failed > 0 ? 'warning' : 'success'
+      )
+      await Promise.all([load(), loadBills(), loadDrafts()])
+      onChanged()
+    } catch (e: any) {
+      onToast?.(e.message || t('subs.draft.applyFailed'), 'error')
+    } finally {
+      setDraftBusy(false)
+    }
+  }
+
+  const deleteDraftOne = async (draft: EntryDraftItem) => {
+    setDraftBusy(true)
+    try {
+      await api(`/api/v1/drafts/${draft.id}`, { method: 'DELETE' })
+      onToast?.(t('subs.draft.deletedToast'), 'success')
+      await loadDrafts()
+    } catch (e: any) {
+      onToast?.(e.message || t('subs.draft.applyFailed'), 'error')
+    } finally {
+      setDraftBusy(false)
+    }
+  }
+
+  const editDraftFull = (draft: EntryDraftItem) => {
+    const p = safeJsonParse<Record<string, any>>(draft.payload_json, {})
+    setEditingDraftId(draft.id)
+    if (draft.action === 'add_bill') {
+      const cur = String(p.currency || accountingCur).toUpperCase()
+      const paid = Number(p.paid_amount ?? p.amount ?? 0)
+      const list = Number(p.list_amount ?? paid)
+      const disc = Number(p.discount_amount ?? 0)
+      const rate = getLiveRate(cur, accountingCur)
+      setEditingBillId(null)
+      setBillForm({
+        subscription_id: String(p.subscription_id || p.matched_subscription_id || ''),
+        title: String(p.title || p.name || draft.title || ''),
+        vendor: String(p.vendor || ''),
+        category: String(p.category || 'other'),
+        currency: cur,
+        list_amount: String(list),
+        discount_amount: String(disc),
+        paid_amount: String(paid),
+        usage_kwh: p.usage_kwh ? String(p.usage_kwh) : '',
+        paid_date: String(p.paid_date || todayISO()),
+        period_start: String(p.period_start || ''),
+        period_end: String(p.period_end || ''),
+        promo_note: String(p.promo_note || ''),
+        notes: String(p.notes || draft.note || ''),
+      })
+      setBillFxDirty(false)
+      setBillFxRate(rate > 0 ? formatRateInput(rate) : '')
+      setBillBaseAmount(rate > 0 ? String(round2(paid * rate)) : '')
+      setBillModalOpen(true)
+      return
+    }
+    if (draft.action === 'update_subscription') {
+      const targetId = String(p.matched_subscription_id || '').trim()
+      const exists = Boolean(targetId && items.some((it) => it.id === targetId))
+      setEditingId(exists ? targetId : null)
+      if (!exists) {
+        onToast?.(t('subs.draft.targetMissingWarn'), 'warning')
+      }
+    } else {
+      setEditingId(null)
+      if (draft.action === 'create_subscription_and_bill') {
+        onToast?.(t('subs.draft.subAndBillEditWarn'), 'info')
+      }
+    }
+    setSubForm({
+      ...createEmptySubForm(),
+      name: String(p.name || draft.title || ''),
+      category: String(p.category || 'vps'),
+      vendor: String(p.vendor || ''),
+      billing_type: String(p.billing_type || 'fixed'),
+      currency: String(p.currency || accountingCur).toUpperCase(),
+      amount: p.amount ?? 0,
+      billing_cycle: String(p.billing_cycle || 'monthly'),
+      custom_cycle_months: p.custom_cycle_months || 1,
+      next_renewal_date: String(p.next_renewal_date || todayISO()),
+      auto_renew: Boolean(p.auto_renew),
+      status: String(p.status || 'active'),
+      linked_entity: String(p.linked_entity || ''),
+      prometheus_node: String(p.prometheus_node || ''),
+      traffic_quota_gb: p.traffic_quota_gb ?? 0,
+      traffic_reset_day: p.traffic_reset_day || 1,
+      traffic_mode: String(p.traffic_mode || 'both'),
+      tagsText: Array.isArray(p.tags) ? p.tags.join(', ') : '',
+      notes: String(p.notes || draft.note || ''),
+    })
     setFormOpen(true)
   }
 
   const openEditSub = (it: SubscriptionItem) => {
     setEditingId(it.id)
+    setEditingDraftId(null)
     setSubForm({
       name: it.name || '',
       category: it.category || 'vps',
@@ -292,6 +522,11 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       } else {
         await api('/api/v1/subscriptions', { method: 'POST', body: JSON.stringify(payload) })
         onToast?.(t('subs.added', { name: payload.name }), 'success')
+      }
+      if (editingDraftId) {
+        await api(`/api/v1/drafts/${editingDraftId}`, { method: 'DELETE' })
+        setEditingDraftId(null)
+        await loadDrafts()
       }
       setFormOpen(false)
       await load()
@@ -378,6 +613,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
   const openCreateBill = (presetSubId = '') => {
     setEditingBillId(null)
+    setEditingDraftId(null)
     const linked = presetSubId ? items.find((it) => it.id === presetSubId) || null : null
     const draft = createEmptyBillForm(accountingCur, linked)
     const rate = getLiveRate(draft.currency, accountingCur)
@@ -390,6 +626,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
 
   const openEditBill = (b: BillItem) => {
     setEditingBillId(b.id)
+    setEditingDraftId(null)
     const cur = b.currency || accountingCur
     const lockCur = b.base_currency && b.base_currency !== 'RTB' ? b.base_currency : accountingCur
     const rate = Number(b.fx_rate) > 0 ? Number(b.fx_rate) : getLiveRate(cur, lockCur)
@@ -457,6 +694,11 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         await api('/api/v1/bills', { method: 'POST', body: JSON.stringify(payload) })
         onToast?.(t('bills.added', { title: payload.title }), 'success')
       }
+      if (editingDraftId) {
+        await api(`/api/v1/drafts/${editingDraftId}`, { method: 'DELETE' })
+        setEditingDraftId(null)
+        await loadDrafts()
+      }
       setBillModalOpen(false)
       await loadBills()
       onChanged()
@@ -489,12 +731,25 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         items={[
           { key: 'plans', label: t('subs.tabPlans'), icon: Layers, count: items.length },
           { key: 'bills', label: t('subs.tabBills'), icon: Receipt, count: bills.length },
+          { key: 'drafts', label: t('subs.tab.drafts'), icon: Inbox, count: drafts.length },
         ]}
         activeKey={activeTab}
         onChange={setActiveTab}
       />
 
-      {activeTab === 'plans' ? (
+      {activeTab === 'drafts' ? (
+        <DraftsTab
+          lang={lang}
+          drafts={drafts}
+          baseCur={baseCur}
+          loading={draftsLoading}
+          busy={draftBusy}
+          onApplyOne={applyDraftOne}
+          onApplyBatch={applyDraftBatch}
+          onEdit={editDraftFull}
+          onDelete={deleteDraftOne}
+        />
+      ) : activeTab === 'plans' ? (
         <PlansTab
           lang={lang}
           items={items}
@@ -548,7 +803,11 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         saving={saving}
         onChange={setSubForm}
         onSubmit={saveSub}
-        onClose={() => setFormOpen(false)}
+        onSaveDraft={editingDraftId ? undefined : saveSubDraft}
+        onClose={() => {
+          setFormOpen(false)
+          setEditingDraftId(null)
+        }}
       />
 
       <RenewModal
@@ -588,7 +847,11 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
           setBillFxDirty(dirty)
         }}
         onSubmit={saveBill}
-        onClose={() => setBillModalOpen(false)}
+        onSaveDraft={editingDraftId ? undefined : saveBillDraft}
+        onClose={() => {
+          setBillModalOpen(false)
+          setEditingDraftId(null)
+        }}
       />
 
       <LLMEntryModal
@@ -610,7 +873,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         }}
         onSaved={async (tab) => {
           setActiveTab(tab)
-          await Promise.all([load(), loadBills()])
+          await Promise.all([load(), loadBills(), loadDrafts()])
           onChanged()
         }}
         onToast={onToast}

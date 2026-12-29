@@ -27,6 +27,7 @@ interface BillModalProps {
   onFormChange: (next: BillFormState) => void
   onFxChange: (rate: string, baseAmt: string, dirty: boolean) => void
   onSubmit: (e: React.FormEvent) => void
+  onSaveDraft?: () => void
   onClose: () => void
 }
 
@@ -44,6 +45,7 @@ export const BillModal: React.FC<BillModalProps> = ({
   onFormChange,
   onFxChange,
   onSubmit,
+  onSaveDraft,
   onClose,
 }) => {
   const { t } = createTranslator(lang)
@@ -179,6 +181,16 @@ export const BillModal: React.FC<BillModalProps> = ({
           >
             {t('cancel')}
           </button>
+          {!editingId && onSaveDraft && (
+            <button
+              type="button"
+              onClick={onSaveDraft}
+              disabled={saving}
+              className="btn-secondary !h-9 !min-h-0 !py-0 px-4 text-xs"
+            >
+              {t('subs.draft.saveBtn')}
+            </button>
+          )}
           <button
             type="submit"
             form="bill-edit-form"

@@ -100,7 +100,10 @@ func TestGenerateCostInsightsOpenAIAndClamping(t *testing.T) {
 }
 
 func TestGenerateCostInsightsGeminiAndSnapshotSanitization(t *testing.T) {
+	var seenBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		seenBody = string(raw)
 		w.Header().Set("Content-Type", "application/json")
 		content := "```json\n" + `{"summary":"All looks lean.","health_score":91,"potential_monthly_saving":12.5,"recommendations":[{"severity":"medium","category":"unknown_cat","title":"Switch to annual billing","summary":"Save ~15%","evidence":"Monthly 10 USD","action":"Consider annual","estimated_monthly_saving":12.5}]}` + "\n```"
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -123,7 +126,34 @@ func TestGenerateCostInsightsGeminiAndSnapshotSanitization(t *testing.T) {
 		Model:    "gemini-2.0-flash",
 		APIKey:   "gem-secret-key",
 	}
-	snap := InsightsSnapshot{DisplayCurrency: "USD", TotalMonthly: 42}
+	balFalse := false
+	snap := InsightsSnapshot{
+		DisplayCurrency:    "USD",
+		AccountingCurrency: "CNY",
+		TotalMonthly:       42,
+		VPSTraffic: []InsightVPSItem{
+			{Name: "jp-01", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31", ResetDay: 1, Tags: []string{"backup"}},
+		},
+		CloudAccounts: []InsightCloudItem{
+			{Provider: "ctyun", AccountName: "CTYun", Currency: "CNY", CreditsApplied: 10, BalanceSupported: &balFalse},
+		},
+		AIAccounts: []InsightAIItem{
+			{Provider: "openai", AccountName: "OpenAI", Currency: "USD", TotalUsage: 12, UsageOnly: true},
+		},
+		Electricity: &InsightPowerSummary{
+			KWh30d: 300, Cost30d: 195, Source: "live", PowerSourceMode: "prometheus_fallback",
+			TariffMode: "tiered", TierCycle: "annual", TariffCurrency: "CNY",
+			Tiers: []InsightPowerTier{{UpToKWh: 2000, Rate: 0.6}, {UpToKWh: 5000, Rate: 0.65}, {UpToKWh: 0, Rate: 0.9}},
+			CurrentBreakdown: []InsightPowerTierUsage{{Label: "Tier 2", KWh: 300, Rate: 0.65, Amount: 195}},
+			RecentBills: []InsightPowerBill{{PaidDate: "2026-11-15", UsageKWh: 310, PaidAmount: 190, Currency: "CNY", DisplayAmount: 27}},
+		},
+		Domains: []InsightDomainItem{
+			{Domain: "example.com", Registrar: "spaceship", ExpiresAt: "2027-06-01", Status: []string{"ok"}},
+		},
+		RecentBills: []InsightBillItem{
+			{Title: "Box", Category: "vps", PaidDate: "2026-12-01", PaidAmount: 10, Currency: "USD", DisplayAmount: 10},
+		},
+	}
 	rawSnap, _ := json.Marshal(snap)
 	for _, forbidden := range []string{"secret", "api_key", "password", "linked_entity", "prometheus_node", "external_ref", "notes"} {
 		if strings.Contains(strings.ToLower(string(rawSnap)), forbidden) {
@@ -134,6 +164,11 @@ func TestGenerateCostInsightsGeminiAndSnapshotSanitization(t *testing.T) {
 	report, err := GenerateCostInsights(context.Background(), srv.Client(), cfg, snap, "en", time.Now().UTC())
 	if err != nil {
 		t.Fatalf("Gemini GenerateCostInsights failed: %v", err)
+	}
+	for _, want := range []string{"tariff_mode", "current_breakdown", "balance_supported", "usage_only", "period_start"} {
+		if !strings.Contains(seenBody, want) {
+			t.Fatalf("expected Gemini prompt/payload to include %q", want)
+		}
 	}
 	if report.HealthScore != 91 || report.PotentialMonthlySaving != 12.5 || report.Language != "en" {
 		t.Fatalf("unexpected gemini report: %+v", report)

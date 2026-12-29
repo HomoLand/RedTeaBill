@@ -861,3 +861,57 @@ func TestFloat64PrecisionAndPostgresV5Migration(t *testing.T) {
 		t.Fatalf("expected VND rate to be persisted")
 	}
 }
+
+func TestEntryDraftsCRUDAndIsolation(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "drafts.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	u1 := &User{Username: "alice", Role: "admin", AuthProvider: "local", Enabled: true}
+	u2 := &User{Username: "bob", Role: "user", AuthProvider: "local", Enabled: true}
+	if err := d.CreateUser(ctx, u1); err != nil {
+		t.Fatalf("create u1: %v", err)
+	}
+	if err := d.CreateUser(ctx, u2); err != nil {
+		t.Fatalf("create u2: %v", err)
+	}
+
+	dr := &EntryDraft{
+		UserID:      u1.ID,
+		Source:      "mcp",
+		Title:       "Draft VPS",
+		Action:      "create_subscription",
+		PayloadJSON: `{"name":"Draft VPS","amount":12,"currency":"USD"}`,
+		Note:        "pending review",
+	}
+	if err := d.CreateEntryDraft(ctx, dr); err != nil {
+		t.Fatalf("create draft: %v", err)
+	}
+	if cnt, err := d.CountPendingEntryDrafts(ctx, u1.ID); err != nil || cnt != 1 {
+		t.Fatalf("expected pending count 1, got %d err=%v", cnt, err)
+	}
+	if other, err := d.GetEntryDraft(ctx, u2.ID, dr.ID); err != nil || other != nil {
+		t.Fatalf("expected cross-user get nil, got %+v err=%v", other, err)
+	}
+	if deleted, err := d.DeleteEntryDraft(ctx, u2.ID, dr.ID); err != nil || deleted {
+		t.Fatalf("expected cross-user delete false, got %v err=%v", deleted, err)
+	}
+	dr.Title = "Updated Draft VPS"
+	dr.Status = "applied"
+	if err := d.UpdateEntryDraft(ctx, dr); err != nil {
+		t.Fatalf("update draft: %v", err)
+	}
+	if cnt, _ := d.CountPendingEntryDrafts(ctx, u1.ID); cnt != 0 {
+		t.Fatalf("expected pending count 0 after applied, got %d", cnt)
+	}
+	items, err := d.ListEntryDrafts(ctx, u1.ID, "applied")
+	if err != nil || len(items) != 1 || items[0].Title != "Updated Draft VPS" {
+		t.Fatalf("list applied drafts failed: %+v err=%v", items, err)
+	}
+	if ok, err := d.DeleteEntryDraft(ctx, u1.ID, dr.ID); err != nil || !ok {
+		t.Fatalf("delete draft failed: %v %v", ok, err)
+	}
+}

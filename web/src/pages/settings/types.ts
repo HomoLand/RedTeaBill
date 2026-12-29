@@ -35,6 +35,9 @@ export interface PrometheusSettings {
   node_cpu_expr?: string
   node_mem_expr?: string
   node_disk_expr?: string
+  node_cpu_cores_expr?: string
+  node_mem_total_expr?: string
+  node_disk_total_expr?: string
 }
 
 export interface PowerSourceSettings {
@@ -92,6 +95,7 @@ export interface LLMSettings {
   renewal_advice_enabled?: boolean
   promql_assist_enabled?: boolean
   qa_enabled?: boolean
+  alert_attribution_enabled?: boolean
   source_id?: string
 }
 

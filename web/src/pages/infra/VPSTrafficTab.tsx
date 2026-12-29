@@ -122,11 +122,24 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
               ? [distinctVendorLabel, t('infra.vps.sharedPack')].filter(Boolean).join(' · ')
               : distinctVendorLabel
 
-            const resMetrics: { key: string; label: string; value: number | null | undefined }[] = [
-              { key: 'cpu', label: t('infra.vps.resCpu'), value: v.cpu_avg_7d_pct },
-              { key: 'mem', label: t('infra.vps.resMem'), value: v.mem_avg_7d_pct },
-              { key: 'disk', label: t('infra.vps.resDisk'), value: v.disk_used_pct },
+            const resMetrics: { key: string; label: string; title: string; value: number | null | undefined }[] = [
+              { key: 'cpu', label: t('infra.vps.resCpu'), title: `${t('infra.vps.resCpu')} (7d)`, value: v.cpu_avg_7d_pct },
+              { key: 'mem', label: t('infra.vps.resMem'), title: `${t('infra.vps.resMem')} (7d)`, value: v.mem_avg_7d_pct },
+              { key: 'disk', label: t('infra.vps.resDisk'), title: t('infra.vps.resDisk'), value: v.disk_used_pct },
             ]
+            const fmtCapGB = (gb: number) =>
+              gb >= 1024 ? `${(gb / 1024).toFixed(gb >= 10240 ? 0 : 1)} TB` : `${gb.toFixed(gb >= 100 ? 0 : 1)} GB`
+            const capParts: string[] = []
+            if (typeof v.cpu_cores === 'number' && Number.isFinite(v.cpu_cores) && v.cpu_cores > 0) {
+              capParts.push(`${Number.isInteger(v.cpu_cores) ? v.cpu_cores : v.cpu_cores.toFixed(1)} vCPU`)
+            }
+            if (typeof v.mem_total_gb === 'number' && Number.isFinite(v.mem_total_gb) && v.mem_total_gb > 0) {
+              capParts.push(fmtCapGB(v.mem_total_gb))
+            }
+            if (typeof v.disk_total_gb === 'number' && Number.isFinite(v.disk_total_gb) && v.disk_total_gb > 0) {
+              capParts.push(fmtCapGB(v.disk_total_gb))
+            }
+            const specText = capParts.join(' · ')
 
             return (
               <div
@@ -259,30 +272,41 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                             </span>
                           </div>
                         )}
-                        <div className="grid grid-cols-3 gap-2.5">
+                        {specText && (
+                          <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                            <span className="shrink-0">{t('infra.vps.resSpec')}</span>
+                            <span
+                              className="font-medium text-[var(--text-secondary)] truncate"
+                              title={specText}
+                            >
+                              {specText}
+                            </span>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-3 gap-2">
                           {resMetrics.map((m) => {
                             const hasVal = typeof m.value === 'number' && Number.isFinite(m.value)
                             const val = hasVal ? Number(m.value) : 0
                             const rHigh = hasVal && val >= 85
                             const rMid = hasVal && !rHigh && val >= 65
                             return (
-                              <div key={m.key} className="space-y-1 min-w-0">
+                              <div key={m.key} className="space-y-1 min-w-0" title={m.title}>
                                 <div className="flex items-center justify-between gap-1 text-[10.5px] tabular-nums">
-                                  <span className="text-[var(--text-muted)] truncate">
+                                  <span className="text-[var(--text-muted)] shrink-0">
                                     {m.label}
                                   </span>
                                   <span
                                     className={
                                       !hasVal
-                                        ? 'text-[var(--text-muted)]'
+                                        ? 'text-[var(--text-muted)] shrink-0'
                                         : rHigh
-                                          ? 'text-red-500 font-semibold'
+                                          ? 'text-red-500 font-semibold shrink-0'
                                           : rMid
-                                            ? 'text-amber-600 dark:text-amber-400 font-semibold'
-                                            : 'text-[var(--text-secondary)] font-medium'
+                                            ? 'text-amber-600 dark:text-amber-400 font-semibold shrink-0'
+                                            : 'text-[var(--text-secondary)] font-medium shrink-0'
                                     }
                                   >
-                                    {hasVal ? `${val.toFixed(1)}%` : '--'}
+                                    {hasVal ? `${val.toFixed(val >= 100 ? 0 : 1)}%` : '--'}
                                   </span>
                                 </div>
                                 {hasVal ? (

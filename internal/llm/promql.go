@@ -10,13 +10,16 @@ import (
 
 // ValidPromQLGoals enumerates the supported PromQL generation targets.
 var ValidPromQLGoals = map[string]bool{
-	"power_30d": true,
-	"power_ytd": true,
-	"vps_tx":    true,
-	"vps_rx":    true,
-	"node_cpu":  true,
-	"node_mem":  true,
-	"node_disk": true,
+	"power_30d":       true,
+	"power_ytd":       true,
+	"vps_tx":          true,
+	"vps_rx":          true,
+	"node_cpu":        true,
+	"node_mem":        true,
+	"node_disk":       true,
+	"node_cpu_cores":  true,
+	"node_mem_total":  true,
+	"node_disk_total": true,
 }
 
 // PromQLAssistRequest supplies optional goal ("auto" or empty lets the model infer it),
@@ -30,6 +33,9 @@ type PromQLAssistRequest struct {
 	CurrentExprs     map[string]string `json:"current_exprs,omitempty"`
 	LastError        string            `json:"last_error,omitempty"`
 	AvailableMetrics []string          `json:"available_metrics,omitempty"`
+	PowerMode        string            `json:"power_mode,omitempty"`
+	TariffTierCycle  string            `json:"tariff_tier_cycle,omitempty"`
+	TrafficMode      string            `json:"traffic_mode,omitempty"`
 	Lang             string            `json:"lang"`
 }
 
@@ -59,6 +65,9 @@ var promqlGoalOrder = []string{
 	"node_cpu",
 	"node_mem",
 	"node_disk",
+	"node_cpu_cores",
+	"node_mem_total",
+	"node_disk_total",
 }
 
 func defaultGoalForTab(tab string) string {
@@ -88,6 +97,12 @@ func promqlGoalDirective(goal string) string {
 		return "Goal: node_mem — MUST preserve placeholder {{node}}. Return 7-day average memory utilization percentage (0..100)."
 	case "node_disk":
 		return "Goal: node_disk — MUST preserve placeholder {{node}}. Return current disk utilization percentage (0..100), excluding virtual filesystems such as tmpfs/overlay/squashfs and pseudo mounts."
+	case "node_cpu_cores":
+		return "Goal: node_cpu_cores — MUST preserve placeholder {{node}}. Return total vCPU core count as a positive numeric value."
+	case "node_mem_total":
+		return "Goal: node_mem_total — MUST preserve placeholder {{node}}. Return total RAM capacity in GB (bytes / 1073741824)."
+	case "node_disk_total":
+		return "Goal: node_disk_total — MUST preserve placeholder {{node}}. Return total usable disk capacity in GB (bytes / 1073741824), excluding tmpfs/overlay/squashfs and pseudo mounts."
 	default:
 		return "Return a valid Prometheus instant-query PromQL expression returning a single numeric value."
 	}
@@ -134,10 +149,11 @@ func GeneratePromQLAssist(ctx context.Context, client *http.Client, cfg Config, 
 	if isAuto {
 		var sb strings.Builder
 		sb.WriteString("Automatically infer ALL relevant target \"goal\" entries requested by the user (use context_tab only as a tie-breaker when the description is ambiguous).\n")
-		sb.WriteString("Return 1 or more items in \"items\" (at most 1 item per goal, up to 7 total). Examples:\n")
-		sb.WriteString("- Broad VPS collection / monitoring -> vps_tx, vps_rx, node_cpu, node_mem, node_disk\n")
+		sb.WriteString("Return 1 or more items in \"items\" (at most 1 item per goal, up to 10 total). Examples:\n")
+		sb.WriteString("- Broad VPS collection / monitoring -> vps_tx, vps_rx, node_cpu, node_mem, node_disk (plus node_cpu_cores, node_mem_total, node_disk_total when specs/capacity are requested)\n")
 		sb.WriteString("- VPS traffic only -> vps_tx, vps_rx\n")
 		sb.WriteString("- Node resources only -> node_cpu, node_mem, node_disk\n")
+		sb.WriteString("- Node capacity / specs -> node_cpu_cores, node_mem_total, node_disk_total\n")
 		sb.WriteString("- Electricity / power -> power_30d (and power_ytd if annual/YTD cumulative is relevant)\n")
 		sb.WriteString("- Single specific metric or troubleshooting -> 1 item\n")
 		sb.WriteString("Allowed goal values and rules:\n")
@@ -157,11 +173,12 @@ func GeneratePromQLAssist(ctx context.Context, client *http.Client, cfg Config, 
 		"- Return valid PromQL expressions, each returning a single numeric scalar/vector series (no comments, no markdown fences inside expr).\n" +
 		"- Prefer metric names from available_metrics when provided; if none match cleanly, still propose the best standard expression and note the assumption in notes.\n" +
 		"- Treat current_exprs (if present) as a reference for the user's exporter conventions, metric prefixes, label names/selectors (e.g. job, instance, host, device, mountpoint), and filter patterns so newly generated expressions stay consistent with already-written ones.\n" +
+		"- When tariff_tier_cycle is \"annual\", electricity PromQL requests may benefit from generating both power_30d and power_ytd.\n" +
 		"- If last_error and current_expr/current_exprs are supplied, diagnose and fix the relevant expression(s).\n" +
 		"- Never wrap placeholders {{node}} or {{window}} incorrectly.\n" +
 		"- " + langDirective + "\n" +
 		"- Wrap your final answer in a single " + jsonFence + "json ... " + jsonFence + " block matching:\n" +
-		`{"summary":"...","items":[{"goal":"power_30d|power_ytd|vps_tx|vps_rx|node_cpu|node_mem|node_disk","expr":"...","explanation":"...","matched_metrics":["..."],"notes":"..."}]}`
+		`{"summary":"...","items":[{"goal":"power_30d|power_ytd|vps_tx|vps_rx|node_cpu|node_mem|node_disk|node_cpu_cores|node_mem_total|node_disk_total","expr":"...","explanation":"...","matched_metrics":["..."],"notes":"..."}]}`
 
 	inputMap := map[string]any{
 		"description":       desc,
@@ -173,6 +190,15 @@ func GeneratePromQLAssist(ctx context.Context, client *http.Client, cfg Config, 
 	}
 	if tab := strings.ToLower(strings.TrimSpace(req.ContextTab)); tab != "" {
 		inputMap["context_tab"] = tab
+	}
+	if pm := strings.ToLower(strings.TrimSpace(req.PowerMode)); pm != "" {
+		inputMap["power_mode"] = pm
+	}
+	if tc := strings.ToLower(strings.TrimSpace(req.TariffTierCycle)); tc != "" {
+		inputMap["tariff_tier_cycle"] = tc
+	}
+	if tm := strings.ToLower(strings.TrimSpace(req.TrafficMode)); tm != "" {
+		inputMap["traffic_mode"] = tm
 	}
 	if ce := strings.TrimSpace(req.CurrentExpr); ce != "" {
 		inputMap["current_expr"] = ce

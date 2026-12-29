@@ -289,6 +289,9 @@ func (s *Server) handleLLMPromQLAssist(w http.ResponseWriter, r *http.Request) {
 		ctxTab = ""
 	}
 	promCfg := s.GetPrometheusConfig(ctx, uid)
+	powerCfg := s.GetPowerSourceConfig(ctx, uid)
+	trafficCfg := s.GetTrafficSourceConfig(ctx, uid)
+	tariff := s.GetElectricityTariff(ctx, uid)
 	var currentExprs map[string]string
 	if req.CurrentExprs != nil {
 		currentExprs = make(map[string]string, len(req.CurrentExprs))
@@ -306,16 +309,17 @@ func (s *Server) handleLLMPromQLAssist(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		powerCfg := s.GetPowerSourceConfig(ctx, uid)
-		trafficCfg := s.GetTrafficSourceConfig(ctx, uid)
 		currentExprs = map[string]string{
-			"power_30d": powerCfg.PromQLExpr,
-			"power_ytd": powerCfg.YTDPromQLExpr,
-			"vps_tx":    trafficCfg.VPSTXExpr,
-			"vps_rx":    trafficCfg.VPSRXExpr,
-			"node_cpu":  promCfg.NodeCPUExpr,
-			"node_mem":  promCfg.NodeMemExpr,
-			"node_disk": promCfg.NodeDiskExpr,
+			"power_30d":       powerCfg.PromQLExpr,
+			"power_ytd":       powerCfg.YTDPromQLExpr,
+			"vps_tx":          trafficCfg.VPSTXExpr,
+			"vps_rx":          trafficCfg.VPSRXExpr,
+			"node_cpu":        promCfg.NodeCPUExpr,
+			"node_mem":        promCfg.NodeMemExpr,
+			"node_disk":       promCfg.NodeDiskExpr,
+			"node_cpu_cores":  promCfg.NodeCPUCoresExpr,
+			"node_mem_total":  promCfg.NodeMemTotalExpr,
+			"node_disk_total": promCfg.NodeDiskTotalExpr,
 		}
 	}
 	for k, v := range currentExprs {
@@ -374,6 +378,9 @@ func (s *Server) handleLLMPromQLAssist(w http.ResponseWriter, r *http.Request) {
 		CurrentExprs:     currentExprs,
 		LastError:        cleanErr,
 		AvailableMetrics: available,
+		PowerMode:        powerCfg.Mode,
+		TariffTierCycle:  tariff.TierCycle,
+		TrafficMode:      trafficCfg.Mode,
 		Lang:             lang,
 	})
 	if err != nil {
@@ -423,23 +430,44 @@ func (s *Server) handleLLMRenewalAdvice(w http.ResponseWriter, r *http.Request) 
 	allSubs, _ := s.Store.ListSubscriptions(ctx, uid)
 	allBills, _ := s.Store.ListBills(ctx, uid, sub.ID)
 	peerCount := 0
+	var peers []llm.RenewalPeerItem
 	for _, other := range allSubs {
 		if other.ID != sub.ID && other.Status == "active" && strings.EqualFold(other.Category, sub.Category) {
 			peerCount++
+			otherBase := s.FX.Convert(other.Amount, other.Currency, displayCur)
+			otherMonthly := renewal.MonthlyAmortized(otherBase, other.BillingCycle, other.CustomCycleMonths)
+			peers = append(peers, llm.RenewalPeerItem{
+				Name:         other.Name,
+				Vendor:       collector.NormalizeVendor(other.Vendor),
+				BillingCycle: other.BillingCycle,
+				MonthlyCost:  round2(otherMonthly),
+				AutoRenew:    other.AutoRenew,
+				Tags:         cloneTags(other.Tags),
+			})
+		}
+	}
+	if len(peers) > 0 {
+		sort.Slice(peers, func(i, j int) bool { return peers[i].MonthlyCost > peers[j].MonthlyCost })
+		if len(peers) > 10 {
+			peers = peers[:10]
 		}
 	}
 
-	recentBills := make([]llm.RenewalBillFact, 0, minInt(len(allBills), 6))
+	recentBills := make([]llm.RenewalBillFact, 0, minInt(len(allBills), 12))
 	for i, b := range allBills {
-		if i >= 6 {
+		if i >= 12 {
 			break
 		}
 		recentBills = append(recentBills, llm.RenewalBillFact{
 			PaidDate:       b.PaidDate,
+			PeriodStart:    b.PeriodStart,
+			PeriodEnd:      b.PeriodEnd,
 			ListAmount:     round2(b.ListAmount),
 			DiscountAmount: round2(b.DiscountAmount),
 			PaidAmount:     round2(b.PaidAmount),
 			Currency:       b.Currency,
+			BaseAmount:     round2(b.BaseAmount),
+			BaseCurrency:   b.BaseCurrency,
 			PromoNote:      strings.TrimSpace(b.PromoNote),
 		})
 	}
@@ -451,7 +479,9 @@ func (s *Server) handleLLMRenewalAdvice(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var vpsUsage *llm.RenewalVPSUsage
-	if strings.EqualFold(sub.Category, "vps") {
+	var nodeRes *llm.RenewalNodeResources
+	catLower := strings.ToLower(strings.TrimSpace(sub.Category))
+	if catLower == "vps" {
 		vpsViews, _ := s.buildVPSTrafficViews(ctx, uid, now)
 		panelBySub := map[string]db.PanelTrafficSnapshot{}
 		if pts, err := s.Store.ListPanelTrafficSnapshots(ctx, uid); err == nil {
@@ -464,40 +494,100 @@ func (s *Server) handleLLMRenewalAdvice(w http.ResponseWriter, r *http.Request) 
 		for _, v := range vpsViews {
 			if v.SubscriptionID == sub.ID || panelBySub[v.SubscriptionID].ID != "" {
 				vpsUsage = &llm.RenewalVPSUsage{
-					TrafficCollected: v.TrafficCollected,
-					UsedGB:           round2(v.UsedGB),
-					QuotaGB:          round2(v.QuotaGB),
-					PercentUsed:      round2(v.PercentUsed),
-					TrafficMode:      v.TrafficMode,
-					ResourcesStatus:  v.ResourcesStatus,
-					CPUAvg7dPct:      v.CPUAvg7dPct,
-					MemAvg7dPct:      v.MemAvg7dPct,
-					DiskUsedPct:      v.DiskUsedPct,
+					TrafficCollected:  v.TrafficCollected,
+					UsedGB:            round2(v.UsedGB),
+					QuotaGB:           round2(v.QuotaGB),
+					PercentUsed:       round2(v.PercentUsed),
+					TrafficMode:       v.TrafficMode,
+					Provider:          v.Provider,
+					Source:            v.Source,
+					PeriodStart:       v.PeriodStart,
+					PeriodEnd:         v.PeriodEnd,
+					ResetDay:          v.ResetDay,
+					TrafficSyncedAt:   v.SyncedAt,
+					ResourcesStatus:   v.ResourcesStatus,
+					ResourcesSyncedAt: v.ResourcesSyncedAt,
+					CPUAvg7dPct:       v.CPUAvg7dPct,
+					MemAvg7dPct:       v.MemAvg7dPct,
+					DiskUsedPct:       v.DiskUsedPct,
+					CPUCores:          v.CPUCores,
+					MemTotalGB:        v.MemTotalGB,
+					DiskTotalGB:       v.DiskTotalGB,
 				}
 				break
 			}
 		}
+	} else if catLower == "cloud_fixed" || catLower == "hardware" {
+		snaps := s.loadNodeResourceSnapshots(ctx, uid)
+		if rs, ok := snaps[sub.ID]; ok && (rs.CPUAvg7dPct != nil || rs.MemAvg7dPct != nil || rs.DiskUsedPct != nil || rs.Status != "") {
+			nodeRes = &llm.RenewalNodeResources{
+				ResourcesStatus: rs.Status,
+				CPUAvg7dPct:     rs.CPUAvg7dPct,
+				MemAvg7dPct:     rs.MemAvg7dPct,
+				DiskUsedPct:     rs.DiskUsedPct,
+				CPUCores:        rs.CPUCores,
+				MemTotalGB:      rs.MemTotalGB,
+				DiskTotalGB:     rs.DiskTotalGB,
+				SyncedAt:        rs.SyncedAt,
+			}
+		}
 	}
 
+	var domInfo *llm.RenewalDomainInfo
+	if catLower == "domain" {
+		if doms, err := s.Store.ListDomainRecords(ctx, uid); err == nil {
+			leKey := strings.ToLower(strings.TrimSpace(sub.LinkedEntity))
+			nameKey := strings.ToLower(strings.TrimSpace(sub.Name))
+			for _, dom := range doms {
+				dKey := strings.ToLower(strings.TrimSpace(dom.Domain))
+				if dKey != "" && (dKey == leKey || dKey == nameKey) {
+					domInfo = &llm.RenewalDomainInfo{
+						Domain:     dom.Domain,
+						Registrar:  collector.NormalizeVendor(dom.Registrar),
+						ExpiresAt:  dom.ExpiresAt,
+						SourceType: dom.SourceType,
+						Status:     parseDomainStatuses(dom.StatusJSON),
+						AutoRenew:  dom.AutoRenew,
+					}
+					break
+				}
+			}
+		}
+	}
+
+	budget := s.GetMonthlyBudget(ctx, uid)
+	curMonthlyTotal := s.ComputeCurrentMonthlyTotal(ctx, uid)
 	baseAmt := s.FX.Convert(sub.Amount, sub.Currency, displayCur)
 	mCost := renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
 	dossier := llm.RenewalDossier{
-		AsOfDate:          now.Format("2006-01-02"),
-		Currency:          displayCur,
-		Name:              sub.Name,
-		Vendor:            collector.NormalizeVendor(sub.Vendor),
-		Category:          sub.Category,
-		BillingCycle:      sub.BillingCycle,
-		CustomCycleMonths: sub.CustomCycleMonths,
-		Amount:            round2(sub.Amount),
-		MonthlyCost:       round2(mCost),
-		AnnualCost:        round2(mCost * 12),
-		NextRenewalDate:   sub.NextRenewalDate,
-		DaysUntilRenewal:  daysPtr,
-		AutoRenew:         sub.AutoRenew,
-		RecentBills:       recentBills,
-		VPSUsage:          vpsUsage,
-		PeerCountSameCat:  peerCount,
+		AsOfDate:            now.Format("2006-01-02"),
+		Currency:            displayCur,
+		NativeCurrency:      sub.Currency,
+		Name:                sub.Name,
+		Vendor:              collector.NormalizeVendor(sub.Vendor),
+		Category:            sub.Category,
+		BillingType:         sub.BillingType,
+		BillingCycle:        sub.BillingCycle,
+		CustomCycleMonths:   sub.CustomCycleMonths,
+		Status:              sub.Status,
+		Amount:              round2(sub.Amount),
+		MonthlyCost:         round2(mCost),
+		AnnualCost:          round2(mCost * 12),
+		NextRenewalDate:     sub.NextRenewalDate,
+		DaysUntilRenewal:    daysPtr,
+		AutoRenew:           sub.AutoRenew,
+		Tags:                cloneTags(sub.Tags),
+		TrafficQuotaGB:      round2(sub.TrafficQuotaGB),
+		TrafficResetDay:     sub.TrafficResetDay,
+		TrafficMode:         sub.TrafficMode,
+		MonthlyBudget:       round2(budget),
+		CurrentMonthlyTotal: round2(curMonthlyTotal),
+		RecentBills:         recentBills,
+		VPSUsage:            vpsUsage,
+		NodeResources:       nodeRes,
+		DomainInfo:          domInfo,
+		PeerCountSameCat:    peerCount,
+		PeersSameCat:        peers,
 	}
 
 	lang := "en"
@@ -581,16 +671,25 @@ func sortedNameValues(m map[string]float64, limit int) []llm.InsightNameValue {
 
 func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.Time, scopes llm.InsightsScopes) llm.LedgerQAContext {
 	displayCur := s.GetDisplayCurrency(ctx, uid)
+	acctCur := s.GetAccountingCurrency(ctx, uid)
 	hasSpend := scopes.Subscriptions || scopes.Cloud || scopes.Electricity
 	budget := 0.0
+	budgetNative := 0.0
+	budgetCur := ""
 	if hasSpend {
 		budget = s.GetMonthlyBudget(ctx, uid)
+		if budget > 0 {
+			budgetNative, budgetCur = s.GetMonthlyBudgetNative(ctx, uid)
+		}
 	}
 	qCtx := llm.LedgerQAContext{
-		AsOfDate:        now.Format("2006-01-02"),
-		DisplayCurrency: displayCur,
-		IncludedScopes:  scopes.EnabledList(),
-		MonthlyBudget:   round2(budget),
+		AsOfDate:              now.Format("2006-01-02"),
+		DisplayCurrency:       displayCur,
+		AccountingCurrency:    acctCur,
+		IncludedScopes:        scopes.EnabledList(),
+		MonthlyBudget:         round2(budget),
+		MonthlyBudgetNative:   round2(budgetNative),
+		MonthlyBudgetCurrency: budgetCur,
 	}
 
 	var subs []db.Subscription
@@ -602,50 +701,71 @@ func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.
 		activeBills = renewal.ResolveActiveBillsBySub(subs, bills, now)
 	}
 
+	subByID := make(map[string]db.Subscription, len(subs))
+	subMonthlyByID := make(map[string]float64, len(subs))
 	var fixedMonthly, cloudMTD, elecCost30d float64
 	seenDomains := map[string]bool{}
-	if scopes.Subscriptions {
-		subItems := make([]llm.QASubItem, 0, len(subs))
-		for _, sub := range subs {
-			if strings.EqualFold(sub.Category, "domain") {
-				if le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity)); le != "" {
-					seenDomains[le] = true
-				}
-				if nm := strings.ToLower(strings.TrimSpace(sub.Name)); nm != "" {
-					seenDomains[nm] = true
-				}
+	var subItems []llm.QASubItem
+	for _, sub := range subs {
+		subByID[sub.ID] = sub
+		if strings.EqualFold(sub.Category, "domain") {
+			if le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity)); le != "" {
+				seenDomains[le] = true
 			}
-			baseAmt, _ := s.effectiveSubBaseAmount(ctx, sub, activeBills, displayCur)
-			mAmt := renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
-			if sub.Status == "active" {
-				fixedMonthly += mAmt
-				if d, ok := renewal.DaysUntil(sub.NextRenewalDate, now); ok && d >= -3 && d <= 90 && !renewal.IsSubPaidForDueDate(sub.ID, sub.NextRenewalDate, bills) {
-					qCtx.Upcoming90d = append(qCtx.Upcoming90d, llm.QAUpcomingItem{
-						Name:      sub.Name,
-						Kind:      "subscription",
-						Category:  sub.Category,
-						Vendor:    collector.NormalizeVendor(sub.Vendor),
-						Date:      sub.NextRenewalDate,
-						DaysUntil: d,
-						Amount:    round2(sub.Amount),
-						Currency:  sub.Currency,
-						AutoRenew: sub.AutoRenew,
-					})
-				}
+			if nm := strings.ToLower(strings.TrimSpace(sub.Name)); nm != "" {
+				seenDomains[nm] = true
 			}
-			subItems = append(subItems, llm.QASubItem{
-				Name:            sub.Name,
-				Vendor:          collector.NormalizeVendor(sub.Vendor),
-				Category:        sub.Category,
-				BillingCycle:    sub.BillingCycle,
-				Amount:          round2(sub.Amount),
-				Currency:        sub.Currency,
-				MonthlyDisplay:  round2(mAmt),
-				NextRenewalDate: sub.NextRenewalDate,
-				Status:          sub.Status,
-				AutoRenew:       sub.AutoRenew,
-			})
 		}
+		baseAmt, discounted := s.effectiveSubBaseAmount(ctx, sub, activeBills, displayCur)
+		mAmt := renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
+		if sub.Status == "active" {
+			subMonthlyByID[sub.ID] = mAmt
+		}
+		if !scopes.Subscriptions {
+			continue
+		}
+		if sub.Status == "active" {
+			fixedMonthly += mAmt
+			if d, ok := renewal.DaysUntil(sub.NextRenewalDate, now); ok && d >= -3 && d <= 90 && !renewal.IsSubPaidForDueDate(sub.ID, sub.NextRenewalDate, bills) {
+				qCtx.Upcoming90d = append(qCtx.Upcoming90d, llm.QAUpcomingItem{
+					Name:      sub.Name,
+					Kind:      "subscription",
+					Category:  sub.Category,
+					Vendor:    collector.NormalizeVendor(sub.Vendor),
+					Date:      sub.NextRenewalDate,
+					DaysUntil: d,
+					Amount:    round2(sub.Amount),
+					Currency:  sub.Currency,
+					AutoRenew: sub.AutoRenew,
+				})
+			}
+		}
+		item := llm.QASubItem{
+			Name:              sub.Name,
+			Vendor:            collector.NormalizeVendor(sub.Vendor),
+			Category:          sub.Category,
+			BillingType:       sub.BillingType,
+			BillingCycle:      sub.BillingCycle,
+			CustomCycleMonths: sub.CustomCycleMonths,
+			Amount:            round2(sub.Amount),
+			Currency:          sub.Currency,
+			MonthlyDisplay:    round2(mAmt),
+			DiscountedActive:  discounted,
+			NextRenewalDate:   sub.NextRenewalDate,
+			Status:            sub.Status,
+			AutoRenew:         sub.AutoRenew,
+			Tags:              cloneTags(sub.Tags),
+			TrafficQuotaGB:    round2(sub.TrafficQuotaGB),
+			TrafficResetDay:   sub.TrafficResetDay,
+			TrafficMode:       sub.TrafficMode,
+		}
+		if discounted {
+			regBase := s.FX.Convert(sub.Amount, sub.Currency, displayCur)
+			item.RegularMonthlyDisplay = round2(renewal.MonthlyAmortized(regBase, sub.BillingCycle, sub.CustomCycleMonths))
+		}
+		subItems = append(subItems, item)
+	}
+	if scopes.Subscriptions {
 		sort.Slice(subItems, func(i, j int) bool { return subItems[i].MonthlyDisplay > subItems[j].MonthlyDisplay })
 		if len(subItems) > 60 {
 			subItems = subItems[:60]
@@ -676,11 +796,14 @@ func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.
 					}
 				}
 				domItems = append(domItems, llm.QADomainItem{
-					Domain:    dom.Domain,
-					Registrar: collector.NormalizeVendor(dom.Registrar),
-					ExpiresAt: dom.ExpiresAt,
-					DaysUntil: du,
-					AutoRenew: dom.AutoRenew,
+					Domain:     dom.Domain,
+					Registrar:  collector.NormalizeVendor(dom.Registrar),
+					ExpiresAt:  dom.ExpiresAt,
+					DaysUntil:  du,
+					AutoRenew:  dom.AutoRenew,
+					SourceType: dom.SourceType,
+					Status:     parseDomainStatuses(dom.StatusJSON),
+					SyncedAt:   dom.SyncedAt,
 				})
 			}
 			if len(domItems) > 40 {
@@ -709,6 +832,9 @@ func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.
 				Vendor:         collector.NormalizeVendor(b.Vendor),
 				Category:       b.Category,
 				PaidDate:       b.PaidDate,
+				PeriodStart:    b.PeriodStart,
+				PeriodEnd:      b.PeriodEnd,
+				ListAmount:     round2(b.ListAmount),
 				PaidAmount:     round2(b.PaidAmount),
 				DiscountAmount: round2(b.DiscountAmount),
 				Currency:       b.Currency,
@@ -728,78 +854,17 @@ func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.
 		sourceNames = s.sourceNameMap(ctx, uid)
 	}
 	if scopes.Cloud {
-		cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
-		syncedBySource := s.syncedCloudMonthlyBySource(ctx, subs, activeBills, displayCur)
-		qCtx.CloudAccounts = make([]llm.InsightCloudItem, 0, len(cloudSnaps))
-		for _, cs := range cloudSnaps {
-			acctName := cs.AccountName
-			if nm := sourceNames[cs.SourceID]; nm != "" {
-				acctName = nm
-			}
-			mBase := s.FX.Convert(cs.MTDSpend, cs.Currency, displayCur)
-			cloudMTD += s.effectiveCloudSnapshotMTD(cs, mBase, syncedBySource)
-			qCtx.CloudAccounts = append(qCtx.CloudAccounts, llm.InsightCloudItem{
-				Provider:      cs.Provider,
-				AccountName:   acctName,
-				Currency:      cs.Currency,
-				CashBalance:   round2(cs.CashBalance),
-				CreditBalance: round2(cs.CreditBalance),
-				MTDSpend:      round2(cs.MTDSpend),
-			})
-		}
+		qCtx.CloudAccounts, cloudMTD, _ = s.buildInsightCloudItems(ctx, uid, displayCur, subs, activeBills, sourceNames)
 	}
 	if scopes.AI {
-		aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx, uid)
-		qCtx.AIAccounts = make([]llm.InsightAIItem, 0, len(aiSnaps))
-		for _, as := range aiSnaps {
-			acctName := as.AccountName
-			if nm := sourceNames[as.SourceID]; nm != "" {
-				acctName = nm
-			}
-			qCtx.AIAccounts = append(qCtx.AIAccounts, llm.InsightAIItem{
-				Provider:         as.Provider,
-				AccountName:      acctName,
-				Currency:         as.Currency,
-				RemainingBalance: round2(as.RemainingBalance),
-				TotalUsage:       round2(as.TotalUsage),
-			})
-		}
+		qCtx.AIAccounts = s.buildInsightAIItems(ctx, uid, displayCur, sourceNames)
 	}
 	if scopes.Electricity {
-		tariff := s.GetElectricityTariff(ctx, uid)
-		elecEst := s.ResolveElectricityEstimateIn(ctx, uid, displayCur)
-		elecCost30d = elecEst.Cost
-		qCtx.Electricity = &llm.InsightPowerSummary{
-			KWh30d:      round2(elecEst.KWh),
-			Cost30d:     round2(elecEst.Cost),
-			Source:      elecEst.Source,
-			TariffMode:  tariff.Mode,
-			TierCycle:   tariff.TierCycle,
-			PriorYTDKWh: round2(elecEst.PriorYTDKWh),
-		}
+		qCtx.Electricity, elecCost30d = s.buildInsightPowerSummary(ctx, uid, now, displayCur, bills)
 	}
 	if scopes.VPS {
-		vpsViews, _ := s.buildVPSTrafficViews(ctx, uid, now)
-		qCtx.VPSTraffic = make([]llm.InsightVPSItem, 0, minInt(len(vpsViews), 40))
-		for i, v := range vpsViews {
-			if i >= 40 {
-				break
-			}
-			qCtx.VPSTraffic = append(qCtx.VPSTraffic, llm.InsightVPSItem{
-				Name:             v.Name,
-				Vendor:           collector.NormalizeVendor(v.Vendor),
-				UsedGB:           round2(v.UsedGB),
-				QuotaGB:          round2(v.QuotaGB),
-				PercentUsed:      round2(v.PercentUsed),
-				TrafficCollected: v.TrafficCollected,
-				TrafficMode:      v.TrafficMode,
-				Source:           v.Source,
-				ResourcesStatus:  v.ResourcesStatus,
-				CPUAvg7dPct:      v.CPUAvg7dPct,
-				MemAvg7dPct:      v.MemAvg7dPct,
-				DiskUsedPct:      v.DiskUsedPct,
-			})
-		}
+		qCtx.TrafficSourceMode = s.GetTrafficSourceConfig(ctx, uid).Mode
+		qCtx.VPSTraffic = s.buildInsightVPSItems(ctx, uid, now, subs, subByID, subMonthlyByID, nil)
 	}
 
 	if hasSpend {
@@ -807,6 +872,11 @@ func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.
 		qCtx.CloudMTD = round2(cloudMTD)
 		qCtx.Electricity30dCost = round2(elecCost30d)
 		qCtx.TotalMonthly = round2(fixedMonthly + cloudMTD + elecCost30d)
+		if budget > 0 {
+			qCtx.BudgetUsedPct = round2((qCtx.TotalMonthly / budget) * 100.0)
+		}
+		qCtx.MonthlyHistory, qCtx.MoMPct = s.buildInsightMonthlyHistory(ctx, uid, displayCur, scopes, 12)
+		qCtx.MonthActualPaid, qCtx.MonthPendingEstimate = s.computeMonthCashflow(ctx, now, displayCur, subs, bills, scopes)
 	}
 	return qCtx
 }

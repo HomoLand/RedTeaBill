@@ -408,6 +408,9 @@ func (c *CustomAI) Meta() collector.ProviderMeta {
 			{Key: "endpoint_url", Label: "Balance API URL", LabelZh: "余额接口 URL", Type: "text", Required: true, Placeholder: "https://api.example.com/v1/balance", Section: "auth"},
 			{Key: "api_key", Label: "API Key / Token", LabelZh: "API Key / Token", Type: "password", Required: true, Secret: true, Section: "auth"},
 			{Key: "balance_path", Label: "Balance JSON Path", LabelZh: "余额 JSON 路径", Type: "text", Default: "data.balance", Placeholder: "data.available_balance", Section: "options"},
+			{Key: "usage_path", Label: "Usage JSON Path", LabelZh: "已用 JSON 路径", Type: "text", Placeholder: "data.used_quota", Section: "options"},
+			{Key: "scale_divisor", Label: "Quota Scale Divisor", LabelZh: "换算除数", Type: "number", Default: 1, Placeholder: "500000", Section: "options"},
+			{Key: "usage_only", Label: "Usage Only (No Balance)", LabelZh: "仅上报用量（无余额）", Type: "bool", Default: false, Section: "options"},
 			{Key: "currency", Label: "Currency", LabelZh: "币种", Type: "text", Default: "USD", Section: "options"},
 			{Key: "auth_header", Label: "Auth Header Name", LabelZh: "鉴权 Header 名称", Type: "text", Default: "Authorization", Section: "advanced"},
 			{Key: "auth_prefix", Label: "Auth Value Prefix", LabelZh: "鉴权值前缀", Type: "text", Default: "Bearer ", Section: "advanced"},
@@ -430,7 +433,23 @@ func (c *CustomAI) Collect(ctx context.Context, cfg map[string]any, secrets map[
 	if strings.ContainsAny(prefix, "\r\n") {
 		return nil, fmt.Errorf("invalid custom_ai auth_prefix")
 	}
-	path := collector.CfgString(cfg, "balance_path", "data.balance")
+	usageOnly := collector.CfgBool(cfg, "usage_only", false)
+	path := strings.TrimSpace(collector.CfgString(cfg, "balance_path", "data.balance"))
+	if rawBalPath, hasExplicit := cfg["balance_path"]; hasExplicit {
+		if rawBalPath == nil || strings.TrimSpace(fmt.Sprint(rawBalPath)) == "" {
+			path = ""
+		}
+	} else if usageOnly {
+		path = ""
+	}
+	usagePath := strings.TrimSpace(collector.CfgString(cfg, "usage_path", ""))
+	divisor := collector.CfgFloat(cfg, "scale_divisor", 1)
+	if math.IsNaN(divisor) || math.IsInf(divisor, 0) || divisor <= 0 {
+		divisor = 1
+	}
+	if path == "" && usagePath == "" {
+		return nil, fmt.Errorf("custom_ai balance_path or usage_path is required")
+	}
 	cur := strings.ToUpper(collector.CfgString(cfg, "currency", "USD"))
 	key := strings.TrimSpace(secrets["api_key"])
 	if urlStr == "" || key == "" {
@@ -450,14 +469,38 @@ func (c *CustomAI) Collect(ctx context.Context, cfg map[string]any, secrets map[
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	val, err := extractDotPath(obj, path)
-	if err != nil {
-		return nil, err
+	var balVal, usageVal float64
+	if path != "" {
+		v, err := extractDotPath(obj, path)
+		if err != nil {
+			if !usageOnly {
+				return nil, err
+			}
+		} else {
+			balVal = v / divisor
+		}
+	}
+	if usagePath != "" {
+		v, err := extractDotPath(obj, usagePath)
+		if err != nil {
+			return nil, err
+		}
+		usageVal = v / divisor
+	}
+	aiRes := &collector.AICreditResult{
+		RemainingBalance: balVal,
+		TotalUsage:       usageVal,
+		Currency:         cur,
+	}
+	summary := fmt.Sprintf("Custom AI balance %.2f %s", balVal, cur)
+	if usageOnly {
+		aiRes.Extra = map[string]any{"usage_only": true}
+		summary = fmt.Sprintf("Custom AI usage %.2f %s", usageVal, cur)
 	}
 	return &collector.CollectResult{
 		Category: "ai",
-		Summary:  fmt.Sprintf("Custom AI balance %.2f %s", val, cur),
-		AI:       &collector.AICreditResult{RemainingBalance: val, Currency: cur},
+		Summary:  summary,
+		AI:       aiRes,
 	}, nil
 }
 
@@ -480,9 +523,19 @@ func extractDotPath(root any, path string) (float64, error) {
 	}
 	switch v := cur.(type) {
 	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, fmt.Errorf("value at %q is not finite", path)
+		}
 		return v, nil
 	case string:
-		return strconv.ParseFloat(strings.TrimSpace(v), 64)
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return 0, err
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, fmt.Errorf("value at %q is not finite", path)
+		}
+		return f, nil
 	default:
 		return 0, fmt.Errorf("value at %q is not numeric: %v", path, cur)
 	}

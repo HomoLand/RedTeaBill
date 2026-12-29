@@ -59,9 +59,11 @@ func GenerateDigest(ctx context.Context, client *http.Client, cfg Config, snap I
 		"(1) spend vs budget and MoM change (only if present), " +
 		"(2) top spend drivers or anomalies, " +
 		"(3) key upcoming renewals within 30 days (only if present), and " +
-		"(4) idle/underutilized VPS alerts (NEVER treat traffic_collected=false as zero traffic or idle; never invent omitted CPU/Mem/Disk metrics). " +
+		"(4) idle/underutilized VPS alerts (considering period_start/period_end cycle progress; NEVER treat traffic_collected=false as zero traffic or idle; never invent omitted CPU/Mem/Disk metrics), and " +
+		"(5) electricity tier threshold proximity & historical kWh trend if present. " +
 		"Strict rules:\n" +
 		"- ONLY cite numbers, names, and facts present in the JSON snapshot; never invent figures or mention excluded scopes.\n" +
+		"- Never treat usage_only=true (AI) or balance_supported=false (cloud) as a zero/low balance.\n" +
 		"- Plain text only inside body (no Markdown headings or HTML tags; short bullet lines starting with '- ' are fine).\n" +
 		"- Set severity to 'warning' if budget is exceeded/near limit or high-priority idle/renewal risks exist; otherwise 'info'.\n" +
 		"- " + langDirective + "\n" +
