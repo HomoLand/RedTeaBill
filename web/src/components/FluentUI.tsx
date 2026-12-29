@@ -184,6 +184,8 @@ export interface FluentSelectProps<T extends string = string> {
   disabled?: boolean
   className?: string
   size?: 'sm' | 'md'
+  ariaLabel?: string
+  title?: string
 }
 
 interface MenuCoords {
@@ -202,6 +204,8 @@ export function FluentSelect<T extends string = string>({
   disabled = false,
   className = '',
   size = 'md',
+  ariaLabel,
+  title,
 }: FluentSelectProps<T>) {
   const [open, setOpen] = useState(false)
   const [highlightIdx, setHighlightIdx] = useState(-1)
@@ -316,6 +320,8 @@ export function FluentSelect<T extends string = string>({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
+        aria-label={ariaLabel}
+        title={title}
         disabled={disabled}
         onClick={() => {
           if (!disabled) setOpen((v) => !v)

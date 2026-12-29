@@ -51,6 +51,7 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
   const { t } = createTranslator(lang)
   const [llmEnabled, setLlmEnabled] = useState<boolean>(false)
   const [insightsEnabled, setInsightsEnabled] = useState<boolean>(false)
+  const [insightsSchedule, setInsightsSchedule] = useState<string>('manual')
   const [loaded, setLoaded] = useState<boolean>(false)
   const [report, setReport] = useState<CostInsightsReport | null>(null)
   const [analyzing, setAnalyzing] = useState<boolean>(false)
@@ -58,11 +59,12 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
 
   useEffect(() => {
     let cancelled = false
-    api<{ llm_enabled: boolean; insights_enabled?: boolean; report: CostInsightsReport | null }>('/api/v1/llm/insights')
+    api<{ llm_enabled: boolean; insights_enabled?: boolean; insights_schedule?: string; report: CostInsightsReport | null }>('/api/v1/llm/insights')
       .then((res) => {
         if (cancelled) return
         setLlmEnabled(Boolean(res?.llm_enabled))
         setInsightsEnabled(Boolean(res?.insights_enabled))
+        setInsightsSchedule(res?.insights_schedule || 'manual')
         setReport(res?.report || null)
         setLoaded(true)
       })
@@ -78,7 +80,7 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
     if (analyzing) return
     setAnalyzing(true)
     try {
-      const res = await api<{ llm_enabled: boolean; insights_enabled?: boolean; report: CostInsightsReport }>(
+      const res = await api<{ llm_enabled: boolean; insights_enabled?: boolean; insights_schedule?: string; report: CostInsightsReport }>(
         '/api/v1/llm/insights',
         {
           method: 'POST',
@@ -87,6 +89,7 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
       )
       setLlmEnabled(Boolean(res?.llm_enabled))
       setInsightsEnabled(res?.insights_enabled !== false)
+      if (res?.insights_schedule) setInsightsSchedule(res.insights_schedule)
       setReport(res?.report || null)
       setExpanded(true)
       onToast?.(t('dashboard.insights.doneToast'), 'success')
@@ -135,6 +138,19 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
             <Sparkles className="w-4 h-4 text-violet-600 dark:text-violet-400" />
           </div>
           <h3 className="text-sm font-semibold">{t('dashboard.insights.title')}</h3>
+          {(insightsSchedule === 'daily' ||
+            insightsSchedule === 'weekly' ||
+            insightsSchedule === 'monthly') && (
+            <FluentBadge color="neutral" appearance="tint" className="!text-[10.5px]">
+              {t(
+                insightsSchedule === 'daily'
+                  ? 'dashboard.insights.autoDaily'
+                  : insightsSchedule === 'weekly'
+                    ? 'dashboard.insights.autoWeekly'
+                    : 'dashboard.insights.autoMonthly'
+              )}
+            </FluentBadge>
+          )}
           {report && (
             <>
               <FluentBadge color={scoreColor(report.health_score)} appearance="tint" className="tabular-nums !text-[10.5px]">

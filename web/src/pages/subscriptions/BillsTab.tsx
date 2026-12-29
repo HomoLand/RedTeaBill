@@ -30,6 +30,10 @@ interface BillsTabProps {
   getLiveRate?: (fromCur: string, toCur: string) => number
   subFilter: string
   onSubFilterChange: (v: string) => void
+  categoryFilter?: string
+  onCategoryFilterChange?: (v: string) => void
+  query?: string
+  onQueryChange?: (v: string) => void
   onCreateBill: (presetSubId?: string) => void
   onOpenLLM: () => void
   onEditBill: (b: BillItem) => void
@@ -48,15 +52,23 @@ export const BillsTab: React.FC<BillsTabProps> = ({
   getLiveRate,
   subFilter,
   onSubFilterChange,
+  categoryFilter: controlledCategory,
+  onCategoryFilterChange,
+  query: controlledQuery,
+  onQueryChange,
   onCreateBill,
   onOpenLLM,
   onEditBill,
   onDeleteBill,
 }) => {
   const { t } = createTranslator(lang)
-  const [categoryFilter, setCategoryFilter] = useState('all')
+  const [innerCategory, setInnerCategory] = useState('all')
   const [monthFilter, setMonthFilter] = useState('')
-  const [query, setQuery] = useState('')
+  const [innerQuery, setInnerQuery] = useState('')
+  const categoryFilter = controlledCategory ?? innerCategory
+  const setCategoryFilter = onCategoryFilterChange ?? setInnerCategory
+  const query = controlledQuery ?? innerQuery
+  const setQuery = onQueryChange ?? setInnerQuery
 
   const categoryFilterOptions = useMemo(
     () =>

@@ -10,6 +10,18 @@ import { SubscriptionsPage } from './pages/SubscriptionsPage'
 import { CalendarPage } from './pages/CalendarPage'
 import { InfrastructurePage } from './pages/InfrastructurePage'
 import { SettingsPage } from './pages/SettingsPage'
+import { AIAskModal, type QANavHint } from './components/AIAskModal'
+
+export interface AICapabilities {
+  ready: boolean
+  smart_entry: boolean
+  vision: boolean
+  insights: boolean
+  digest: boolean
+  renewal_advice: boolean
+  promql_assist: boolean
+  qa: boolean
+}
 
 interface AuthStatus {
   setup_required: boolean
@@ -29,6 +41,7 @@ interface AuthStatus {
   base_currency?: string
   display_currency?: string
   accounting_currency?: string
+  ai?: AICapabilities
 }
 
 type ToastVariant = 'info' | 'success' | 'warning' | 'error'
@@ -87,6 +100,13 @@ export const App: React.FC = () => {
   const [settingsTab, setSettingsTab] = useState<SettingsSection>('billing')
   const [infraTab, setInfraTab] = useState<InfraSection>('cloud')
   const [billIntent, setBillIntent] = useState<{ category: string; nonce: number } | null>(null)
+  const [subsNavIntent, setSubsNavIntent] = useState<{
+    tab?: 'plans' | 'bills'
+    category?: string
+    q?: string
+    nonce: number
+  } | null>(null)
+  const [aiAskOpen, setAiAskOpen] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
   const [syncing, setSyncing] = useState(false)
   const [toasts, setToasts] = useState<ToastItem[]>([])
@@ -159,6 +179,26 @@ export const App: React.FC = () => {
     setPage('subscriptions')
   }, [])
 
+  const handleQANavHint = useCallback((hint: QANavHint) => {
+    if (hint.page === 'subscriptions') {
+      const tab = hint.sub_tab === 'bills' ? 'bills' : hint.sub_tab === 'plans' ? 'plans' : undefined
+      setSubsNavIntent({
+        tab,
+        category: hint.category || undefined,
+        q: hint.query || undefined,
+        nonce: Date.now(),
+      })
+      setPage('subscriptions')
+      return
+    }
+    if (hint.page === 'settings' && hint.sub_tab) {
+      setSettingsTab(hint.sub_tab as SettingsSection)
+    } else if (hint.page === 'infra' && hint.sub_tab) {
+      setInfraTab(hint.sub_tab as InfraSection)
+    }
+    setPage(hint.page)
+  }, [])
+
   const bumpRefresh = useCallback(() => {
     setRefreshTick((n) => n + 1)
     loadAuth()
@@ -183,22 +223,6 @@ export const App: React.FC = () => {
       showToast(e.message || t('common.syncFailed'), 'error')
     } finally {
       setSyncing(false)
-    }
-  }
-
-  const handleChangeDisplayCurrency = async (nextCur: string) => {
-    const cur = nextCur.toUpperCase()
-    try {
-      await api('/api/v1/settings/general', {
-        method: 'PUT',
-        body: JSON.stringify({ display_currency: cur }),
-      })
-      setAuth((prev) =>
-        prev ? { ...prev, base_currency: cur, display_currency: cur } : prev,
-      )
-      setRefreshTick((n) => n + 1)
-    } catch (e: any) {
-      showToast(e.message || t('settings.general.saveFailed'), 'error')
     }
   }
 
@@ -247,10 +271,11 @@ export const App: React.FC = () => {
         dark={dark}
         onToggleDark={() => setDark((d) => !d)}
         baseCurrency={auth.display_currency || auth.base_currency || 'CNY'}
-        onChangeDisplayCurrency={handleChangeDisplayCurrency}
         username={auth.user?.username || 'admin'}
         onSyncAll={handleSyncAll}
         syncing={syncing}
+        aiQAEnabled={Boolean(auth.ai?.qa)}
+        onOpenAIAsk={() => setAiAskOpen(true)}
         onLogout={handleLogout}
         onToast={showToast}
       >
@@ -261,15 +286,24 @@ export const App: React.FC = () => {
           <SubscriptionsPage
             lang={lang}
             baseCurrency={auth.base_currency || 'CNY'}
+            aiCaps={auth.ai}
             refreshTick={refreshTick}
             onChanged={bumpRefresh}
             onToast={showToast}
             billIntent={billIntent}
             onConsumeBillIntent={() => setBillIntent(null)}
+            navIntent={subsNavIntent}
+            onConsumeNavIntent={() => setSubsNavIntent(null)}
           />
         )}
         {page === 'calendar' && (
-          <CalendarPage lang={lang} refreshTick={refreshTick} onChanged={bumpRefresh} onToast={showToast} />
+          <CalendarPage
+            lang={lang}
+            aiRenewalEnabled={Boolean(auth.ai?.renewal_advice)}
+            refreshTick={refreshTick}
+            onChanged={bumpRefresh}
+            onToast={showToast}
+          />
         )}
         {page === 'infra' && (
           <InfrastructurePage
@@ -296,6 +330,15 @@ export const App: React.FC = () => {
           />
         )}
       </Layout>
+
+      {auth.ai?.qa && (
+        <AIAskModal
+          lang={lang}
+          open={aiAskOpen}
+          onClose={() => setAiAskOpen(false)}
+          onNavigateHint={handleQANavHint}
+        />
+      )}
 
       {/* Fluent 2 MessageBar Toast Stack */}
       {toasts.length > 0 && (

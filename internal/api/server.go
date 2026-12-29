@@ -71,11 +71,14 @@ type Server struct {
 	BaseCurDefault string
 	StartedAt      time.Time
 
-	syncMu          sync.Mutex
-	running         map[string]bool
-	promRunning     map[string]bool
-	evalRunning     map[string]bool
-	insightsRunning map[string]bool
+	syncMu             sync.Mutex
+	running            map[string]bool
+	promRunning        map[string]bool
+	evalRunning        map[string]bool
+	insightsRunning    map[string]bool
+	insightsRetryAfter map[string]time.Time
+	digestRunning      map[string]bool
+	digestRetryAfter   map[string]time.Time
 
 	elecMu    sync.RWMutex
 	elecState map[string]*userElecState
@@ -91,10 +94,13 @@ func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSv
 		RDAP:           rdap,
 		BaseCurDefault: baseCur,
 		StartedAt:      time.Now().UTC(),
-		running:         map[string]bool{},
-		promRunning:     map[string]bool{},
-		evalRunning:     map[string]bool{},
-		insightsRunning: map[string]bool{},
+		running:            map[string]bool{},
+		promRunning:        map[string]bool{},
+		evalRunning:        map[string]bool{},
+		insightsRunning:    map[string]bool{},
+		insightsRetryAfter: map[string]time.Time{},
+		digestRunning:      map[string]bool{},
+		digestRetryAfter:   map[string]time.Time{},
 		elecState:       map[string]*userElecState{},
 	}
 	s.Notifier = &notify.Evaluator{
@@ -307,10 +313,40 @@ func (s *Server) resolveLLMSourceKey(ctx context.Context, userID, sourceID strin
 	return apiKey, nil
 }
 
+func (s *Server) clearInsightsRetryBackoff(userID string) {
+	s.syncMu.Lock()
+	delete(s.insightsRetryAfter, userID)
+	s.syncMu.Unlock()
+}
+
+func (s *Server) setInsightsRetryBackoff(userID string, until time.Time) {
+	s.syncMu.Lock()
+	s.insightsRetryAfter[userID] = until
+	s.syncMu.Unlock()
+}
+
+func (s *Server) clearDigestRetryBackoff(userID string) {
+	s.syncMu.Lock()
+	delete(s.digestRetryAfter, userID)
+	s.syncMu.Unlock()
+}
+
+func (s *Server) setDigestRetryBackoff(userID string, until time.Time) {
+	s.syncMu.Lock()
+	s.digestRetryAfter[userID] = until
+	s.syncMu.Unlock()
+}
+
 func (s *Server) GetLLMConfig(ctx context.Context, userID string) llm.Config {
 	cfg := llm.DefaultConfig()
 	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "llm_config"); err == nil && ok && st.ValueText != "" {
 		_ = json.Unmarshal([]byte(st.ValueText), &cfg)
+	}
+	cfg.InsightsSchedule = llm.NormalizeInsightsSchedule(cfg.InsightsSchedule)
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.InsightsLang)), "en") {
+		cfg.InsightsLang = "en"
+	} else {
+		cfg.InsightsLang = "zh"
 	}
 	if cfg.InsightsScopes == nil {
 		def := llm.DefaultInsightsScopes()
@@ -1503,6 +1539,60 @@ func (s *Server) StartScheduler(ctx context.Context, tickSeconds int) <-chan str
 								slog.Warn("alert evaluation failed", "user_id", uid, "err", err)
 							}
 						}()
+					}
+
+					llmCfg := s.GetLLMConfig(ctx, uid)
+
+					// Refresh scheduled AI cost & utilization insights (daily/weekly/monthly, deduped per period)
+					if s.isInsightsDue(ctx, uid, llmCfg, utc) {
+						s.syncMu.Lock()
+						inBusy := s.insightsRunning[uid]
+						if !inBusy {
+							s.insightsRunning[uid] = true
+						}
+						s.syncMu.Unlock()
+						if !inBusy {
+							wg.Add(1)
+							go func() {
+								defer wg.Done()
+								defer func() {
+									s.syncMu.Lock()
+									delete(s.insightsRunning, uid)
+									s.syncMu.Unlock()
+								}()
+								iCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+								defer cancel()
+								if _, err := s.RunScheduledCostInsights(iCtx, uid, llmCfg, utc); err != nil {
+									slog.Warn("scheduled ai cost insights failed", "user_id", uid, "err", err)
+								}
+							}()
+						}
+					}
+
+					// Send scheduled AI periodic digest (monthly day 1-3 or weekly Mon-Tue, deduped per period)
+					if llmCfg.DigestEnabled && llmCfg.IsReady() && llmCfg.EffectiveInsightsScopes().Any() && s.isDigestDue(ctx, uid, llmCfg.DigestSchedule, utc) {
+						s.syncMu.Lock()
+						dgBusy := s.digestRunning[uid]
+						if !dgBusy {
+							s.digestRunning[uid] = true
+						}
+						s.syncMu.Unlock()
+						if !dgBusy {
+							wg.Add(1)
+							go func() {
+								defer wg.Done()
+								defer func() {
+									s.syncMu.Lock()
+									delete(s.digestRunning, uid)
+									s.syncMu.Unlock()
+								}()
+								dCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+								defer cancel()
+								if _, _, err := s.SendAIDigest(dCtx, uid, utc, false); err != nil {
+									slog.Warn("scheduled ai digest failed", "user_id", uid, "err", err)
+								}
+							}()
+						}
 					}
 				}
 			}

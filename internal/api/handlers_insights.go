@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -33,16 +34,84 @@ func (s *Server) loadSavedCostInsights(ctx context.Context, userID string) *llm.
 	return &report
 }
 
+func insightsPeriodKey(schedule string, now time.Time) string {
+	utc := now.UTC()
+	switch llm.NormalizeInsightsSchedule(schedule) {
+	case "daily":
+		return utc.Format("2006-01-02")
+	case "weekly":
+		y, w := utc.ISOWeek()
+		return fmt.Sprintf("%04d-W%02d", y, w)
+	case "monthly":
+		return utc.Format("2006-01")
+	default:
+		return ""
+	}
+}
+
+func (s *Server) isInsightsDue(ctx context.Context, uid string, cfg llm.Config, now time.Time) bool {
+	if !cfg.InsightsEnabled || !cfg.IsReady() || !cfg.EffectiveInsightsScopes().Any() {
+		return false
+	}
+	sched := llm.NormalizeInsightsSchedule(cfg.InsightsSchedule)
+	if sched == "manual" {
+		return false
+	}
+	s.syncMu.Lock()
+	retryUntil, hasBackoff := s.insightsRetryAfter[uid]
+	s.syncMu.Unlock()
+	if hasBackoff && now.Before(retryUntil) {
+		return false
+	}
+	if report := s.loadSavedCostInsights(ctx, uid); report != nil {
+		if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(report.GeneratedAt)); err == nil {
+			if insightsPeriodKey(sched, ts.UTC()) == insightsPeriodKey(sched, now.UTC()) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s *Server) runCostInsights(ctx context.Context, uid string, cfg llm.Config, lang string, now time.Time) (*llm.CostInsightsReport, error) {
+	snap := s.buildInsightsSnapshot(ctx, uid, now, cfg.EffectiveInsightsScopes())
+	report, err := llm.GenerateCostInsights(ctx, nil, cfg, snap, lang, now)
+	if err != nil {
+		return nil, err
+	}
+	if b, err := json.Marshal(report); err == nil {
+		_ = s.Store.SetUserSetting(ctx, uid, costInsightsSettingKey, string(b), false)
+	}
+	s.clearInsightsRetryBackoff(uid)
+	return report, nil
+}
+
+// RunScheduledCostInsights generates and persists a periodic cost & utilization report,
+// applying a 1-hour retry backoff on failure.
+func (s *Server) RunScheduledCostInsights(ctx context.Context, uid string, cfg llm.Config, now time.Time) (*llm.CostInsightsReport, error) {
+	lang := "zh"
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.InsightsLang)), "en") {
+		lang = "en"
+	}
+	report, err := s.runCostInsights(ctx, uid, cfg, lang, now)
+	if err != nil {
+		s.setInsightsRetryBackoff(uid, now.Add(time.Hour))
+		return nil, err
+	}
+	return report, nil
+}
+
 func (s *Server) handleGetCostInsights(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserFromContext(ctx).ID
 	cfg := s.GetLLMConfig(ctx, uid)
-	llmEnabled := cfg.Enabled && strings.TrimSpace(cfg.APIKey) != ""
+	llmEnabled := cfg.IsReady()
 	insightsEnabled := llmEnabled && cfg.InsightsEnabled
 	writeJSON(w, http.StatusOK, map[string]any{
-		"llm_enabled":      llmEnabled,
-		"insights_enabled": insightsEnabled,
-		"report":           s.loadSavedCostInsights(ctx, uid),
+		"llm_enabled":       llmEnabled,
+		"insights_enabled":  insightsEnabled,
+		"insights_schedule": llm.NormalizeInsightsSchedule(cfg.InsightsSchedule),
+		"report":            s.loadSavedCostInsights(ctx, uid),
 	})
 }
 
@@ -64,7 +133,7 @@ func (s *Server) handleGenerateCostInsights(w http.ResponseWriter, r *http.Reque
 	}
 
 	cfg := s.GetLLMConfig(ctx, uid)
-	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+	if !cfg.IsReady() {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "AI assistant is not configured. Enable it in Settings -> AI Assistant."})
 		return
 	}
@@ -92,20 +161,16 @@ func (s *Server) handleGenerateCostInsights(w http.ResponseWriter, r *http.Reque
 		s.syncMu.Unlock()
 	}()
 
-	now := time.Now().UTC()
-	snap := s.buildInsightsSnapshot(ctx, uid, now, scopes)
-	report, err := llm.GenerateCostInsights(ctx, nil, cfg, snap, lang, now)
+	report, err := s.runCostInsights(ctx, uid, cfg, lang, time.Now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	if b, err := json.Marshal(report); err == nil {
-		_ = s.Store.SetUserSetting(ctx, uid, costInsightsSettingKey, string(b), false)
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"llm_enabled":      true,
-		"insights_enabled": true,
-		"report":           report,
+		"llm_enabled":       true,
+		"insights_enabled":  true,
+		"insights_schedule": llm.NormalizeInsightsSchedule(cfg.InsightsSchedule),
+		"report":            report,
 	})
 }
 
@@ -170,6 +235,7 @@ func (s *Server) buildInsightsSnapshot(ctx context.Context, uid string, now time
 	subByID := make(map[string]db.Subscription, len(subs))
 	subMonthlyByID := make(map[string]float64, len(subs))
 	var subItems []llm.InsightSubItem
+	var upcomingRenewals []llm.InsightRenewalItem
 	var fixedMonthly float64
 
 	for _, sub := range subs {
@@ -195,6 +261,18 @@ func (s *Server) buildInsightsSnapshot(ctx context.Context, uid string, now time
 		if d, ok := renewal.DaysUntil(sub.NextRenewalDate, now); ok {
 			days := d
 			daysPtr = &days
+			if days >= -3 && days <= 30 && !renewal.IsSubPaidForDueDate(sub.ID, sub.NextRenewalDate, allBills) {
+				upcomingRenewals = append(upcomingRenewals, llm.InsightRenewalItem{
+					Name:      sub.Name,
+					Vendor:    vendor,
+					Category:  sub.Category,
+					Date:      sub.NextRenewalDate,
+					DaysUntil: days,
+					Amount:    round2(sub.Amount),
+					Currency:  sub.Currency,
+					AutoRenew: sub.AutoRenew,
+				})
+			}
 		}
 		var nodeRes promcol.NodeResourceUsage
 		if scopes.VPS {
@@ -469,6 +547,13 @@ func (s *Server) buildInsightsSnapshot(ctx context.Context, uid string, now time
 		}
 	}
 
+	if len(upcomingRenewals) > 0 {
+		sort.Slice(upcomingRenewals, func(i, j int) bool { return upcomingRenewals[i].DaysUntil < upcomingRenewals[j].DaysUntil })
+		if len(upcomingRenewals) > 15 {
+			upcomingRenewals = upcomingRenewals[:15]
+		}
+	}
+
 	return llm.InsightsSnapshot{
 		AsOfDate:            now.Format("2006-01-02"),
 		DisplayCurrency:     displayCur,
@@ -483,6 +568,7 @@ func (s *Server) buildInsightsSnapshot(ctx context.Context, uid string, now time
 		CategoryShare:       catList,
 		TopVendors:          vendorList,
 		MonthlyHistory:      hist,
+		UpcomingRenewals:    upcomingRenewals,
 		VPSTraffic:          vpsItems,
 		Subscriptions:       subItems,
 		CloudAccounts:       cloudItems,

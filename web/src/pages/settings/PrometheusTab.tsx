@@ -1,6 +1,6 @@
-import React, { useState } from 'react'
-import { Database } from 'lucide-react'
-import { FluentToggle, FluentSelect, FluentInfoBar } from '../../components/FluentUI'
+import React, { useEffect, useRef, useState } from 'react'
+import { Database, Sparkles, Loader2 } from 'lucide-react'
+import { FluentToggle, FluentSelect, FluentInfoBar, FluentBadge } from '../../components/FluentUI'
 import { SectionCard, FormField, SegmentedControl } from '../../components/PagePrimitives'
 import { api, fmtMoney } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
@@ -24,6 +24,49 @@ const PROMQL_PRESETS = [
   },
 ]
 
+interface PromQLAssistItem {
+  goal: string
+  expr: string
+  explanation?: string
+  matched_metrics?: string[]
+  notes?: string
+}
+
+interface PromQLAssistResult {
+  summary?: string
+  items: PromQLAssistItem[]
+  model?: string
+}
+
+interface PromQueryTestResult {
+  ok: boolean
+  goal?: string
+  latency_ms?: number
+  has_sample?: boolean
+  raw_value?: number
+  unit?: string
+  sample_kwh?: number
+  estimated_cost?: number
+  currency?: string
+  sample_gb?: number
+  sample_pct?: number
+  tested_node?: string
+  tested_window?: string
+  rendered_expr?: string
+  error?: string
+}
+
+function formatBytesValue(bytes: number): string {
+  if (!Number.isFinite(bytes)) return '—'
+  const abs = Math.abs(bytes)
+  if (abs === 0) return '0 B'
+  const sign = bytes < 0 ? '-' : ''
+  if (abs >= 1024 * 1024 * 1024) return `${sign}${(abs / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  if (abs >= 1024 * 1024) return `${sign}${(abs / (1024 * 1024)).toFixed(2)} MB`
+  if (abs >= 1024) return `${sign}${(abs / 1024).toFixed(2)} KB`
+  return `${sign}${abs.toFixed(0)} B`
+}
+
 interface PrometheusTabProps {
   lang: Lang
   cur: string
@@ -33,6 +76,7 @@ interface PrometheusTabProps {
   setPowerCfg: React.Dispatch<React.SetStateAction<PowerSourceSettings>>
   trafficCfg: TrafficSourceSettings
   setTrafficCfg: React.Dispatch<React.SetStateAction<TrafficSourceSettings>>
+  aiPromqlEnabled?: boolean
   onChanged?: () => void
   notify: NotifyFn
 }
@@ -46,6 +90,7 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
   setPowerCfg,
   trafficCfg,
   setTrafficCfg,
+  aiPromqlEnabled,
   onChanged,
   notify,
 }) => {
@@ -53,9 +98,189 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
   const [promTest, setPromTest] = useState<any>(null)
   const [testingProm, setTestingProm] = useState(false)
   const [promqlTab, setPromqlTab] = useState<'power' | 'traffic' | 'node'>('power')
-  const [testingPower, setTestingPower] = useState(false)
-  const [powerTestRes, setPowerTestRes] = useState<any>(null)
+  const [testingGoal, setTestingGoal] = useState<Record<string, boolean>>({})
+  const [goalTestRes, setGoalTestRes] = useState<Record<string, PromQueryTestResult | null>>({})
+  const [knownNodes, setKnownNodes] = useState<{ node: string; name: string }[]>([])
+  const [testNode, setTestNode] = useState('')
+  const [testWindow, setTestWindow] = useState<'24h' | '7d' | '30d'>('30d')
   const [saving, setSaving] = useState(false)
+  const [aiOpen, setAiOpen] = useState(false)
+  const [aiDesc, setAiDesc] = useState('')
+  const [aiBusy, setAiBusy] = useState(false)
+  const [aiResult, setAiResult] = useState<PromQLAssistResult | null>(null)
+  const goalReqIdRef = useRef<Record<string, number>>({})
+  const promTestReqIdRef = useRef(0)
+
+  useEffect(() => {
+    let cancelled = false
+    api<any[]>('/api/v1/subscriptions')
+      .then((subs) => {
+        if (cancelled || !Array.isArray(subs)) return
+        const seen = new Set<string>()
+        const list: { node: string; name: string }[] = []
+        for (const s of subs) {
+          if (s?.status !== 'active') continue
+          const cat = String(s?.category || '').toLowerCase()
+          if (cat !== 'vps' && cat !== 'cloud_fixed' && cat !== 'hardware') continue
+          const node = String(s?.prometheus_node || s?.linked_entity || '').trim()
+          if (!node || seen.has(node)) continue
+          seen.add(node)
+          list.push({ node, name: String(s?.name || node) })
+        }
+        setKnownNodes(list)
+        if (list.length > 0) {
+          setTestNode((prev) => prev || list[0].node)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const switchPromqlTab = (tab: 'power' | 'traffic' | 'node') => {
+    setPromqlTab(tab)
+  }
+
+  const tabForGoal = (goal: string): 'power' | 'traffic' | 'node' => {
+    if (goal === 'vps_tx' || goal === 'vps_rx') return 'traffic'
+    if (goal === 'node_cpu' || goal === 'node_mem' || goal === 'node_disk') return 'node'
+    return 'power'
+  }
+
+  const aiGoalLabel = (goal: string): string => {
+    switch (goal) {
+      case 'power_ytd':
+        return t('settings.prom.aiGoalPowerYtd')
+      case 'vps_tx':
+        return t('settings.prom.aiGoalVpsTx')
+      case 'vps_rx':
+        return t('settings.prom.aiGoalVpsRx')
+      case 'node_cpu':
+        return t('settings.prom.aiGoalNodeCpu')
+      case 'node_mem':
+        return t('settings.prom.aiGoalNodeMem')
+      case 'node_disk':
+        return t('settings.prom.aiGoalNodeDisk')
+      default:
+        return t('settings.prom.aiGoalPower30d')
+    }
+  }
+
+  const clearGoalTest = (goal: string) => {
+    goalReqIdRef.current[goal] = (goalReqIdRef.current[goal] || 0) + 1
+    setTestingGoal((prev) => (prev[goal] ? { ...prev, [goal]: false } : prev))
+    setGoalTestRes((prev) => (prev[goal] ? { ...prev, [goal]: null } : prev))
+  }
+
+  const getExprForGoal = (goal: string): string => {
+    switch (goal) {
+      case 'power_30d':
+        return powerCfg.promql_expr || ''
+      case 'power_ytd':
+        return powerCfg.ytd_promql_expr || ''
+      case 'vps_tx':
+        return trafficCfg.vps_tx_expr || ''
+      case 'vps_rx':
+        return trafficCfg.vps_rx_expr || ''
+      case 'node_cpu':
+        return prom.node_cpu_expr || ''
+      case 'node_mem':
+        return prom.node_mem_expr || ''
+      case 'node_disk':
+        return prom.node_disk_expr || ''
+      default:
+        return ''
+    }
+  }
+
+  const applyExprOnly = (goal: string, expr: string) => {
+    switch (goal) {
+      case 'power_30d':
+        setPowerCfg((prev) => ({ ...prev, promql_expr: expr }))
+        break
+      case 'power_ytd':
+        setPowerCfg((prev) => ({ ...prev, ytd_promql_expr: expr }))
+        break
+      case 'vps_tx':
+        setTrafficCfg((prev) => ({ ...prev, vps_tx_expr: expr }))
+        break
+      case 'vps_rx':
+        setTrafficCfg((prev) => ({ ...prev, vps_rx_expr: expr }))
+        break
+      case 'node_cpu':
+        setProm((prev) => ({ ...prev, node_cpu_expr: expr }))
+        break
+      case 'node_mem':
+        setProm((prev) => ({ ...prev, node_mem_expr: expr }))
+        break
+      case 'node_disk':
+        setProm((prev) => ({ ...prev, node_disk_expr: expr }))
+        break
+    }
+    clearGoalTest(goal)
+  }
+
+  const applyExprForGoal = (goal: string, expr: string) => {
+    applyExprOnly(goal, expr)
+    setPromqlTab(tabForGoal(goal))
+  }
+
+  const applyAllExprs = (items: PromQLAssistItem[]) => {
+    if (items.length === 0) return
+    items.forEach((it) => applyExprOnly(it.goal, it.expr))
+    if (!items.some((it) => tabForGoal(it.goal) === promqlTab)) {
+      setPromqlTab(tabForGoal(items[0].goal))
+    }
+    notify(t('settings.prom.aiAppliedAllToast', { count: items.length }), 'success')
+  }
+
+  const currentTabError = (): string => {
+    const goals =
+      promqlTab === 'power'
+        ? ['power_30d', 'power_ytd']
+        : promqlTab === 'traffic'
+          ? ['vps_tx', 'vps_rx']
+          : ['node_cpu', 'node_mem', 'node_disk']
+    for (const g of goals) {
+      const r = goalTestRes[g]
+      if (r && !r.ok && r.error) return r.error
+    }
+    return ''
+  }
+
+  const runPromQLAssist = async (e?: React.FormEvent) => {
+    e?.preventDefault()
+    if (aiBusy) return
+    setAiBusy(true)
+    setAiResult(null)
+    try {
+      const res = await api<PromQLAssistResult>('/api/v1/llm/promql-assist', {
+        method: 'POST',
+        body: JSON.stringify({
+          goal: 'auto',
+          context_tab: promqlTab,
+          description: aiDesc,
+          current_exprs: {
+            power_30d: powerCfg.promql_expr || '',
+            power_ytd: powerCfg.ytd_promql_expr || '',
+            vps_tx: trafficCfg.vps_tx_expr || '',
+            vps_rx: trafficCfg.vps_rx_expr || '',
+            node_cpu: prom.node_cpu_expr || '',
+            node_mem: prom.node_mem_expr || '',
+            node_disk: prom.node_disk_expr || '',
+          },
+          last_error: currentTabError(),
+          lang,
+        }),
+      })
+      setAiResult(res)
+    } catch (e: any) {
+      notify(e.message || t('settings.prom.aiFailed'), 'error')
+    } finally {
+      setAiBusy(false)
+    }
+  }
 
   const saveProm = async () => {
     setSaving(true)
@@ -94,6 +319,8 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
   }
 
   const testProm = async () => {
+    if (testingProm) return
+    const reqId = ++promTestReqIdRef.current
     setTestingProm(true)
     setPromTest(null)
     try {
@@ -101,6 +328,7 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
         method: 'POST',
         body: JSON.stringify(prom),
       })
+      if (promTestReqIdRef.current !== reqId) return
       setPromTest(res)
       notify(
         res.ok
@@ -109,41 +337,184 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
         res.ok ? 'success' : 'error'
       )
     } catch (e: any) {
+      if (promTestReqIdRef.current !== reqId) return
       setPromTest({ ok: false, error: e.message })
       notify(e.message || t('settings.prom.testReqFailed'), 'error')
     } finally {
-      setTestingProm(false)
+      if (promTestReqIdRef.current === reqId) {
+        setTestingProm(false)
+      }
     }
   }
 
-  const testPowerPromQL = async () => {
-    setTestingPower(true)
-    setPowerTestRes(null)
-    try {
-      const res = await api('/api/v1/settings/power-source/test', {
-        method: 'POST',
-        body: JSON.stringify({ promql_expr: powerCfg.promql_expr }),
+  const formatGoalSample = (goal: string, res: PromQueryTestResult): string => {
+    if (goal === 'power_30d') {
+      return t('settings.power.testOkMsg', {
+        kwh: Number(res.sample_kwh ?? res.raw_value ?? 0).toFixed(2),
+        cost: fmtMoney(res.estimated_cost || 0, res.currency || cur, lang),
       })
-      setPowerTestRes(res)
+    }
+    if (goal === 'power_ytd') {
+      return t('settings.prom.queryOkKwh', {
+        kwh: Number(res.sample_kwh ?? res.raw_value ?? 0).toFixed(2),
+      })
+    }
+    if (goal === 'vps_tx' || goal === 'vps_rx') {
+      const valStr = formatBytesValue(Number(res.raw_value || 0))
+      const win = res.tested_window || testWindow
+      return res.tested_node
+        ? t('settings.prom.queryOkTraffic', { value: valStr, node: res.tested_node, window: win })
+        : t('settings.prom.queryOkTrafficNoNode', { value: valStr, window: win })
+    }
+    const pct = Number(res.sample_pct ?? res.raw_value ?? 0).toFixed(2)
+    return res.tested_node
+      ? t('settings.prom.queryOkPct', { pct, node: res.tested_node })
+      : t('settings.prom.queryOkPctNoNode', { pct })
+  }
+
+  const testPromQLGoal = async (goal: string, overrideExpr?: string) => {
+    if (testingGoal[goal] && overrideExpr === undefined) return
+    const reqId = (goalReqIdRef.current[goal] = (goalReqIdRef.current[goal] || 0) + 1)
+    setTestingGoal((prev) => ({ ...prev, [goal]: true }))
+    setGoalTestRes((prev) => ({ ...prev, [goal]: null }))
+    try {
+      const expr = overrideExpr ?? getExprForGoal(goal)
+      const res = await api<PromQueryTestResult>('/api/v1/settings/prometheus/query-test', {
+        method: 'POST',
+        body: JSON.stringify({
+          goal,
+          expr,
+          node: testNode.trim() || undefined,
+          window: goal === 'vps_tx' || goal === 'vps_rx' ? testWindow : undefined,
+          prometheus: prom.url.trim() ? prom : undefined,
+        }),
+      })
+      if (goalReqIdRef.current[goal] !== reqId) return
+      setGoalTestRes((prev) => ({ ...prev, [goal]: res }))
       if (res.ok && res.has_sample === false) {
-        notify(t('settings.power.testNoSamplesToast', { ms: res.latency_ms }), 'warning')
+        notify(
+          t('settings.power.testNoSamplesToast', { ms: res.latency_ms ?? 0 }),
+          'warning'
+        )
       } else if (res.ok) {
         notify(
-          t('settings.power.testSampleOkToast', {
-            kwh: Number(res.sample_kwh || 0).toFixed(2),
-          }),
+          t('settings.prom.querySampleOkToast', { value: formatGoalSample(goal, res) }),
           'success'
         )
       } else {
-        notify(res.error || t('settings.power.testFailed'), 'error')
+        notify(res.error || t('settings.prom.queryFailed'), 'error')
       }
     } catch (e: any) {
-      setPowerTestRes({ ok: false, error: e.message })
-      notify(e.message || t('settings.power.testReqFailed'), 'error')
+      if (goalReqIdRef.current[goal] !== reqId) return
+      setGoalTestRes((prev) => ({ ...prev, [goal]: { ok: false, goal, error: e.message } }))
+      notify(e.message || t('settings.prom.queryFailed'), 'error')
     } finally {
-      setTestingPower(false)
+      if (goalReqIdRef.current[goal] === reqId) {
+        setTestingGoal((prev) => ({ ...prev, [goal]: false }))
+      }
     }
   }
+
+  const renderGoalTestResult = (goal: string) => {
+    const res = goalTestRes[goal]
+    if (!res) return null
+    if (!res.ok) {
+      return (
+        <div className="mt-1.5 rounded-lg border border-red-500/25 bg-red-500/[0.06] px-2.5 py-1.5 text-[11px] text-red-600 dark:text-red-400 break-words">
+          {res.error || t('settings.prom.queryFailed')}
+        </div>
+      )
+    }
+    if (res.has_sample === false) {
+      return (
+        <div className="mt-1.5 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300 tabular-nums">
+          {res.tested_node
+            ? t('settings.prom.queryNoSamplesNode', {
+                node: res.tested_node,
+                ms: res.latency_ms ?? 0,
+              })
+            : t('settings.prom.queryNoSamples', { ms: res.latency_ms ?? 0 })}
+        </div>
+      )
+    }
+    const isNodePct = goal === 'node_cpu' || goal === 'node_mem' || goal === 'node_disk'
+    const rawPct = Number(res.sample_pct ?? res.raw_value ?? 0)
+    const outOfRange = isNodePct && (rawPct < 0 || rawPct > 100)
+    return (
+      <div className="mt-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="font-medium text-emerald-700 dark:text-emerald-300 break-words">
+            {formatGoalSample(goal, res)}
+          </span>
+          {outOfRange && (
+            <span className="text-amber-600 dark:text-amber-400 font-normal">
+              {t('settings.prom.queryPctOutOfRange')}
+            </span>
+          )}
+        </div>
+        <span className="text-[10.5px] text-[var(--text-muted)] shrink-0">
+          {res.latency_ms ?? 0} ms
+        </span>
+      </div>
+    )
+  }
+
+  const renderNodeTestBar = (withWindow: boolean) => (
+    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-2.5 space-y-2">
+      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+        <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+          {t('settings.prom.testNodeLabel')}
+        </span>
+        <input
+          type="text"
+          className="input !h-8 !min-h-0 flex-1 font-mono text-[11px]"
+          placeholder={t('settings.prom.testNodePlaceholder')}
+          value={testNode}
+          onChange={(e) => setTestNode(e.target.value)}
+        />
+        {withWindow && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {t('settings.prom.testWindowLabel')}
+            </span>
+            <FluentSelect
+              size="sm"
+              className="!w-24"
+              value={testWindow}
+              onChange={(val) => setTestWindow(val as '24h' | '7d' | '30d')}
+              options={[
+                { value: '24h', label: '24h' },
+                { value: '7d', label: '7d' },
+                { value: '30d', label: '30d' },
+              ]}
+            />
+          </div>
+        )}
+      </div>
+      {knownNodes.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {knownNodes.slice(0, 5).map((item) => {
+            const active = testNode.trim() === item.node
+            return (
+              <button
+                key={item.node}
+                type="button"
+                title={item.name}
+                onClick={() => setTestNode(item.node)}
+                className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono border transition-colors cursor-pointer ${
+                  active
+                    ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)]/35 text-[var(--accent-text)]'
+                    : 'border-[var(--border)] bg-[var(--surface)]/70 text-[var(--text-muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                {item.node}
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
 
   return (
     <SectionCard
@@ -229,12 +600,24 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
       {/* Unified PromQL Expressions */}
       <div className="pt-4 border-t border-[var(--border)] space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <span className="text-[12px] font-semibold text-[var(--text)]">
-            {t('settings.prom.promqlTitle')}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[12px] font-semibold text-[var(--text)]">
+              {t('settings.prom.promqlTitle')}
+            </span>
+            {aiPromqlEnabled && (
+              <button
+                type="button"
+                onClick={() => setAiOpen((v) => !v)}
+                className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] inline-flex items-center gap-1"
+              >
+                <Sparkles className="w-3 h-3 text-violet-500" />
+                <span>{t('settings.prom.aiAssistBtn')}</span>
+              </button>
+            )}
+          </div>
           <SegmentedControl
             value={promqlTab}
-            onChange={setPromqlTab}
+            onChange={switchPromqlTab}
             items={[
               { value: 'power', label: t('settings.prom.tabPower') },
               { value: 'traffic', label: t('settings.prom.tabTraffic') },
@@ -242,6 +625,107 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
             ]}
           />
         </div>
+
+        {aiPromqlEnabled && aiOpen && (
+          <div className="rounded-xl border border-violet-500/25 bg-violet-500/[0.04] p-3.5 space-y-2.5">
+            <form onSubmit={runPromQLAssist} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                className="input !h-8 !min-h-0 flex-1 text-xs"
+                placeholder={t('settings.prom.aiPlaceholder')}
+                value={aiDesc}
+                onChange={(e) => setAiDesc(e.target.value)}
+              />
+              <button
+                type="submit"
+                disabled={aiBusy || (!aiDesc.trim() && !currentTabError())}
+                className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0 inline-flex items-center justify-center gap-1"
+              >
+                {aiBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>{aiBusy ? t('settings.prom.aiGenerating') : t('settings.prom.aiGenerate')}</span>
+              </button>
+            </form>
+            {aiResult && Array.isArray(aiResult.items) && aiResult.items.length > 0 && (
+              <div className="space-y-2">
+                {(aiResult.items.length > 1 || aiResult.summary) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                    <span className="text-[11px] text-[var(--text-secondary)] flex-1 min-w-[160px]">
+                      {aiResult.summary || ''}
+                    </span>
+                    {aiResult.items.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => applyAllExprs(aiResult.items)}
+                        className="btn-primary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
+                      >
+                        {t('settings.prom.aiApplyAllBtn', { count: aiResult.items.length })}
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="space-y-2">
+                  {aiResult.items.map((item) => (
+                    <div
+                      key={`${item.goal}:${item.expr}`}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 p-3 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <FluentBadge color="info" appearance="tint" className="!text-[10.5px]">
+                            {aiGoalLabel(item.goal)}
+                          </FluentBadge>
+                          {Array.isArray(item.matched_metrics) &&
+                            item.matched_metrics.map((m) => (
+                              <FluentBadge key={m} color="violet" appearance="tint" className="!text-[10px] font-mono">
+                                {m}
+                              </FluentBadge>
+                            ))}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              applyExprForGoal(item.goal, item.expr)
+                              notify(t('settings.prom.aiAppliedToast'), 'success')
+                            }}
+                            className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px]"
+                          >
+                            {t('settings.prom.aiApplyBtn')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              applyExprForGoal(item.goal, item.expr)
+                              void testPromQLGoal(item.goal, item.expr)
+                            }}
+                            className="btn-primary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px]"
+                          >
+                            {t('settings.prom.aiApplyTestBtn')}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="font-mono text-[11px] bg-[var(--surface-2)]/70 rounded px-2.5 py-1.5 break-all">
+                        {item.expr}
+                      </div>
+                      {item.explanation && (
+                        <div className="text-[11px] text-[var(--text-secondary)]">
+                          {item.explanation}
+                        </div>
+                      )}
+                      {item.notes && (
+                        <div className="text-[10.5px] text-[var(--text-muted)]">{item.notes}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {promqlTab === 'power' && (
           <div className="space-y-3">
@@ -253,19 +737,21 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
                 <input
                   className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
                   value={powerCfg.promql_expr}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setPowerCfg({ ...powerCfg, promql_expr: e.target.value })
-                  }
+                    clearGoalTest('power_30d')
+                  }}
                 />
                 <button
                   type="button"
-                  onClick={testPowerPromQL}
-                  disabled={testingPower}
+                  onClick={() => void testPromQLGoal('power_30d')}
+                  disabled={!!testingGoal['power_30d']}
                   className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
                 >
-                  {testingPower ? t('testing') : t('settings.power.testBtn')}
+                  {testingGoal['power_30d'] ? t('testing') : t('settings.prom.testBtn')}
                 </button>
               </div>
+              {renderGoalTestResult('power_30d')}
             </FormField>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -278,7 +764,7 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
                   type="button"
                   onClick={() => {
                     setPowerCfg({ ...powerCfg, promql_expr: p.expr })
-                    setPowerTestRes(null)
+                    clearGoalTest('power_30d')
                   }}
                   className="px-2.5 py-1 rounded-full text-[11px] border border-[var(--border)] bg-[var(--surface-2)]/50 hover:border-[var(--accent)]/50 hover:text-[var(--accent)] transition-colors cursor-pointer"
                 >
@@ -291,52 +777,27 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
               label={t('settings.power.ytdExprLabel')}
               hint={t('settings.power.ytdExprHint')}
             >
-              <input
-                className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px]"
-                value={powerCfg.ytd_promql_expr || ''}
-                placeholder={t('settings.power.ytdExprPlaceholder')}
-                onChange={(e) =>
-                  setPowerCfg({ ...powerCfg, ytd_promql_expr: e.target.value })
-                }
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
+                  value={powerCfg.ytd_promql_expr || ''}
+                  placeholder={t('settings.power.ytdExprPlaceholder')}
+                  onChange={(e) => {
+                    setPowerCfg({ ...powerCfg, ytd_promql_expr: e.target.value })
+                    clearGoalTest('power_ytd')
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void testPromQLGoal('power_ytd')}
+                  disabled={!!testingGoal['power_ytd']}
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
+                >
+                  {testingGoal['power_ytd'] ? t('testing') : t('settings.prom.testBtn')}
+                </button>
+              </div>
+              {renderGoalTestResult('power_ytd')}
             </FormField>
-
-            {powerTestRes && (
-              <FluentInfoBar
-                intent={
-                  powerTestRes.ok
-                    ? powerTestRes.has_sample === false
-                      ? 'warning'
-                      : 'success'
-                    : 'error'
-                }
-                title={
-                  powerTestRes.ok
-                    ? powerTestRes.has_sample === false
-                      ? t('settings.power.testNoSamplesTitle', {
-                          ms: powerTestRes.latency_ms,
-                        })
-                      : t('settings.power.testOkTitle', {
-                          ms: powerTestRes.latency_ms,
-                        })
-                    : t('settings.power.testFailedTitle')
-                }
-                message={
-                  powerTestRes.ok
-                    ? powerTestRes.has_sample === false
-                      ? t('settings.power.testNoSamplesMsg')
-                      : t('settings.power.testOkMsg', {
-                          kwh: Number(powerTestRes.sample_kwh || 0).toFixed(2),
-                          cost: fmtMoney(
-                            powerTestRes.estimated_cost || 0,
-                            powerTestRes.currency || cur,
-                            lang
-                          ),
-                        })
-                    : powerTestRes.error
-                }
-              />
-            )}
           </div>
         )}
 
@@ -345,23 +806,48 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
               {t('settings.prom.trafficPromqlHint')}
             </p>
+            {renderNodeTestBar(true)}
             <FormField label={t('settings.traffic.txLabel')}>
-              <input
-                className="input !h-9 !min-h-0 font-mono text-[11px]"
-                value={trafficCfg.vps_tx_expr}
-                onChange={(e) =>
-                  setTrafficCfg({ ...trafficCfg, vps_tx_expr: e.target.value })
-                }
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
+                  value={trafficCfg.vps_tx_expr}
+                  onChange={(e) => {
+                    setTrafficCfg({ ...trafficCfg, vps_tx_expr: e.target.value })
+                    clearGoalTest('vps_tx')
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void testPromQLGoal('vps_tx')}
+                  disabled={!!testingGoal['vps_tx']}
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
+                >
+                  {testingGoal['vps_tx'] ? t('testing') : t('settings.prom.testBtn')}
+                </button>
+              </div>
+              {renderGoalTestResult('vps_tx')}
             </FormField>
             <FormField label={t('settings.traffic.rxLabel')}>
-              <input
-                className="input !h-9 !min-h-0 font-mono text-[11px]"
-                value={trafficCfg.vps_rx_expr}
-                onChange={(e) =>
-                  setTrafficCfg({ ...trafficCfg, vps_rx_expr: e.target.value })
-                }
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
+                  value={trafficCfg.vps_rx_expr}
+                  onChange={(e) => {
+                    setTrafficCfg({ ...trafficCfg, vps_rx_expr: e.target.value })
+                    clearGoalTest('vps_rx')
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void testPromQLGoal('vps_rx')}
+                  disabled={!!testingGoal['vps_rx']}
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
+                >
+                  {testingGoal['vps_rx'] ? t('testing') : t('settings.prom.testBtn')}
+                </button>
+              </div>
+              {renderGoalTestResult('vps_rx')}
             </FormField>
           </div>
         )}
@@ -371,26 +857,69 @@ export const PrometheusTab: React.FC<PrometheusTabProps> = ({
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
               {t('settings.prom.nodeMetricsHint')}
             </p>
+            {renderNodeTestBar(false)}
             <FormField label={t('settings.prom.nodeCpuLabel')}>
-              <input
-                className="input !h-9 !min-h-0 font-mono text-[11px]"
-                value={prom.node_cpu_expr || ''}
-                onChange={(e) => setProm({ ...prom, node_cpu_expr: e.target.value })}
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
+                  value={prom.node_cpu_expr || ''}
+                  onChange={(e) => {
+                    setProm({ ...prom, node_cpu_expr: e.target.value })
+                    clearGoalTest('node_cpu')
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void testPromQLGoal('node_cpu')}
+                  disabled={!!testingGoal['node_cpu']}
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
+                >
+                  {testingGoal['node_cpu'] ? t('testing') : t('settings.prom.testBtn')}
+                </button>
+              </div>
+              {renderGoalTestResult('node_cpu')}
             </FormField>
             <FormField label={t('settings.prom.nodeMemLabel')}>
-              <input
-                className="input !h-9 !min-h-0 font-mono text-[11px]"
-                value={prom.node_mem_expr || ''}
-                onChange={(e) => setProm({ ...prom, node_mem_expr: e.target.value })}
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
+                  value={prom.node_mem_expr || ''}
+                  onChange={(e) => {
+                    setProm({ ...prom, node_mem_expr: e.target.value })
+                    clearGoalTest('node_mem')
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void testPromQLGoal('node_mem')}
+                  disabled={!!testingGoal['node_mem']}
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
+                >
+                  {testingGoal['node_mem'] ? t('testing') : t('settings.prom.testBtn')}
+                </button>
+              </div>
+              {renderGoalTestResult('node_mem')}
             </FormField>
             <FormField label={t('settings.prom.nodeDiskLabel')}>
-              <input
-                className="input !h-9 !min-h-0 font-mono text-[11px]"
-                value={prom.node_disk_expr || ''}
-                onChange={(e) => setProm({ ...prom, node_disk_expr: e.target.value })}
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  className="input !h-9 !min-h-0 min-w-0 font-mono text-[11px] flex-1"
+                  value={prom.node_disk_expr || ''}
+                  onChange={(e) => {
+                    setProm({ ...prom, node_disk_expr: e.target.value })
+                    clearGoalTest('node_disk')
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void testPromQLGoal('node_disk')}
+                  disabled={!!testingGoal['node_disk']}
+                  className="btn-secondary !h-9 !min-h-0 !py-0 px-3.5 text-xs shrink-0"
+                >
+                  {testingGoal['node_disk'] ? t('testing') : t('settings.prom.testBtn')}
+                </button>
+              </div>
+              {renderGoalTestResult('node_disk')}
             </FormField>
           </div>
         )}

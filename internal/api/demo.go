@@ -8,6 +8,7 @@ import (
 
 	promcol "github.com/HomoLand/RedTeaBill/internal/collector/prometheus"
 	"github.com/HomoLand/RedTeaBill/internal/db"
+	"github.com/HomoLand/RedTeaBill/internal/llm"
 )
 
 // SeedDemoData populates realistic sample FinOps data for live demos when DB is empty.
@@ -428,6 +429,95 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		Message: "阿里云 · 国际站 SG 当前余额 42.30 USD，低于预警阈值，请及时关注账单与续费",
 		ChannelID: tgCh.ID, Status: "sent",
 	})
+
+	// 11. Demo AI Assistant config (reusing DeepSeek demo source) & cached Cost Insights report
+	// InsightsSchedule is "manual" so DEMO_MODE never makes scheduled outbound calls with placeholder keys.
+	demoScopes := llm.DefaultInsightsScopes()
+	demoLLMCfg := llm.Config{
+		Enabled:              true,
+		Provider:             "openai",
+		BaseURL:              "https://api.deepseek.com/v1",
+		Model:                "deepseek-chat",
+		SourceID:             dsID,
+		SupportsVision:       true,
+		SmartEntryEnabled:    true,
+		InsightsEnabled:      true,
+		InsightsSchedule:     "manual",
+		InsightsLang:         "zh",
+		InsightsScopes:       &demoScopes,
+		DigestEnabled:        false,
+		DigestSchedule:       "monthly",
+		DigestLang:           "zh",
+		RenewalAdviceEnabled: true,
+		PromQLAssistEnabled:  true,
+		QAEnabled:            true,
+	}
+	if llmBytes, err := json.Marshal(demoLLMCfg); err == nil {
+		_ = s.Store.SetUserSetting(ctx, uid, "llm_config", string(llmBytes), false)
+	}
+	demoReport := llm.CostInsightsReport{
+		Summary:                "本月固定支出与多云消耗整体可控，但 AI 会员存在功能重叠，且欧洲备份节点流量利用率偏低，建议先复核这两项，约可省下 44 瓶红茶/月。",
+		HealthScore:            78,
+		PotentialMonthlySaving: 176.50,
+		Currency:               "CNY",
+		Highlights: []string{
+			"jp-tyo-01 流量已达 88.4%，接近月度上限",
+			"Claude Pro 与 ChatGPT Plus 同时在订",
+			"公有云尚有 ¥300 与 $185 赠金可用",
+		},
+		Recommendations: []llm.CostInsightItem{
+			{
+				ID:                     "rec-1",
+				Severity:               "high",
+				Category:               "redundancy",
+				Title:                  "AI 编程/日常会员双开，可考虑合并保留主力",
+				Summary:                "同时订阅 Claude Pro 与 ChatGPT Plus。",
+				Evidence:               "Claude Pro（US$20/月，2 天后续费）与 ChatGPT Plus（US$20/月）合计约 ¥288/月，若日常仅高频使用其一，另一项存在明显重叠。",
+				Action:                 "续费前评估近 30 天使用频率，若仅做备份可暂停其中一个或改用按量 API。",
+				EstimatedMonthlySaving: 142.00,
+				RelatedTargets:         []string{"Claude Pro", "ChatGPT Plus"},
+			},
+			{
+				ID:                     "rec-2",
+				Severity:               "medium",
+				Category:               "low_utilization",
+				Title:                  "Hetzner Falkenstein 流量使用率仅 24.6%",
+				Summary:                "月流量余量充裕，可视备份体积评估降配。",
+				Evidence:               "当前周期已用 492.0 / 2000.0 GB（24.6%），€4.51/月，仅用于异地备份与监控。",
+				Action:                 "若磁盘与内存余量同样充足，可迁移至更小规格或整合进现有欧洲节点。",
+				EstimatedMonthlySaving: 34.50,
+				RelatedTargets:         []string{"Hetzner Falkenstein"},
+			},
+			{
+				ID:                     "rec-3",
+				Severity:               "medium",
+				Category:               "cost_anomaly",
+				Title:                  "GreenCloud Tokyo JP 流量接近 85% 预警线",
+				Summary:                "当前周期已用 884.0 / 1000.0 GB（88.4%）。",
+				Evidence:               "距离下次重置日仍有一段窗口，继续保持当前速率可能触发限速或超额计费。",
+				Action:                 "核查高流量来源并分流至 GGY Hong Kong Edge（当前 62.1%）或 Crunchbits（35.5%）。",
+				EstimatedMonthlySaving: 0,
+				RelatedTargets:         []string{"GreenCloud Tokyo JP"},
+			},
+			{
+				ID:                     "rec-4",
+				Severity:               "low",
+				Category:               "credit_management",
+				Title:                  "优先消化阿里云与 GCP 可用赠金",
+				Summary:                "云账户账上仍有较多未用代金券与赠金。",
+				Evidence:               "阿里云国内账号含 ¥300.00 赠金（本月已抵扣 ¥48.50），GCP 尚有 $185.00 赠金。",
+				Action:                 "确认赠金有效期，短期测试与轻量对象存储优先部署在有赠金的账号上。",
+				EstimatedMonthlySaving: 0,
+				RelatedTargets:         []string{"阿里云 · 国内主账号", "GCP · Homelab Free Tier"},
+			},
+		},
+		GeneratedAt: nowStr,
+		Model:       "deepseek-chat",
+		Language:    "zh",
+	}
+	if repBytes, err := json.Marshal(demoReport); err == nil {
+		_ = s.Store.SetUserSetting(ctx, uid, costInsightsSettingKey, string(repBytes), false)
+	}
 
 	slog.Info("demo data seeded successfully", "admin_user", "admin", "subscriptions", len(subs), "domains", len(domains))
 	return nil

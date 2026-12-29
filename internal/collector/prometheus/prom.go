@@ -371,22 +371,33 @@ func (c *Client) QueryScalarOptional(ctx context.Context, expr string) (float64,
 		Status string `json:"status"`
 		Error  string `json:"error"`
 		Data   struct {
-			ResultType string `json:"resultType"`
-			Result     []struct {
-				Value []any `json:"value"`
-			} `json:"result"`
+			ResultType string          `json:"resultType"`
+			Result     json.RawMessage `json:"result"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return 0, false, fmt.Errorf("decode prometheus response: %w", err)
 	}
 	if parsed.Status != "success" {
-		return 0, false, fmt.Errorf("prometheus query error: %s", parsed.Error)
+		return 0, false, fmt.Errorf("prometheus query error: %s", collector.Truncate(collector.RedactSecrets(parsed.Error, c.Config.Password, c.Config.BearerToken), 300))
 	}
-	if len(parsed.Data.Result) == 0 || len(parsed.Data.Result[0].Value) < 2 {
-		return 0, false, nil
+	var valStr string
+	switch strings.ToLower(strings.TrimSpace(parsed.Data.ResultType)) {
+	case "scalar":
+		var pair []any
+		if err := json.Unmarshal(parsed.Data.Result, &pair); err != nil || len(pair) < 2 {
+			return 0, false, nil
+		}
+		valStr = fmt.Sprint(pair[1])
+	default:
+		var vec []struct {
+			Value []any `json:"value"`
+		}
+		if err := json.Unmarshal(parsed.Data.Result, &vec); err != nil || len(vec) == 0 || len(vec[0].Value) < 2 {
+			return 0, false, nil
+		}
+		valStr = fmt.Sprint(vec[0].Value[1])
 	}
-	valStr := fmt.Sprint(parsed.Data.Result[0].Value[1])
 	v, err := strconv.ParseFloat(valStr, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, false, nil
@@ -405,6 +416,227 @@ func clampPct(v float64) *float64 {
 	}
 	r := math.Round(v*100) / 100
 	return &r
+}
+
+// ListMetricNames fetches sorted metric names from Prometheus via /api/v1/label/__name__/values.
+func (c *Client) ListMetricNames(ctx context.Context) ([]string, error) {
+	base := strings.TrimRight(strings.TrimSpace(c.Config.URL), "/")
+	if base == "" {
+		return nil, fmt.Errorf("prometheus url is empty")
+	}
+	if err := notify.ValidateHTTPURL(base); err != nil {
+		return nil, fmt.Errorf("invalid prometheus url: %w", err)
+	}
+	u := base + "/api/v1/label/__name__/values"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), c.Config.Password, c.Config.BearerToken))
+	}
+	switch strings.ToLower(c.Config.AuthType) {
+	case "basic":
+		req.SetBasicAuth(c.Config.Username, c.Config.Password)
+	case "bearer":
+		if c.Config.BearerToken != "" {
+			req.Header.Set("Authorization", "Bearer "+c.Config.BearerToken)
+		}
+	}
+	cli := c.HTTPClient
+	if cli == nil {
+		cli = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s", collector.RedactSecrets(err.Error(), c.Config.Password, c.Config.BearerToken))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 400 {
+		msg := collector.Truncate(collector.RedactSecrets(string(raw), c.Config.Password, c.Config.BearerToken), 300)
+		return nil, fmt.Errorf("prometheus HTTP %d: %s", resp.StatusCode, msg)
+	}
+	var parsed struct {
+		Status string   `json:"status"`
+		Error  string   `json:"error"`
+		Data   []string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("decode prometheus metrics: %w", err)
+	}
+	if parsed.Status != "success" {
+		return nil, fmt.Errorf("prometheus metrics error: %s", collector.Truncate(collector.RedactSecrets(parsed.Error, c.Config.Password, c.Config.BearerToken), 300))
+	}
+	seen := make(map[string]bool, len(parsed.Data))
+	out := make([]string, 0, len(parsed.Data))
+	for _, name := range parsed.Data {
+		n := strings.TrimSpace(name)
+		if n != "" && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+var promqlFilterStopwords = map[string]bool{
+	"sum":           true,
+	"avg":           true,
+	"rate":          true,
+	"increase":      true,
+	"irate":         true,
+	"avg_over_time": true,
+	"max_over_time": true,
+	"min_over_time": true,
+	"by":            true,
+	"without":       true,
+	"instance":      true,
+	"device":        true,
+	"mode":          true,
+	"fstype":        true,
+	"mountpoint":    true,
+	"node":          true,
+	"window":        true,
+	"promql":        true,
+	"vps":           true,
+	"total":         true,
+	"bytes":         true,
+	"seconds":       true,
+	"in":            true,
+	"on":            true,
+	"of":            true,
+	"to":            true,
+	"is":            true,
+	"at":            true,
+	"as":            true,
+	"or":            true,
+	"an":            true,
+	"no":            true,
+	"my":            true,
+	"if":            true,
+	"it":            true,
+	"for":           true,
+	"the":           true,
+	"and":           true,
+	"not":           true,
+	"use":           true,
+	"get":           true,
+	"per":           true,
+	"all":           true,
+	"max":           true,
+	"min":           true,
+}
+
+// FilterRelevantMetrics ranks Prometheus metric names relevant to a goal and user description
+// (including optional reference PromQL expressions), returning at most limit unique entries.
+func FilterRelevantMetrics(all []string, goal, description string, limit int) []string {
+	if limit <= 0 {
+		limit = 60
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	var goalKeys []string
+	switch strings.ToLower(strings.TrimSpace(goal)) {
+	case "power_30d", "power_ytd":
+		goalKeys = []string{"energy", "kwh", "power", "watt", "meter", "plug", "socket", "electric", "ha_sensor", "hass", "tasmota", "shelly", "mijia", "voltage", "current"}
+	case "vps_tx":
+		goalKeys = []string{"transmit", "tx", "egress", "network", "net", "bytes", "sent", "out"}
+	case "vps_rx":
+		goalKeys = []string{"receive", "rx", "ingress", "network", "net", "bytes", "recv", "in"}
+	case "node_cpu":
+		goalKeys = []string{"cpu", "load", "node_cpu", "processor"}
+	case "node_mem":
+		goalKeys = []string{"memory", "mem", "ram", "swap"}
+	case "node_disk":
+		goalKeys = []string{"filesystem", "disk", "fs_", "storage", "mount", "avail", "size"}
+	default:
+		goalKeys = []string{"transmit", "receive", "network", "cpu", "memory", "filesystem", "energy", "power", "kwh", "watt", "disk", "mem", "node_"}
+	}
+	var descTokens []string
+	seenTok := map[string]bool{}
+	var exporterPrefixes []string
+	seenPrefix := map[string]bool{}
+	for _, part := range strings.FieldsFunc(strings.ToLower(description), func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_')
+	}) {
+		if len(part) < 2 || promqlFilterStopwords[part] || seenTok[part] {
+			continue
+		}
+		seenTok[part] = true
+		descTokens = append(descTokens, part)
+		if idx := strings.IndexByte(part, '_'); idx > 0 {
+			pfx := part[:idx]
+			if len(pfx) >= 3 && pfx != "node" && !promqlFilterStopwords[pfx] && !seenPrefix[pfx] {
+				seenPrefix[pfx] = true
+				exporterPrefixes = append(exporterPrefixes, pfx+"_")
+			}
+		}
+	}
+	type scoredMetric struct {
+		name  string
+		score int
+	}
+	scored := make([]scoredMetric, 0, len(all))
+	seenName := map[string]bool{}
+	for _, raw := range all {
+		name := strings.TrimSpace(raw)
+		if name == "" || seenName[name] {
+			continue
+		}
+		seenName[name] = true
+		lower := strings.ToLower(name)
+		score := 0
+		for _, dt := range descTokens {
+			if lower == dt {
+				score += 20
+			} else if strings.Contains(lower, dt) {
+				score += 10
+			}
+		}
+		for _, pfx := range exporterPrefixes {
+			if strings.HasPrefix(lower, pfx) {
+				score += 6
+			}
+		}
+		for i, gk := range goalKeys {
+			if strings.Contains(lower, gk) {
+				score += 5 - minInt(i, 3)
+			}
+		}
+		if score > 0 {
+			scored = append(scored, scoredMetric{name: name, score: score})
+		}
+	}
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		return scored[i].name < scored[j].name
+	})
+	if len(scored) == 0 {
+		out := make([]string, 0, minInt(limit, len(all)))
+		seenFallback := make(map[string]bool, minInt(limit, len(all)))
+		for _, raw := range all {
+			n := strings.TrimSpace(raw)
+			if n == "" || seenFallback[n] {
+				continue
+			}
+			seenFallback[n] = true
+			out = append(out, n)
+			if len(out) >= limit {
+				break
+			}
+		}
+		return out
+	}
+	if len(scored) > limit {
+		scored = scored[:limit]
+	}
+	out := make([]string, len(scored))
+	for i, s := range scored {
+		out[i] = s.name
+	}
+	return out
 }
 
 // QueryNodeResources samples 7d avg CPU, 7d avg Memory, and current Disk usage percentages

@@ -34,6 +34,10 @@ interface PlansTabProps {
   baseCur: string
   loading: boolean
   showSmartEntry?: boolean
+  cat?: string
+  onCatChange?: (c: string) => void
+  q?: string
+  onQChange?: (q: string) => void
   onCreate: () => void
   onOpenLLM: () => void
   onOpenImport: () => void
@@ -49,6 +53,10 @@ export const PlansTab: React.FC<PlansTabProps> = ({
   baseCur,
   loading,
   showSmartEntry = false,
+  cat: controlledCat,
+  onCatChange,
+  q: controlledQ,
+  onQChange,
   onCreate,
   onOpenLLM,
   onOpenImport,
@@ -58,10 +66,14 @@ export const PlansTab: React.FC<PlansTabProps> = ({
   onDelete,
 }) => {
   const { t } = createTranslator(lang)
-  const [cat, setCat] = useState<string>('all')
+  const [innerCat, setInnerCat] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
-  const [q, setQ] = useState('')
+  const [innerQ, setInnerQ] = useState('')
   const [sortBy, setSortBy] = useState<SortField>('date')
+  const cat = controlledCat ?? innerCat
+  const setCat = onCatChange ?? setInnerCat
+  const q = controlledQ ?? innerQ
+  const setQ = onQChange ?? setInnerQ
 
   const plansSummary = useMemo(() => {
     let activeMonthly = 0

@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -214,6 +216,13 @@ func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.R
 		writeJSONDecodeError(w, err)
 		return
 	}
+	req.AuthType = strings.ToLower(strings.TrimSpace(req.AuthType))
+	switch req.AuthType {
+	case "", "none", "basic", "bearer":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid prometheus auth_type"})
+		return
+	}
 	if strings.TrimSpace(req.URL) != "" {
 		if err := notify.ValidateHTTPURL(req.URL); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid prometheus url: " + err.Error()})
@@ -221,6 +230,20 @@ func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.R
 		}
 	}
 	existing := s.GetPrometheusConfig(ctx, uid)
+	hasNewPW := req.Password != "" && !crypto.IsMasked(req.Password)
+	hasNewTok := req.BearerToken != "" && !crypto.IsMasked(req.BearerToken)
+	checkPW := req.AuthType == "basic" || req.AuthType == ""
+	checkTok := req.AuthType == "bearer" || req.AuthType == ""
+	if req.AuthType == "none" && !hasNewPW && !hasNewTok {
+		checkPW = false
+		checkTok = false
+	}
+	reusePW := checkPW && !hasNewPW && existing.Password != ""
+	reuseTok := checkTok && !hasNewTok && existing.BearerToken != ""
+	if (reusePW || reuseTok) && strings.TrimSpace(req.URL) != "" && !sameURLOrigin(existing.URL, req.URL) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot send stored secrets to a different host"})
+		return
+	}
 	secMap := crypto.MergeSecrets(map[string]string{
 		"password":     existing.Password,
 		"bearer_token": existing.BearerToken,
@@ -228,6 +251,17 @@ func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.R
 		"password":     req.Password,
 		"bearer_token": req.BearerToken,
 	})
+	if req.AuthType == "none" && !hasNewPW && !hasNewTok {
+		secMap["password"] = ""
+		secMap["bearer_token"] = ""
+	} else if req.AuthType == "basic" && !hasNewTok {
+		secMap["bearer_token"] = ""
+	} else if req.AuthType == "bearer" && !hasNewPW {
+		secMap["password"] = ""
+	}
+	if req.AuthType == "" {
+		req.AuthType = "none"
+	}
 	req.Password = ""
 	req.BearerToken = ""
 	req.NodeCPUExpr = strings.TrimSpace(req.NodeCPUExpr)
@@ -263,6 +297,48 @@ func (s *Server) handleUpdatePrometheusSettings(w http.ResponseWriter, r *http.R
 	s.handleGetPrometheusSettings(w, r)
 }
 
+var promWindowRe = regexp.MustCompile(`^[1-9][0-9]*[smhdwy]$`)
+
+func (s *Server) resolveTestPrometheusConfig(ctx context.Context, uid string, override *promcol.Config) (promcol.Config, int, string) {
+	existing := s.GetPrometheusConfig(ctx, uid)
+	if override == nil || strings.TrimSpace(override.URL) == "" {
+		if !existing.Enabled || strings.TrimSpace(existing.URL) == "" {
+			return existing, http.StatusOK, "prometheus connection is not enabled or URL is empty"
+		}
+		return existing, 0, ""
+	}
+	req := *override
+	req.AuthType = strings.ToLower(strings.TrimSpace(req.AuthType))
+	if err := notify.ValidateHTTPURL(req.URL); err != nil {
+		return req, http.StatusBadRequest, "invalid prometheus url: " + err.Error()
+	}
+	hasNewPW := req.Password != "" && !crypto.IsMasked(req.Password)
+	hasNewTok := req.BearerToken != "" && !crypto.IsMasked(req.BearerToken)
+	checkPW := req.AuthType == "basic" || req.AuthType == ""
+	checkTok := req.AuthType == "bearer" || req.AuthType == ""
+	if req.AuthType == "none" && !hasNewPW && !hasNewTok {
+		req.Password = ""
+		req.BearerToken = ""
+		return req, 0, ""
+	}
+	reusePW := checkPW && !hasNewPW && existing.Password != ""
+	reuseTok := checkTok && !hasNewTok && existing.BearerToken != ""
+	if (reusePW || reuseTok) && !sameURLOrigin(existing.URL, req.URL) {
+		return req, http.StatusBadRequest, "cannot send stored secrets to a different host"
+	}
+	if checkPW && !hasNewPW {
+		req.Password = existing.Password
+	} else if !checkPW {
+		req.Password = ""
+	}
+	if checkTok && !hasNewTok {
+		req.BearerToken = existing.BearerToken
+	} else if !checkTok {
+		req.BearerToken = ""
+	}
+	return req, 0, ""
+}
+
 func (s *Server) handleTestPrometheusSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserFromContext(ctx).ID
@@ -271,33 +347,196 @@ func (s *Server) handleTestPrometheusSettings(w http.ResponseWriter, r *http.Req
 		writeJSONDecodeError(w, err)
 		return
 	}
-	if strings.TrimSpace(req.URL) != "" {
-		if err := notify.ValidateHTTPURL(req.URL); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid prometheus url: " + err.Error()})
-			return
-		}
-	}
-	existing := s.GetPrometheusConfig(ctx, uid)
-	reusePW := (req.Password == "" || crypto.IsMasked(req.Password)) && existing.Password != ""
-	reuseTok := (req.BearerToken == "" || crypto.IsMasked(req.BearerToken)) && existing.BearerToken != ""
-	if (reusePW || reuseTok) && strings.TrimSpace(req.URL) != "" && !sameURLOrigin(existing.URL, req.URL) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cannot send stored secrets to a different host"})
+	if strings.TrimSpace(req.URL) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "latency_ms": int64(0), "error": "prometheus url is empty"})
 		return
 	}
-	if req.Password == "" || crypto.IsMasked(req.Password) {
-		req.Password = existing.Password
-	}
-	if req.BearerToken == "" || crypto.IsMasked(req.BearerToken) {
-		req.BearerToken = existing.BearerToken
+	cfg, status, errMsg := s.resolveTestPrometheusConfig(ctx, uid, &req)
+	if errMsg != "" {
+		writeJSON(w, status, map[string]any{"ok": false, "error": errMsg})
+		return
 	}
 	start := time.Now()
-	_, err := promcol.NewClient(req).QueryScalar(ctx, "vector(1)")
+	val, err := promcol.NewClient(cfg).QueryScalar(ctx, "vector(1)")
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "latency_ms": latency, "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency_ms": latency})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency_ms": latency, "value": val})
+}
+
+func (s *Server) handleTestPrometheusQuery(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	var req struct {
+		Goal       string          `json:"goal"`
+		Expr       string          `json:"expr"`
+		Node       string          `json:"node,omitempty"`
+		Window     string          `json:"window,omitempty"`
+		Prometheus *promcol.Config `json:"prometheus,omitempty"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeJSONDecodeError(w, err)
+		return
+	}
+	goal := strings.ToLower(strings.TrimSpace(req.Goal))
+	if !llm.ValidPromQLGoals[goal] {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid PromQL goal"})
+		return
+	}
+	promCfg, status, errMsg := s.resolveTestPrometheusConfig(ctx, uid, req.Prometheus)
+	if errMsg != "" {
+		writeJSON(w, status, map[string]any{"ok": false, "goal": goal, "error": errMsg})
+		return
+	}
+
+	expr := strings.TrimSpace(req.Expr)
+	if len(expr) > 2048 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "goal": goal, "error": "PromQL expression is too long"})
+		return
+	}
+	if expr == "" {
+		switch goal {
+		case "power_30d":
+			expr = strings.TrimSpace(s.GetPowerSourceConfig(ctx, uid).PromQLExpr)
+		case "power_ytd":
+			expr = strings.TrimSpace(s.GetPowerSourceConfig(ctx, uid).YTDPromQLExpr)
+		case "vps_tx":
+			expr = strings.TrimSpace(s.GetTrafficSourceConfig(ctx, uid).VPSTXExpr)
+		case "vps_rx":
+			expr = strings.TrimSpace(s.GetTrafficSourceConfig(ctx, uid).VPSRXExpr)
+		case "node_cpu":
+			expr = strings.TrimSpace(promCfg.NodeCPUExpr)
+			if expr == "" {
+				expr = promcol.DefaultNodeCPUExpr
+			}
+		case "node_mem":
+			expr = strings.TrimSpace(promCfg.NodeMemExpr)
+			if expr == "" {
+				expr = promcol.DefaultNodeMemExpr
+			}
+		case "node_disk":
+			expr = strings.TrimSpace(promCfg.NodeDiskExpr)
+			if expr == "" {
+				expr = promcol.DefaultNodeDiskExpr
+			}
+		}
+	}
+	if expr == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "goal": goal, "error": "PromQL expression is empty"})
+		return
+	}
+
+	node := strings.TrimSpace(req.Node)
+	if len(node) > 256 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "goal": goal, "error": "node name is too long"})
+		return
+	}
+	window := ""
+	rendered := expr
+	isNodeGoal := goal == "vps_tx" || goal == "vps_rx" || goal == "node_cpu" || goal == "node_mem" || goal == "node_disk"
+	if isNodeGoal {
+		if node == "" && strings.Contains(expr, "{{node}}") {
+			if subs, err := s.Store.ListSubscriptions(ctx, uid); err == nil {
+				for _, sub := range subs {
+					if sub.Status != "active" {
+						continue
+					}
+					cat := strings.ToLower(strings.TrimSpace(sub.Category))
+					if cat != "vps" && cat != "cloud_fixed" && cat != "hardware" {
+						continue
+					}
+					if n := strings.TrimSpace(sub.EffectivePrometheusNode()); n != "" {
+						node = n
+						break
+					}
+				}
+			}
+			if node == "" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":    false,
+					"goal":  goal,
+					"error": "please specify a test node ({{node}}) or configure one on a VPS subscription",
+				})
+				return
+			}
+		}
+		if goal == "vps_tx" || goal == "vps_rx" {
+			window = strings.TrimSpace(req.Window)
+			if window == "" {
+				window = "30d"
+			}
+			if len(window) > 10 || !promWindowRe.MatchString(window) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "goal": goal, "error": "invalid test window duration"})
+				return
+			}
+			rendered = promcol.RenderVPSTrafficExpr(expr, node, window)
+		} else {
+			rendered = promcol.RenderNodeExpr(expr, node)
+		}
+	}
+
+	start := time.Now()
+	val, found, err := promcol.NewClient(promCfg).QueryScalarOptional(ctx, rendered)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		resp := map[string]any{
+			"ok":            false,
+			"goal":          goal,
+			"latency_ms":    latency,
+			"rendered_expr": rendered,
+			"error":         err.Error(),
+		}
+		if node != "" {
+			resp["tested_node"] = node
+		}
+		if window != "" {
+			resp["tested_window"] = window
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	resp := map[string]any{
+		"ok":            true,
+		"goal":          goal,
+		"latency_ms":    latency,
+		"has_sample":    found,
+		"raw_value":     val,
+		"rendered_expr": rendered,
+	}
+	if node != "" {
+		resp["tested_node"] = node
+	}
+	if window != "" {
+		resp["tested_window"] = window
+	}
+	switch goal {
+	case "power_30d":
+		baseCur := s.GetDisplayCurrency(ctx, uid)
+		estCost := 0.0
+		if found && val > 0 {
+			tariff := s.GetElectricityTariff(ctx, uid)
+			priorYTD, _ := s.ResolvePriorYTDKWh(ctx, uid, val, tariff, time.Now().UTC())
+			costNative, _ := promcol.CalculateElectricityCostWithOffset(val, priorYTD, tariff)
+			estCost = round2(s.FX.Convert(costNative, tariff.Currency, baseCur))
+		}
+		resp["unit"] = "kWh"
+		resp["sample_kwh"] = round2(val)
+		resp["estimated_cost"] = estCost
+		resp["currency"] = baseCur
+	case "power_ytd":
+		resp["unit"] = "kWh"
+		resp["sample_kwh"] = round2(val)
+	case "vps_tx", "vps_rx":
+		resp["unit"] = "bytes"
+		resp["sample_gb"] = round4(val / (1024 * 1024 * 1024))
+	case "node_cpu", "node_mem", "node_disk":
+		resp["unit"] = "%"
+		resp["sample_pct"] = round2(val)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleGetPowerSourceSettings(w http.ResponseWriter, r *http.Request) {
@@ -320,8 +559,9 @@ func (s *Server) handleUpdatePowerSourceSettings(w http.ResponseWriter, r *http.
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid power source mode"})
 		return
 	}
-	if req.StaticWatts < 0 {
-		req.StaticWatts = 0
+	if !isFiniteNonNeg(req.StaticWatts) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "static_watts must be a non-negative finite number"})
+		return
 	}
 	if strings.TrimSpace(req.PromQLExpr) == "" {
 		req.PromQLExpr = promcol.DefaultPowerSourceConfig().PromQLExpr
@@ -537,11 +777,44 @@ func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request)
 		def := llm.DefaultInsightsScopes()
 		req.InsightsScopes = &def
 	}
-	if req.InsightsEnabled && !req.EffectiveInsightsScopes().Any() {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "select at least one analysis scope for AI cost insights"})
+	req.InsightsSchedule = llm.NormalizeInsightsSchedule(req.InsightsSchedule)
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.InsightsLang)), "en") {
+		req.InsightsLang = "en"
+	} else {
+		req.InsightsLang = "zh"
+	}
+	if strings.EqualFold(strings.TrimSpace(req.DigestSchedule), "weekly") {
+		req.DigestSchedule = "weekly"
+	} else {
+		req.DigestSchedule = "monthly"
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.DigestLang)), "en") {
+		req.DigestLang = "en"
+	} else {
+		req.DigestLang = "zh"
+	}
+	if (req.InsightsEnabled || req.DigestEnabled || req.QAEnabled) && !req.EffectiveInsightsScopes().Any() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "select at least one analysis scope for AI cost insights, periodic digest, or ledger Q&A"})
 		return
 	}
 	apiKey := strings.TrimSpace(req.APIKey)
+	if req.SourceID == "" && (apiKey == "" || crypto.IsMasked(apiKey)) {
+		existing := s.GetLLMConfig(ctx, uid)
+		if strings.TrimSpace(existing.SourceID) == "" && existing.APIKey != "" {
+			effExistingBase := strings.TrimSpace(existing.BaseURL)
+			if effExistingBase == "" {
+				effExistingBase = defaultLLMBaseURL(existing.Provider)
+			}
+			effReqBase := strings.TrimSpace(req.BaseURL)
+			if effReqBase == "" {
+				effReqBase = defaultLLMBaseURL(req.Provider)
+			}
+			if !sameURLOrigin(effExistingBase, effReqBase) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot send stored secrets to a different host"})
+				return
+			}
+		}
+	}
 	req.APIKey = ""
 	b, err := json.Marshal(req)
 	if err != nil {
@@ -563,6 +836,8 @@ func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	s.clearInsightsRetryBackoff(uid)
+	s.clearDigestRetryBackoff(uid)
 	s.handleGetLLMSettings(w, r)
 }
 

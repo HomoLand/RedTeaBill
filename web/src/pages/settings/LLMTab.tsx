@@ -58,6 +58,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
   const [llmTest, setLlmTest] = useState<any>(null)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [sendingDigest, setSendingDigest] = useState(false)
 
   const boundSourceId = (llmCfg.source_id || '').trim()
   const boundSource = boundSourceId
@@ -116,7 +117,11 @@ export const LLMTab: React.FC<LLMTabProps> = ({
   }
 
   const saveLLM = async () => {
-    if (llmCfg.insights_enabled && selectedScopeCount === 0) {
+    const needsScope =
+      !!llmCfg.insights_enabled ||
+      !!llmCfg.digest_enabled ||
+      llmCfg.qa_enabled !== false
+    if (needsScope && selectedScopeCount === 0) {
       notify(t('settings.llm.scopesMinOne'), 'warning')
       return
     }
@@ -129,7 +134,19 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           smart_entry_enabled: llmCfg.smart_entry_enabled !== false,
           supports_vision: llmCfg.supports_vision !== false,
           insights_enabled: !!llmCfg.insights_enabled,
+          insights_schedule: ['manual', 'daily', 'weekly', 'monthly'].includes(
+            String(llmCfg.insights_schedule || '')
+          )
+            ? llmCfg.insights_schedule
+            : 'weekly',
+          insights_lang: llmCfg.insights_lang === 'en' ? 'en' : 'zh',
           insights_scopes: scopes,
+          digest_enabled: !!llmCfg.digest_enabled,
+          digest_schedule: llmCfg.digest_schedule === 'weekly' ? 'weekly' : 'monthly',
+          digest_lang: llmCfg.digest_lang === 'en' ? 'en' : 'zh',
+          renewal_advice_enabled: llmCfg.renewal_advice_enabled !== false,
+          promql_assist_enabled: llmCfg.promql_assist_enabled !== false,
+          qa_enabled: llmCfg.qa_enabled !== false,
         }),
       })
       setLlmCfg(res)
@@ -139,6 +156,26 @@ export const LLMTab: React.FC<LLMTabProps> = ({
       notify(e.message || t('settings.llm.saveFailed'), 'error')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const sendDigestNow = async () => {
+    if (sendingDigest) return
+    setSendingDigest(true)
+    try {
+      const res = await api<{ ok: boolean; sent: number }>('/api/v1/llm/digest/send', {
+        method: 'POST',
+        body: '{}',
+      })
+      if (res.sent > 0) {
+        notify(t('settings.llm.digestSentToast', { count: res.sent }), 'success')
+      } else {
+        notify(t('settings.llm.digestNoDelivery'), 'warning')
+      }
+    } catch (e: any) {
+      notify(e.message || t('settings.llm.digestSendFailed'), 'error')
+    } finally {
+      setSendingDigest(false)
     }
   }
 
@@ -185,6 +222,10 @@ export const LLMTab: React.FC<LLMTabProps> = ({
     : boundKey === 'openai'
   const openaiMissingStdKey =
     keyIncompatible && !boundSource?.masked_secrets?.api_key
+  const hasLLMKey = Boolean(
+    String(llmCfg.api_key || '').trim() ||
+      (isReusingSource && boundSource?.masked_secrets?.api_key)
+  )
 
   return (
     <SectionCard
@@ -304,7 +345,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           {t('settings.llm.featuresTitle')}
         </div>
         <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 divide-y divide-[var(--border)]">
-          <div className="px-4 py-3">
+          <div className="px-4 py-3 space-y-2.5">
             <FluentToggle
               id="llm-smart-entry-enabled"
               checked={llmCfg.smart_entry_enabled !== false}
@@ -314,20 +355,43 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               label={t('settings.llm.smartEntryLabel')}
               description={t('settings.llm.smartEntryDesc')}
             />
+            {llmCfg.smart_entry_enabled !== false && (
+              <div className="pt-2 border-t border-[var(--border)]/60 sm:pl-[50px]">
+                <FluentToggle
+                  id="llm-supports-vision"
+                  checked={llmCfg.supports_vision !== false}
+                  onChange={(checked) =>
+                    setLlmCfg({ ...llmCfg, supports_vision: checked })
+                  }
+                  label={t('settings.llm.visionLabel')}
+                  description={t('settings.llm.visionDesc')}
+                />
+              </div>
+            )}
           </div>
           <div className="px-4 py-3">
             <FluentToggle
-              id="llm-supports-vision"
-              checked={llmCfg.supports_vision !== false}
-              disabled={llmCfg.smart_entry_enabled === false}
+              id="llm-qa-enabled"
+              checked={llmCfg.qa_enabled !== false}
               onChange={(checked) =>
-                setLlmCfg({ ...llmCfg, supports_vision: checked })
+                setLlmCfg({ ...llmCfg, qa_enabled: checked })
               }
-              label={t('settings.llm.visionLabel')}
-              description={t('settings.llm.visionDesc')}
+              label={t('settings.llm.qaLabel')}
+              description={t('settings.llm.qaDesc')}
             />
           </div>
           <div className="px-4 py-3">
+            <FluentToggle
+              id="llm-renewal-advice-enabled"
+              checked={llmCfg.renewal_advice_enabled !== false}
+              onChange={(checked) =>
+                setLlmCfg({ ...llmCfg, renewal_advice_enabled: checked })
+              }
+              label={t('settings.llm.renewalAdviceLabel')}
+              description={t('settings.llm.renewalAdviceDesc')}
+            />
+          </div>
+          <div className="px-4 py-3 space-y-2.5">
             <FluentToggle
               id="llm-insights-enabled"
               checked={!!llmCfg.insights_enabled}
@@ -338,54 +402,147 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               description={t('settings.llm.insightsDesc')}
             />
             {!!llmCfg.insights_enabled && (
-              <div className="mt-3 pt-3 border-t border-[var(--border)]/70 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-                      {t('settings.llm.scopesTitle')}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[10px] font-medium text-[var(--text-muted)] tabular-nums">
-                      {selectedScopeCount} / {SCOPE_ITEMS.length}
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    {t('settings.llm.scopesHint')}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {SCOPE_ITEMS.map((item) => {
-                    const active = !!scopes[item.key]
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => toggleScope(item.key)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium border transition-colors cursor-pointer ${
-                          active
-                            ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/35 text-[var(--accent-text)]'
-                            : 'border-[var(--border)] bg-[var(--surface)]/60 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]/70'
-                        }`}
-                      >
-                        <span
-                          className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
-                            active
-                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                              : 'border-[var(--border-strong)]'
-                          }`}
-                        >
-                          {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                        </span>
-                        <span>{t(item.labelKey)}</span>
-                      </button>
-                    )
-                  })}
-                </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1 sm:pl-[50px]">
+                <FluentSelect
+                  size="sm"
+                  className="!w-32"
+                  value={llmCfg.insights_schedule || 'weekly'}
+                  onChange={(val) =>
+                    setLlmCfg({ ...llmCfg, insights_schedule: val })
+                  }
+                  options={[
+                    { value: 'weekly', label: t('settings.llm.insightsWeekly') },
+                    { value: 'monthly', label: t('settings.llm.insightsMonthly') },
+                    { value: 'daily', label: t('settings.llm.insightsDaily') },
+                    { value: 'manual', label: t('settings.llm.insightsManual') },
+                  ]}
+                />
+                {(llmCfg.insights_schedule || 'weekly') !== 'manual' && (
+                  <FluentSelect
+                    size="sm"
+                    className="!w-28"
+                    value={llmCfg.insights_lang === 'en' ? 'en' : 'zh'}
+                    onChange={(val) =>
+                      setLlmCfg({ ...llmCfg, insights_lang: val })
+                    }
+                    options={[
+                      { value: 'zh', label: t('settings.llm.digestLangZh') },
+                      { value: 'en', label: t('settings.llm.digestLangEn') },
+                    ]}
+                  />
+                )}
               </div>
             )}
           </div>
+          <div className="px-4 py-3 space-y-2.5">
+            <FluentToggle
+              id="llm-digest-enabled"
+              checked={!!llmCfg.digest_enabled}
+              onChange={(checked) =>
+                setLlmCfg({ ...llmCfg, digest_enabled: checked })
+              }
+              label={t('settings.llm.digestLabel')}
+              description={t('settings.llm.digestDesc')}
+            />
+            {!!llmCfg.digest_enabled && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 sm:pl-[50px]">
+                <FluentSelect
+                  size="sm"
+                  className="!w-32"
+                  value={llmCfg.digest_schedule === 'weekly' ? 'weekly' : 'monthly'}
+                  onChange={(val) =>
+                    setLlmCfg({ ...llmCfg, digest_schedule: val })
+                  }
+                  options={[
+                    { value: 'monthly', label: t('settings.llm.digestMonthly') },
+                    { value: 'weekly', label: t('settings.llm.digestWeekly') },
+                  ]}
+                />
+                <FluentSelect
+                  size="sm"
+                  className="!w-28"
+                  value={llmCfg.digest_lang === 'en' ? 'en' : 'zh'}
+                  onChange={(val) => setLlmCfg({ ...llmCfg, digest_lang: val })}
+                  options={[
+                    { value: 'zh', label: t('settings.llm.digestLangZh') },
+                    { value: 'en', label: t('settings.llm.digestLangEn') },
+                  ]}
+                />
+                <button
+                  type="button"
+                  onClick={sendDigestNow}
+                  disabled={sendingDigest || !llmCfg.enabled || !hasLLMKey}
+                  className="btn-secondary !h-8 !min-h-0 !py-0 px-3 text-xs shrink-0"
+                >
+                  {sendingDigest
+                    ? t('settings.llm.digestSending')
+                    : t('settings.llm.digestSendNow')}
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="px-4 py-3">
+            <FluentToggle
+              id="llm-promql-assist-enabled"
+              checked={llmCfg.promql_assist_enabled !== false}
+              onChange={(checked) =>
+                setLlmCfg({ ...llmCfg, promql_assist_enabled: checked })
+              }
+              label={t('settings.llm.promqlAssistLabel')}
+              description={t('settings.llm.promqlAssistDesc')}
+            />
+          </div>
         </div>
       </div>
+
+      {(!!llmCfg.insights_enabled ||
+        !!llmCfg.digest_enabled ||
+        llmCfg.qa_enabled !== false) && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                {t('settings.llm.scopesTitle')}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[10px] font-medium text-[var(--text-muted)] tabular-nums">
+                {selectedScopeCount} / {SCOPE_ITEMS.length}
+              </span>
+            </div>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {t('settings.llm.scopesHint')}
+            </span>
+          </div>
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-3.5 flex flex-wrap gap-2">
+            {SCOPE_ITEMS.map((item) => {
+              const active = !!scopes[item.key]
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleScope(item.key)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)]/35 text-[var(--accent-text)]'
+                      : 'border-[var(--border)] bg-[var(--surface)]/60 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]/70'
+                  }`}
+                >
+                  <span
+                    className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                        : 'border-[var(--border-strong)]'
+                    }`}
+                  >
+                    {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  </span>
+                  <span>{t(item.labelKey)}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {llmTest && (
         <FluentInfoBar

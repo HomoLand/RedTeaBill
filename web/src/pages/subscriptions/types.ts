@@ -186,6 +186,7 @@ export interface LLMParseItem {
   auto_renew?: boolean
   status?: string
   linked_entity?: string
+  prometheus_node?: string
   traffic_quota_gb?: number
   traffic_reset_day?: number
   traffic_mode?: string
@@ -196,6 +197,9 @@ export interface LLMParseItem {
   discount_amount?: number
   paid_amount?: number
   usage_kwh?: number
+  ytd_cumulative_kwh?: number
+  ytd_year?: number
+  ytd_month?: number
   promo_note?: string
   period_start?: string
   period_end?: string
@@ -233,6 +237,7 @@ export interface LLMDraftItem {
   autoRenew: boolean
   status: string // '' | 'active' | 'paused' | 'retired'
   linkedEntity: string
+  prometheusNode: string
   trafficQuotaGb: string
   trafficResetDay: string
   trafficMode: string
@@ -246,6 +251,10 @@ export interface LLMDraftItem {
   periodEnd: string
   promoNote: string
   usageKWh: string
+  ytdCumulativeKWh: string
+  ytdYear: string
+  ytdMonth: string
+  syncElecYtd: boolean
   notes: string
   // Execution state
   execStatus: LLMDraftExecStatus

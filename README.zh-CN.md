@@ -28,22 +28,36 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 
 ## ✨ 主要功能
 
-- **订阅与实付分开记，双轨汇率（支持红茶 `RTB`）**
-  周期计划和实际扣款分开存放，黑五或年付折扣直接填进实付账单。已付账单锁定当时的结算汇率，待付按实时汇率预估；基准货币也支持设为红茶（`RTB`）。
+- **订阅与实付分开记，支持红茶（`RTB`）折算**
+  周期计划和实际扣款分开记录，黑五或年付折扣直接填进实付账单。已付账单锁定当时的结算汇率，待付按实时汇率估算；展示币种也支持设为红茶（`RTB`）。
 - **多云余额、赠金与资产同步**
-  支持 12 家公有云和边缘平台，同步现金余额、代金券/赠金和当月抵扣，并自动拉取云上域名和包年包月实例的账期。
-- **VPS 月流量（面板 + Prometheus）**
-  原生对接 VirtFusion / Virtualizor 面板，小厂 VPS 可通过外部只读 Prometheus 补齐周期流量。支持双向、出站、入站和单边最大值四种计费方式。
-- **截图记账（VLM 智能录入）**
-  `Ctrl+V` 粘贴账单或付款截图，由 GPT-4o / Gemini / Qwen-VL 识别金额与优惠，匹配到已有订阅就追加账单，否则新建订阅。
-- **域名到期、AI 额度与机房电费**
-  支持注册商 API 与零密钥 RDAP 查询域名到期；聚合 OpenAI、OpenRouter、DeepSeek、硅基流动、Moonshot/Kimi 额度；内置单一/阶梯电价计算，插座断线时保持上次读数或按静态功率估算。
+  接入 12 家公有云和边缘平台，同步现金余额、代金券/赠金、当月消耗、云上域名和包年包月实例账期。
+- **VPS 流量与节点监控**
+  原生对接 VirtFusion / Virtualizor 面板，小厂 VPS 可通过外部只读 Prometheus 补齐周期流量和 CPU、内存、磁盘使用率。支持双向、出站、入站、单边最大值计费模式与不限流量实例，PromQL 表达式可在网页内直接测试查看采样值。
+- **AI 助手**
+  - **智能录入与截图识别**：粘贴文字或 `Ctrl+V` 截图，一次识别多个订阅、账单及 VPS 流量配额。
+  - **成本巡检与建议**：按需或按天/周/月自动更新，结合流量和节点用量排查闲置资源、重叠订阅和待消化赠金。
+  - **定期摘要推送**：通过 Telegram / Webhook 定时推送周报或月报。
+  - **续费评估与查账问答**：续费前快速评估值不值得续，顶部栏随时用自然语言查账。
+  - **PromQL 帮写**：根据你的需求一次生成一条或多条 PromQL，并一键填入测试。
+- **域名到期、AI 额度与电费计算**
+  支持 Spaceship、Dynadot、Sav、Cloudflare 注册商 API 和零密钥 RDAP 到期追踪；汇总 OpenAI、OpenRouter、DeepSeek、硅基流动、Moonshot/Kimi 额度；内置单一、月度阶梯和年度累计阶梯电价，断线时保持上次读数或按静态功率估算。
 - **全网页配置，单二进制部署**
-  Fluent UI 2 暗色/亮色主题，所有账号、连接测试、通知与告警规则都在网页操作。敏感凭证用 AES-256-GCM 加密存库，接口不返回明文；兼容 K8s `restricted` PSS，支持 ForwardAuth / OIDC SSO、Personal API Token 与按日去重告警。
+  Fluent UI 2 暗色/亮色响应式界面，账号、连接测试、通知与告警规则都在网页操作。敏感凭证 AES-256-GCM 加密存库，兼容 K8s `restricted` PSS，支持 ForwardAuth / OIDC SSO、用户管理、Personal API Token 与按日去重告警。
 
 ## 📸 界面预览
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/demo-insights.png" alt="AI 成本巡检与资源用量概览" width="100%" /><br />
+      <sub><b>AI 成本巡检</b> · 定期巡检、资源用量概览与多云/模型余额</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/demo-infra.png" alt="用量与资源 · VPS 用量" width="100%" /><br />
+      <sub><b>用量与资源 · VPS 用量</b> · 面板与 Prometheus 流量配额、计费模式及节点资源</sub>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <img src="docs/demo-subscriptions.png" alt="订阅与实付账单" width="100%" /><br />
@@ -62,9 +76,9 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 | --- | --- |
 | **公有云** | AWS（默认免费 CloudWatch，可选 Cost Explorer / Route 53 域名）、GCP（BigQuery 导出与赠金）、阿里云、腾讯云、华为云、**天翼云（CTYun）**、Azure、**Cloudflare**（付费订阅与 Registrar 域名）、DigitalOcean、Vultr、Linode、Hetzner |
 | **VPS 面板** | **VirtFusion**、**Virtualizor**（实例月流量、配额、计费周期与可选实例同步） |
-| **域名注册商** | Spaceship、Dynadot、Cloudflare Registrar、零密钥通用 RDAP |
+| **域名注册商** | Spaceship、Dynadot、**Sav**、Cloudflare Registrar、零密钥通用 RDAP |
 | **模型厂商** | **OpenAI**（按量或预付）、OpenRouter、DeepSeek、硅基流动（SiliconFlow）、Moonshot / Kimi，以及自定义余额接口 |
-| **电费、流量与通知** | 外部只读 Prometheus（电费 + VPS 流量）、Telegram Bot、通用 Webhook（按日去重） |
+| **电费、流量与通知** | 外部只读 Prometheus（电费、VPS 流量与节点资源）、Telegram Bot、通用 Webhook（告警去重 + 定期摘要） |
 
 ## 🚀 部署方式
 
@@ -133,7 +147,7 @@ make build
 指标按职责拆分为两个独立端点以支持多用户隔离：
 
 - **系统级指标（`GET /metrics`）**：受 `METRICS_AUTH_MODE`（`none` / `bearer`）控制，仅暴露实例健康与聚合计数，不含任何用户的账单、账号、域名或密钥信息。
-- **用户级账单与额度指标（`GET /api/v1/metrics`）**：严格要求个人 API 令牌（`Authorization: Bearer rtb_...` 或 `X-API-Key: rtb_...`），浏览器会话 Cookie 与 ForwardAuth 请求头均返回 `401 Unauthorized`，严格只返回令牌所属用户的数据。
+- **用户级账单与额度指标（`GET /api/v1/metrics`）**：严格要求个人 API 令牌（`Authorization: Bearer rtb_...` 或 `X-API-Key: rtb_...`），浏览器会话 Cookie 与 ForwardAuth 请求头均返回 `401 Unauthorized`，严格只返回令牌所属用户的指标。
 - **SSO 账号无本地密码**：`oidc` / `sso_header` 非本地账号仅允许通过外部单点登录认证，不可设置或使用本地密码；将本地账号切换为 SSO 会清除密码哈希并吊销现有会话。
 
 | 端点 | 指标分组 | 标签 | 说明 |

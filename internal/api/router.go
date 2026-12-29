@@ -157,10 +157,14 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Put("/api/v1/bills/{id}", s.handleUpdateBill)
 		pr.Delete("/api/v1/bills/{id}", s.handleDeleteBill)
 
-		// LLM Smart Entry, Cost Insights & Full Backup
+		// LLM Smart Entry, Cost Insights, AI Helpers & Full Backup
 		pr.Post("/api/v1/llm/parse-subscription", s.handleLLMParseSubscription)
 		pr.Get("/api/v1/llm/insights", s.handleGetCostInsights)
 		pr.Post("/api/v1/llm/insights", s.handleGenerateCostInsights)
+		pr.Post("/api/v1/llm/digest/send", s.handleSendAIDigest)
+		pr.Post("/api/v1/llm/promql-assist", s.handleLLMPromQLAssist)
+		pr.Post("/api/v1/llm/renewal-advice", s.handleLLMRenewalAdvice)
+		pr.Post("/api/v1/llm/ask", s.handleLLMAsk)
 		pr.Get("/api/v1/backup/export", s.handleBackupExport)
 
 		// Notifications & Alert Rules
@@ -182,6 +186,7 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Get("/api/v1/settings/prometheus", s.handleGetPrometheusSettings)
 		pr.Put("/api/v1/settings/prometheus", s.handleUpdatePrometheusSettings)
 		pr.Post("/api/v1/settings/prometheus/test", s.handleTestPrometheusSettings)
+		pr.Post("/api/v1/settings/prometheus/query-test", s.handleTestPrometheusQuery)
 		pr.Get("/api/v1/settings/power-source", s.handleGetPowerSourceSettings)
 		pr.Put("/api/v1/settings/power-source", s.handleUpdatePowerSourceSettings)
 		pr.Post("/api/v1/settings/power-source/test", s.handleTestPowerSourceSettings)

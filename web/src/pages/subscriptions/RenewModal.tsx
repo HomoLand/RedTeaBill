@@ -1,15 +1,28 @@
-import React from 'react'
-import { RefreshCw } from 'lucide-react'
+import React, { useEffect, useRef, useState } from 'react'
+import { RefreshCw, Sparkles, Loader2 } from 'lucide-react'
+import { api, fmtMoney } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { Modal } from '../../components/Modal'
-import { FluentInfoBar, FluentToggle } from '../../components/FluentUI'
+import { FluentBadge, FluentInfoBar, FluentToggle } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
 import { formatRateInput, round2, roundRate, type RenewFormState, type SubscriptionItem } from './types'
+
+interface RenewalAdviceResult {
+  verdict: 'renew' | 'downgrade' | 'cancel' | 'review' | string
+  headline: string
+  summary: string
+  reasons?: string[]
+  suggested_action: string
+  estimated_annual_saving: number
+  currency: string
+  model: string
+}
 
 interface RenewModalProps {
   lang: Lang
   target: SubscriptionItem | null
   baseCur: string
+  aiRenewalEnabled?: boolean
   form: RenewFormState
   fxRate: string
   baseAmount: string
@@ -24,6 +37,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
   lang,
   target,
   baseCur,
+  aiRenewalEnabled,
   form,
   fxRate,
   baseAmount,
@@ -34,6 +48,44 @@ export const RenewModal: React.FC<RenewModalProps> = ({
   onClose,
 }) => {
   const { t } = createTranslator(lang)
+  const [advice, setAdvice] = useState<RenewalAdviceResult | null>(null)
+  const [adviceBusy, setAdviceBusy] = useState(false)
+  const [adviceErr, setAdviceErr] = useState('')
+  const adviceReqIdRef = useRef(0)
+
+  useEffect(() => {
+    adviceReqIdRef.current++
+    setAdvice(null)
+    setAdviceErr('')
+    setAdviceBusy(false)
+  }, [target?.id])
+
+  const loadAdvice = async () => {
+    if (!target || adviceBusy) return
+    const reqId = ++adviceReqIdRef.current
+    setAdviceBusy(true)
+    setAdviceErr('')
+    try {
+      const res = await api<RenewalAdviceResult>('/api/v1/llm/renewal-advice', {
+        method: 'POST',
+        body: JSON.stringify({ subscription_id: target.id, lang }),
+      })
+      if (reqId !== adviceReqIdRef.current) return
+      setAdvice(res)
+    } catch (e: any) {
+      if (reqId !== adviceReqIdRef.current) return
+      setAdviceErr(e.message || t('subs.renew.adviceFailed'))
+    } finally {
+      if (reqId === adviceReqIdRef.current) setAdviceBusy(false)
+    }
+  }
+
+  const verdictStyle = (v: string) => {
+    if (v === 'renew') return { color: 'success' as const, label: t('subs.renew.verdictRenew') }
+    if (v === 'downgrade') return { color: 'warning' as const, label: t('subs.renew.verdictDowngrade') }
+    if (v === 'cancel') return { color: 'danger' as const, label: t('subs.renew.verdictCancel') }
+    return { color: 'info' as const, label: t('subs.renew.verdictReview') }
+  }
 
   const syncBaseFromPaid = (paidVal: number) => {
     if (!target || target.currency === baseCur) return
@@ -141,6 +193,77 @@ export const RenewModal: React.FC<RenewModalProps> = ({
             title={t('subs.renew.infoTitle', { cycle: t(`cyc_${target.billing_cycle}`) })}
             message={t('subs.renew.infoMsg')}
           />
+
+          {aiRenewalEnabled && (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-500" />
+                  <span>{t('subs.renew.adviceTitle')}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadAdvice}
+                  disabled={adviceBusy}
+                  className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] inline-flex items-center gap-1"
+                >
+                  {adviceBusy ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3 text-violet-500" />
+                  )}
+                  <span>
+                    {adviceBusy
+                      ? t('subs.renew.adviceLoading')
+                      : advice
+                        ? t('subs.renew.adviceRerun')
+                        : t('subs.renew.adviceBtn')}
+                  </span>
+                </button>
+              </div>
+              {adviceErr && (
+                <div className="text-[11px] text-red-600 dark:text-red-400">{adviceErr}</div>
+              )}
+              {advice && (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <FluentBadge
+                        color={verdictStyle(advice.verdict).color}
+                        appearance="tint"
+                        className="!text-[10px]"
+                      >
+                        {verdictStyle(advice.verdict).label}
+                      </FluentBadge>
+                      <span className="font-semibold text-[var(--text)]">{advice.headline}</span>
+                    </div>
+                    {advice.estimated_annual_saving > 0 && (
+                      <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        {t('subs.renew.adviceSaving', {
+                          amount: fmtMoney(advice.estimated_annual_saving, advice.currency || baseCur, lang),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+                    {advice.summary}
+                  </p>
+                  {Array.isArray(advice.reasons) && advice.reasons.length > 0 && (
+                    <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[var(--text-muted)]">
+                      {advice.reasons.map((r, i) => (
+                        <li key={i}>{r}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {advice.suggested_action && (
+                    <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                      {advice.suggested_action}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <FormField label={t('subs.renew.listLabel', { cur: target.currency })}>

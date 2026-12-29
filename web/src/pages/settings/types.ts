@@ -83,7 +83,15 @@ export interface LLMSettings {
   supports_vision: boolean
   smart_entry_enabled?: boolean
   insights_enabled?: boolean
+  insights_schedule?: 'manual' | 'daily' | 'weekly' | 'monthly' | string
+  insights_lang?: 'zh' | 'en' | string
   insights_scopes?: LLMInsightsScopes
+  digest_enabled?: boolean
+  digest_schedule?: 'monthly' | 'weekly' | string
+  digest_lang?: 'zh' | 'en' | string
+  renewal_advice_enabled?: boolean
+  promql_assist_enabled?: boolean
+  qa_enabled?: boolean
   source_id?: string
 }
 

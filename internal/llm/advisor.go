@@ -96,6 +96,18 @@ type InsightPowerSummary struct {
 	NextTierCapKWh float64 `json:"next_tier_cap_kwh,omitempty"`
 }
 
+// InsightRenewalItem summarizes an upcoming renewal event in the FinOps snapshot.
+type InsightRenewalItem struct {
+	Name      string  `json:"name"`
+	Vendor    string  `json:"vendor,omitempty"`
+	Category  string  `json:"category"`
+	Date      string  `json:"date"`
+	DaysUntil int     `json:"days_until"`
+	Amount    float64 `json:"amount"`
+	Currency  string  `json:"currency"`
+	AutoRenew bool    `json:"auto_renew"`
+}
+
 // InsightsSnapshot contains strictly sanitized, non-secret FinOps metrics sent to the LLM.
 type InsightsSnapshot struct {
 	AsOfDate            string                `json:"as_of_date"`
@@ -111,6 +123,7 @@ type InsightsSnapshot struct {
 	CategoryShare       []InsightNameValue    `json:"category_share,omitempty"`
 	TopVendors          []InsightNameValue    `json:"top_vendors,omitempty"`
 	MonthlyHistory      []InsightHistoryPoint `json:"monthly_history,omitempty"`
+	UpcomingRenewals    []InsightRenewalItem  `json:"upcoming_renewals,omitempty"`
 	VPSTraffic          []InsightVPSItem      `json:"vps_traffic,omitempty"`
 	Subscriptions       []InsightSubItem      `json:"subscriptions,omitempty"`
 	CloudAccounts       []InsightCloudItem    `json:"cloud_accounts,omitempty"`
@@ -176,11 +189,8 @@ func insightSeverityRank(s string) int {
 // GenerateCostInsights analyzes a sanitized FinOps snapshot with the configured LLM and returns
 // structured low-utilization and cost-optimization recommendations.
 func GenerateCostInsights(ctx context.Context, client *http.Client, cfg Config, snap InsightsSnapshot, lang string, now time.Time) (*CostInsightsReport, error) {
-	if !cfg.Enabled {
-		return nil, fmt.Errorf("AI assistant is disabled; enable it in Settings -> AI Assistant")
-	}
-	if strings.TrimSpace(cfg.APIKey) == "" {
-		return nil, fmt.Errorf("LLM API key is not configured")
+	if !cfg.IsReady() {
+		return nil, fmt.Errorf("AI assistant is disabled or missing API key; configure it in Settings -> AI Assistant")
 	}
 	normLang := "en"
 	langDirective := "Write all natural-language text (summary, highlights, title, summary, evidence, action) in concise, practical English."
@@ -345,15 +355,6 @@ func GenerateCostInsights(ctx context.Context, client *http.Client, cfg Config, 
 		potential = sumSaving
 	}
 
-	modelName := strings.TrimSpace(cfg.Model)
-	if modelName == "" {
-		if strings.EqualFold(cfg.Provider, "gemini") {
-			modelName = "gemini-2.0-flash"
-		} else {
-			modelName = "gpt-4o-mini"
-		}
-	}
-
 	return &CostInsightsReport{
 		Summary:                strings.TrimSpace(parsed.Summary),
 		HealthScore:            score,
@@ -362,7 +363,7 @@ func GenerateCostInsights(ctx context.Context, client *http.Client, cfg Config, 
 		Highlights:             highlights,
 		Recommendations:        recs,
 		GeneratedAt:            now.UTC().Format(time.RFC3339),
-		Model:                  modelName,
+		Model:                  effectiveModelName(cfg),
 		Language:               normLang,
 	}, nil
 }

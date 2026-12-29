@@ -46,6 +46,7 @@ const DIFF_LABEL_KEY: Record<string, string> = {
   status: 'subs.llm.diff.status',
   vendor: 'subs.llm.diff.vendor',
   category: 'subs.llm.diff.category',
+  traffic_quota_gb: 'subs.llm.diff.traffic',
 }
 
 export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
@@ -171,6 +172,12 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                   <span>{t(`cat_${draft.category || 'other'}`)}</span>
                   {draft.nextRenewalDate && (
                     <span>· {t('subs.llm.summaryNextRenewal', { date: draft.nextRenewalDate })}</span>
+                  )}
+                  {draft.category === 'vps' && Number(draft.trafficQuotaGb) > 0 && (
+                    <span>
+                      · {draft.trafficQuotaGb} GB
+                      {draft.trafficResetDay ? ` / ${draft.trafficResetDay}d` : ''}
+                    </span>
                   )}
                   <span>
                     · {draft.autoRenew ? t('subs.llm.autoRenew') : t('subs.llm.manualRenew')}
@@ -427,7 +434,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                 disabled={saving}
                 value={(draft.currency || 'CNY').toUpperCase()}
                 onChange={(val) => onChange({ currency: val })}
-                options={getCurrencyOptions(lang, true, draft.currency)}
+                options={getCurrencyOptions(lang, false, draft.currency)}
               />
             </FormField>
           </div>
@@ -505,6 +512,57 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                   </div>
                 )}
               </div>
+              {draft.category === 'vps' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--border)]/60">
+                  <FormField label={t('subs.modal.trafficQuota')}>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
+                      placeholder={t('subs.modal.trafficQuotaPlaceholder')}
+                      value={draft.trafficQuotaGb}
+                      disabled={saving}
+                      onChange={(e) => onChange({ trafficQuotaGb: e.target.value })}
+                    />
+                  </FormField>
+                  <FormField label={t('subs.modal.resetDay')}>
+                    <input
+                      type="number"
+                      min="1"
+                      max="31"
+                      className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
+                      value={draft.trafficResetDay}
+                      disabled={saving}
+                      onChange={(e) => onChange({ trafficResetDay: e.target.value })}
+                    />
+                  </FormField>
+                  <FormField label={t('subs.modal.direction')}>
+                    <FluentSelect
+                      size="sm"
+                      disabled={saving}
+                      value={draft.trafficMode || 'both'}
+                      onChange={(val) => onChange({ trafficMode: val })}
+                      options={[
+                        { value: 'both', label: t('subs.modal.dirBoth') },
+                        { value: 'tx', label: t('subs.modal.dirTx') },
+                        { value: 'rx', label: t('subs.modal.dirRx') },
+                        { value: 'max', label: t('subs.modal.dirMax') },
+                      ]}
+                    />
+                  </FormField>
+                  <FormField label={t('subs.modal.promNode')}>
+                    <input
+                      type="text"
+                      className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs"
+                      placeholder="jp-tyo-01"
+                      value={draft.prometheusNode}
+                      disabled={saving}
+                      onChange={(e) => onChange({ prometheusNode: e.target.value })}
+                    />
+                  </FormField>
+                </div>
+              )}
             </div>
           )}
 
@@ -593,6 +651,53 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                   </FormField>
                 )}
               </div>
+              {draft.category === 'electricity' && (
+                <div className="pt-2 border-t border-[var(--border)]/60 space-y-2">
+                  <FluentToggle
+                    id={`elec-ytd-${draft.localId}`}
+                    checked={draft.syncElecYtd}
+                    onChange={(checked) => onChange({ syncElecYtd: checked })}
+                    label={t('subs.llm.syncElecYtdLabel')}
+                  />
+                  {draft.syncElecYtd && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <FormField label={t('subs.llm.ytdKwhLabel')}>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
+                          value={draft.ytdCumulativeKWh}
+                          disabled={saving}
+                          onChange={(e) => onChange({ ytdCumulativeKWh: e.target.value })}
+                        />
+                      </FormField>
+                      <FormField label={t('subs.llm.ytdYearLabel')}>
+                        <input
+                          type="number"
+                          min="2000"
+                          max="2100"
+                          className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
+                          value={draft.ytdYear}
+                          disabled={saving}
+                          onChange={(e) => onChange({ ytdYear: e.target.value })}
+                        />
+                      </FormField>
+                      <FormField label={t('subs.llm.ytdMonthLabel')}>
+                        <input
+                          type="number"
+                          min="1"
+                          max="12"
+                          className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
+                          value={draft.ytdMonth}
+                          disabled={saving}
+                          onChange={(e) => onChange({ ytdMonth: e.target.value })}
+                        />
+                      </FormField>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

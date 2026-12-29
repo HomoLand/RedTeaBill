@@ -397,6 +397,34 @@ export const LLMEntryModal: React.FC<LLMEntryModalProps> = ({
           }
           loggedBills++
           anySaved = true
+          if (
+            d.category === 'electricity' &&
+            d.syncElecYtd &&
+            Number.isFinite(Number(d.ytdCumulativeKWh)) &&
+            Number(d.ytdCumulativeKWh) > 0
+          ) {
+            try {
+              const curTariff = await api<any>('/api/v1/settings/electricity')
+              const parsedYear = Number(d.ytdYear)
+              const safeYear =
+                Number.isFinite(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+                  ? Math.trunc(parsedYear)
+                  : new Date().getFullYear()
+              await api('/api/v1/settings/electricity', {
+                method: 'PUT',
+                body: JSON.stringify({
+                  ...curTariff,
+                  tier_cycle: curTariff?.mode === 'tiered' ? 'annual' : curTariff?.tier_cycle || 'annual',
+                  ytd_base_kwh: Math.max(0, Number(d.ytdCumulativeKWh) || 0),
+                  ytd_base_year: safeYear,
+                  ytd_base_month: Math.min(12, Math.max(1, Math.trunc(Number(d.ytdMonth) || new Date().getMonth() + 1))),
+                }),
+              })
+              onToast?.(t('subs.llm.ytdCalibratedToast', { kwh: d.ytdCumulativeKWh }), 'success')
+            } catch (ytdErr: any) {
+              onToast?.(ytdErr?.message || t('subs.llm.ytdCalibrateFailed'), 'warning')
+            }
+          }
           applyPatch(d.localId, {
             execStatus: 'saved',
             execError: undefined,

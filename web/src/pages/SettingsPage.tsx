@@ -102,6 +102,12 @@ export const SettingsPage: React.FC<{
     supports_vision: true,
     smart_entry_enabled: true,
     insights_enabled: false,
+    digest_enabled: false,
+    digest_schedule: 'monthly',
+    digest_lang: 'zh',
+    renewal_advice_enabled: true,
+    promql_assist_enabled: true,
+    qa_enabled: true,
     insights_scopes: {
       subscriptions: true,
       vps: true,
@@ -197,6 +203,12 @@ export const SettingsPage: React.FC<{
     }
     return map
   }, [providers])
+
+  const hasLLMKey = Boolean(
+    String(llmCfg.api_key || '').trim() ||
+      (llmCfg.source_id &&
+        sources.find((s) => s.id === llmCfg.source_id)?.masked_secrets?.api_key)
+  )
 
   const tabs = [
     { key: 'billing' as const, label: t('settings.tab.billing'), icon: Coins },
@@ -295,6 +307,9 @@ export const SettingsPage: React.FC<{
                 setPowerCfg={setPowerCfg}
                 trafficCfg={trafficCfg}
                 setTrafficCfg={setTrafficCfg}
+                aiPromqlEnabled={Boolean(
+                  llmCfg.enabled && hasLLMKey && llmCfg.promql_assist_enabled !== false
+                )}
                 onChanged={onChanged}
                 notify={notify}
               />

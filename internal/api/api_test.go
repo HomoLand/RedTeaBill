@@ -4900,4 +4900,663 @@ func TestRound1HardeningValidationAndCurrencySeparation(t *testing.T) {
 	}
 }
 
+func TestAIFeaturesDigestPromQLRenewalAndQA(t *testing.T) {
+	ctx := context.Background()
+	srv, handler := newTestServer(t)
+	defer func() { _ = srv.Store.Close() }()
+
+	// Setup admin
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", strings.NewReader(`{"username":"admin","password":"Password123!","base_currency":"CNY"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookies := w.Result().Cookies()
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			r.AddCookie(c)
+		}
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, r)
+		return rr
+	}
+
+	// auth/status shows ai flags all false when unconfigured
+	var statusOff struct {
+		AI map[string]bool `json:"ai"`
+	}
+	_ = json.Unmarshal(doReq(http.MethodGet, "/api/v1/auth/status", "").Body.Bytes(), &statusOff)
+	if statusOff.AI["ready"] || statusOff.AI["smart_entry"] || statusOff.AI["qa"] {
+		t.Fatalf("expected all ai capability flags false when unconfigured, got %+v", statusOff.AI)
+	}
+
+	// Mock Prometheus server for metric discovery
+	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/label/__name__/values" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"success","data":["hass_entity_power_w","node_cpu_seconds_total","unrelated_metric"]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer promSrv.Close()
+	if rr := doReq(http.MethodPut, "/api/v1/settings/prometheus", fmt.Sprintf(`{"enabled":true,"url":%q,"auth_type":"none"}`, promSrv.URL)); rr.Code != http.StatusOK {
+		t.Fatalf("save prometheus failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Mock webhook for digest push
+	var webhookHits int
+	var webhookBody string
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webhookHits++
+		b, _ := io.ReadAll(r.Body)
+		webhookBody = string(b)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer whSrv.Close()
+	if rr := doReq(http.MethodPost, "/api/v1/notifications/channels", fmt.Sprintf(`{"name":"TestWH","type":"webhook","enabled":true,"config":{"url":%q}}`, whSrv.URL)); rr.Code != http.StatusCreated {
+		t.Fatalf("create webhook failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Mock LLM server handling digest, promql, renewal, and qa
+	var lastPromQLPrompt string
+	var lastQAPrompt string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		var sys, user string
+		for _, m := range payload.Messages {
+			if m.Role == "system" {
+				sys = m.Content
+			} else if m.Role == "user" {
+				user = m.Content
+			}
+		}
+		var out string
+		switch {
+		case strings.Contains(sys, "digest writer"):
+			out = "```json\n{\"title\":\"月度账单摘要\",\"body\":\"- 本月固定支出正常\",\"severity\":\"info\"}\n```"
+		case strings.Contains(sys, "PromQL expert"):
+			lastPromQLPrompt = user
+			out = "```json\n{\"summary\":\"Generated power queries\",\"items\":[{\"goal\":\"power_30d\",\"expr\":\"sum(avg_over_time(hass_entity_power_w[30d])) * 720 / 1000\",\"explanation\":\"ok\",\"matched_metrics\":[\"hass_entity_power_w\"]},{\"goal\":\"power_ytd\",\"expr\":\"sum(max_over_time(hass_entity_energy_ytd_kwh[365d]))\",\"explanation\":\"ytd\"}]}\n```"
+		case strings.Contains(sys, "renewal advisor"):
+			out = "```json\n{\"verdict\":\"review\",\"headline\":\"Price jump detected\",\"summary\":\"Last bill had discount\",\"reasons\":[\"Paid 10 vs list 30\"],\"suggested_action\":\"Verify coupon\",\"estimated_annual_saving\":20}\n```"
+		case strings.Contains(sys, "ledger Q&A"):
+			lastQAPrompt = user
+			out = "```json\n{\"answer\":\"今年总支出 ¥120.00\",\"key_metrics\":[{\"label\":\"今年实付\",\"value\":\"¥120.00\"}],\"suggested_nav\":{\"page\":\"subscriptions\",\"sub_tab\":\"bills\",\"category\":\"domain\",\"label\":\"查看账单\"}}\n```"
+		default:
+			out = "```json\n{\"summary\":\"fallback\"}\n```"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": out}}},
+		})
+	}))
+	defer llmSrv.Close()
+
+	// Configure LLM with scopes excluding cloud & ai
+	llmBody := fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":%q,"model":"gpt-test","api_key":"sk-ai-all","smart_entry_enabled":true,"supports_vision":true,"insights_enabled":true,"digest_enabled":true,"digest_schedule":"monthly","digest_lang":"zh","renewal_advice_enabled":true,"promql_assist_enabled":true,"qa_enabled":true,"insights_scopes":{"subscriptions":true,"vps":true,"cloud":false,"ai":false,"electricity":false}}`, llmSrv.URL)
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", llmBody); rr.Code != http.StatusOK {
+		t.Fatalf("save llm settings failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// auth/status now reports all AI flags ready
+	var statusOn struct {
+		AI map[string]bool `json:"ai"`
+	}
+	_ = json.Unmarshal(doReq(http.MethodGet, "/api/v1/auth/status", "").Body.Bytes(), &statusOn)
+	if !statusOn.AI["ready"] || !statusOn.AI["digest"] || !statusOn.AI["renewal_advice"] || !statusOn.AI["promql_assist"] || !statusOn.AI["qa"] {
+		t.Fatalf("expected all ai flags true when enabled, got %+v", statusOn.AI)
+	}
+
+	// Create a domain subscription and bill with discount
+	subRR := doReq(http.MethodPost, "/api/v1/subscriptions", `{"name":"homo.land","category":"domain","vendor":"spaceship","currency":"CNY","amount":30,"billing_cycle":"annual","next_renewal_date":"2027-01-10","status":"active"}`)
+	if subRR.Code != http.StatusCreated {
+		t.Fatalf("create sub failed: %d %s", subRR.Code, subRR.Body.String())
+	}
+	var createdSub db.Subscription
+	_ = json.Unmarshal(subRR.Body.Bytes(), &createdSub)
+	paidDate := time.Now().UTC().Format("2006-01-02")
+	if rr := doReq(http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"subscription_id":%q,"title":"homo.land","category":"domain","currency":"CNY","list_amount":150,"discount_amount":30,"paid_amount":120,"paid_date":%q,"promo_note":"SAVE30"}`, createdSub.ID, paidDate)); rr.Code != http.StatusCreated {
+		t.Fatalf("create bill failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 1. Manual digest send
+	dgRR := doReq(http.MethodPost, "/api/v1/llm/digest/send", `{}`)
+	if dgRR.Code != http.StatusOK {
+		t.Fatalf("digest send failed: %d %s", dgRR.Code, dgRR.Body.String())
+	}
+	if webhookHits != 1 || !strings.Contains(webhookBody, "月度账单摘要") {
+		t.Fatalf("expected webhook hit with digest title, hits=%d body=%s", webhookHits, webhookBody)
+	}
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	logs, _ := srv.Store.ListAlertLogs(ctx, admin.ID, 10)
+	foundDigestLog := false
+	for _, l := range logs {
+		if l.RuleType == "ai_digest" && l.Status == "sent" {
+			foundDigestLog = true
+		}
+	}
+	if !foundDigestLog {
+		t.Fatalf("expected ai_digest sent entry in alert_logs, got %+v", logs)
+	}
+
+	// 2. PromQL assist discovers Prometheus metrics, falls back to saved current_exprs, and returns multi-item output
+	if rr := doReq(http.MethodPut, "/api/v1/settings/power-source", `{"mode":"prometheus_fallback","promql_expr":"sum(increase(saved_ref_power_kwh[30d]))","static_watts":0}`); rr.Code != http.StatusOK {
+		t.Fatalf("save power source failed: %d %s", rr.Code, rr.Body.String())
+	}
+	pqRR := doReq(http.MethodPost, "/api/v1/llm/promql-assist", `{"goal":"auto","context_tab":"power","description":"use hass_entity_power_w","lang":"zh"}`)
+	if pqRR.Code != http.StatusOK {
+		t.Fatalf("promql-assist failed: %d %s", pqRR.Code, pqRR.Body.String())
+	}
+	var pqResp struct {
+		Summary string `json:"summary"`
+		Items   []struct {
+			Goal string `json:"goal"`
+			Expr string `json:"expr"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(pqRR.Body.Bytes(), &pqResp)
+	if len(pqResp.Items) != 2 || pqResp.Items[0].Goal != "power_30d" || pqResp.Items[1].Goal != "power_ytd" || !strings.Contains(pqResp.Items[0].Expr, "hass_entity_power_w") {
+		t.Fatalf("expected multi-item PromQL response [power_30d power_ytd], got %+v", pqResp)
+	}
+	if !strings.Contains(lastPromQLPrompt, "hass_entity_power_w") || !strings.Contains(lastPromQLPrompt, "saved_ref_power_kwh") {
+		t.Fatalf("expected discovered metric and saved current_exprs in promql prompt, got %s", lastPromQLPrompt)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/llm/promql-assist", `{"goal":"bogus_goal","description":"x"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid non-auto goal, got %d", rr.Code)
+	}
+
+	// 3. Renewal advice works for owned sub and 404s for unknown sub
+	raRR := doReq(http.MethodPost, "/api/v1/llm/renewal-advice", fmt.Sprintf(`{"subscription_id":%q,"lang":"zh"}`, createdSub.ID))
+	if raRR.Code != http.StatusOK {
+		t.Fatalf("renewal-advice failed: %d %s", raRR.Code, raRR.Body.String())
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/llm/renewal-advice", `{"subscription_id":"nonexistent-sub","lang":"zh"}`); rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown sub, got %d", rr.Code)
+	}
+
+	// 4. Ledger Q&A includes exact YTD total (120) and omits excluded cloud/ai scopes
+	qaRR := doReq(http.MethodPost, "/api/v1/llm/ask", `{"question":"今年花了多少","lang":"zh"}`)
+	if qaRR.Code != http.StatusOK {
+		t.Fatalf("ask failed: %d %s", qaRR.Code, qaRR.Body.String())
+	}
+	if !strings.Contains(lastQAPrompt, `"total_paid":120`) || strings.Contains(lastQAPrompt, `"cloud_accounts"`) || strings.Contains(lastQAPrompt, `"ai_accounts"`) {
+		t.Fatalf("unexpected QA prompt scoping/totals: %s", lastQAPrompt)
+	}
+
+	// Disabled toggles reject requests with 400
+	disableBody := fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":%q,"model":"gpt-test","smart_entry_enabled":true,"supports_vision":true,"insights_enabled":true,"digest_enabled":false,"renewal_advice_enabled":false,"promql_assist_enabled":false,"qa_enabled":false,"insights_scopes":{"subscriptions":true,"vps":false,"cloud":false,"ai":false,"electricity":false}}`, llmSrv.URL)
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", disableBody); rr.Code != http.StatusOK {
+		t.Fatalf("disable ai toggles failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/llm/promql-assist", `{"goal":"power_30d","description":"x"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when promql_assist disabled, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/llm/renewal-advice", fmt.Sprintf(`{"subscription_id":%q}`, createdSub.ID)); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when renewal_advice disabled, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/llm/ask", `{"question":"hi"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when qa disabled, got %d", rr.Code)
+	}
+}
+
+func TestScheduledCostInsightsPeriodAndBackoff(t *testing.T) {
+	ctx := context.Background()
+	srv, handler := newTestServer(t)
+	defer func() { _ = srv.Store.Close() }()
+
+	if w := httptest.NewRecorder(); true {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"strongpassword123"}`))
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+		}
+	}
+	loginW := httptest.NewRecorder()
+	handler.ServeHTTP(loginW, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"admin","password":"strongpassword123"}`)))
+	if loginW.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginW.Code, loginW.Body.String())
+	}
+	cookies := loginW.Result().Cookies()
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	admin, err := srv.Store.GetUserByUsername(ctx, "admin")
+	if err != nil || admin == nil {
+		t.Fatalf("get admin failed: %v", err)
+	}
+
+	failLLM := false
+	llmCalls := 0
+	var lastPrompt string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls++
+		if failLLM {
+			http.Error(w, "upstream failure", http.StatusInternalServerError)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		lastPrompt = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": "```json\n{\"summary\":\"Periodic check OK\",\"health_score\":88,\"potential_monthly_saving\":0,\"recommendations\":[]}\n```"}},
+			},
+		})
+	}))
+	defer llmSrv.Close()
+
+	// 1. Save manual schedule & verify GET /api/v1/llm/insights returns insights_schedule
+	saveManual := fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":%q,"model":"gpt-test","api_key":"sk-sched","insights_enabled":true,"insights_schedule":"manual","insights_lang":"zh","insights_scopes":{"subscriptions":true,"vps":false,"cloud":false,"ai":false,"electricity":false}}`, llmSrv.URL)
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", saveManual); rr.Code != http.StatusOK {
+		t.Fatalf("save manual llm settings failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var getManual struct {
+		InsightsSchedule string `json:"insights_schedule"`
+	}
+	_ = json.Unmarshal(doReq(http.MethodGet, "/api/v1/llm/insights", "").Body.Bytes(), &getManual)
+	if getManual.InsightsSchedule != "manual" {
+		t.Fatalf("expected insights_schedule=manual, got %q", getManual.InsightsSchedule)
+	}
+	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC) // Tuesday of 2026-W53
+	cfg := srv.GetLLMConfig(ctx, admin.ID)
+	if srv.isInsightsDue(ctx, admin.ID, cfg, now) {
+		t.Fatalf("expected isInsightsDue=false for manual schedule")
+	}
+
+	// 2. Weekly schedule runs once per ISO week
+	saveWeekly := fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":%q,"model":"gpt-test","insights_enabled":true,"insights_schedule":"weekly","insights_lang":"en","insights_scopes":{"subscriptions":true,"vps":false,"cloud":false,"ai":false,"electricity":false}}`, llmSrv.URL)
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", saveWeekly); rr.Code != http.StatusOK {
+		t.Fatalf("save weekly llm settings failed: %d %s", rr.Code, rr.Body.String())
+	}
+	cfg = srv.GetLLMConfig(ctx, admin.ID)
+	if cfg.InsightsSchedule != "weekly" || cfg.InsightsLang != "en" {
+		t.Fatalf("unexpected weekly cfg: sched=%q lang=%q", cfg.InsightsSchedule, cfg.InsightsLang)
+	}
+	if !srv.isInsightsDue(ctx, admin.ID, cfg, now) {
+		t.Fatalf("expected isInsightsDue=true when no report exists for weekly schedule")
+	}
+	report, err := srv.RunScheduledCostInsights(ctx, admin.ID, cfg, now)
+	if err != nil {
+		t.Fatalf("RunScheduledCostInsights weekly failed: %v", err)
+	}
+	if report.Language != "en" || llmCalls != 1 || !strings.Contains(lastPrompt, "English") {
+		t.Fatalf("expected English report on first scheduled run, report=%+v calls=%d", report, llmCalls)
+	}
+	if srv.isInsightsDue(ctx, admin.ID, cfg, now.Add(48*time.Hour)) {
+		t.Fatalf("expected isInsightsDue=false within same ISO week")
+	}
+	if !srv.isInsightsDue(ctx, admin.ID, cfg, now.Add(7*24*time.Hour)) {
+		t.Fatalf("expected isInsightsDue=true in next ISO week")
+	}
+
+	// 3. Daily & monthly boundaries
+	cfgDaily := cfg
+	cfgDaily.InsightsSchedule = "daily"
+	if srv.isInsightsDue(ctx, admin.ID, cfgDaily, now.Add(2*time.Hour)) {
+		t.Fatalf("expected daily isInsightsDue=false on same UTC day")
+	}
+	if !srv.isInsightsDue(ctx, admin.ID, cfgDaily, now.Add(24*time.Hour)) {
+		t.Fatalf("expected daily isInsightsDue=true on next UTC day")
+	}
+	cfgMonthly := cfg
+	cfgMonthly.InsightsSchedule = "monthly"
+	if srv.isInsightsDue(ctx, admin.ID, cfgMonthly, now.Add(24*time.Hour)) {
+		t.Fatalf("expected monthly isInsightsDue=false in same UTC month (2026-12)")
+	}
+	if !srv.isInsightsDue(ctx, admin.ID, cfgMonthly, time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("expected monthly isInsightsDue=true in next UTC month (2027-01)")
+	}
+
+	// 4. Upstream error triggers 1-hour retry backoff; saving settings clears backoff
+	failLLM = true
+	nextWeek := now.Add(7 * 24 * time.Hour)
+	if _, err := srv.RunScheduledCostInsights(ctx, admin.ID, cfg, nextWeek); err == nil {
+		t.Fatalf("expected error on upstream 500")
+	}
+	if srv.isInsightsDue(ctx, admin.ID, cfg, nextWeek.Add(10*time.Minute)) {
+		t.Fatalf("expected isInsightsDue=false during 1h retry backoff")
+	}
+	if !srv.isInsightsDue(ctx, admin.ID, cfg, nextWeek.Add(61*time.Minute)) {
+		t.Fatalf("expected isInsightsDue=true after 1h retry backoff expires")
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", saveWeekly); rr.Code != http.StatusOK {
+		t.Fatalf("re-save llm settings failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if !srv.isInsightsDue(ctx, admin.ID, cfg, nextWeek.Add(10*time.Minute)) {
+		t.Fatalf("expected saving llm settings to clear insights retry backoff")
+	}
+}
+
+func TestPrometheusQueryTestAllGoals(t *testing.T) {
+	ctx := context.Background()
+	srv, handler := newTestServer(t)
+	defer func() { _ = srv.Store.Close() }()
+
+	wSetup := httptest.NewRecorder()
+	handler.ServeHTTP(wSetup, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"strongpassword123","base_currency":"CNY"}`)))
+	if wSetup.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", wSetup.Code, wSetup.Body.String())
+	}
+	wLogin := httptest.NewRecorder()
+	handler.ServeHTTP(wLogin, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"admin","password":"strongpassword123"}`)))
+	cookies := wLogin.Result().Cookies()
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	var lastQuery string
+	emptyMode := false
+	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastQuery = r.URL.Query().Get("query")
+		w.Header().Set("Content-Type", "application/json")
+		if emptyMode {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+			return
+		}
+		switch {
+		case strings.Contains(lastQuery, "ha_energy"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"200.5"]}]}}`))
+		case strings.Contains(lastQuery, "sgcc_year"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"scalar","result":[1735000000,"3210.4"]}}`))
+		case strings.Contains(lastQuery, "tx_bytes"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"10737418240"]}]}}`))
+		case strings.Contains(lastQuery, "cpu_usage"):
+			// Deliberately > 100 to verify no clamping on query-test
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"123.45"]}]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"1"]}]}}`))
+		}
+	}))
+	defer promSrv.Close()
+
+	// Save Prometheus & electricity tariff & an active VPS subscription with prometheus_node
+	if rr := doReq(http.MethodPut, "/api/v1/settings/electricity", `{"mode":"flat","currency":"CNY","flat_rate":0.5}`); rr.Code != http.StatusOK {
+		t.Fatalf("save electricity failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/settings/prometheus", fmt.Sprintf(`{"enabled":true,"url":%q,"auth_type":"bearer","bearer_token":"secret-prom-tok"}`, promSrv.URL)); rr.Code != http.StatusOK {
+		t.Fatalf("save prometheus failed: %d %s", rr.Code, rr.Body.String())
+	}
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	if err := srv.Store.CreateSubscription(ctx, &db.Subscription{
+		UserID:          admin.ID,
+		Name:            "Tokyo VPS",
+		Category:        "vps",
+		Vendor:          "dmit",
+		Currency:        "USD",
+		Amount:          10,
+		BillingCycle:    "monthly",
+		NextRenewalDate: "2027-01-15",
+		Status:          "active",
+		PrometheusNode:  "jp-tyo-01",
+	}); err != nil {
+		t.Fatalf("create vps sub failed: %v", err)
+	}
+
+	// 1. power_30d returns kWh + estimated cost
+	var rPower struct {
+		OK            bool    `json:"ok"`
+		HasSample     bool    `json:"has_sample"`
+		SampleKWh     float64 `json:"sample_kwh"`
+		EstimatedCost float64 `json:"estimated_cost"`
+		Unit          string  `json:"unit"`
+	}
+	rr := doReq(http.MethodPost, "/api/v1/settings/prometheus/query-test", `{"goal":"power_30d","expr":"sum(increase(ha_energy[30d]))"}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("power_30d test failed: %d %s", rr.Code, rr.Body.String())
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &rPower)
+	if !rPower.OK || !rPower.HasSample || rPower.Unit != "kWh" || math.Abs(rPower.SampleKWh-200.5) > 0.01 || rPower.EstimatedCost <= 0 {
+		t.Fatalf("unexpected power_30d response: %+v", rPower)
+	}
+
+	// 2. power_ytd supports scalar response
+	var rYTD struct {
+		OK        bool    `json:"ok"`
+		HasSample bool    `json:"has_sample"`
+		SampleKWh float64 `json:"sample_kwh"`
+	}
+	_ = json.Unmarshal(doReq(http.MethodPost, "/api/v1/settings/prometheus/query-test", `{"goal":"power_ytd","expr":"sgcc_year_kwh"}`).Body.Bytes(), &rYTD)
+	if !rYTD.OK || !rYTD.HasSample || math.Abs(rYTD.SampleKWh-3210.4) > 0.01 {
+		t.Fatalf("unexpected power_ytd response: %+v", rYTD)
+	}
+
+	// 3. vps_tx auto-picks subscription node & defaults window to 30d
+	var rTX struct {
+		OK           bool    `json:"ok"`
+		HasSample    bool    `json:"has_sample"`
+		RawValue     float64 `json:"raw_value"`
+		SampleGB     float64 `json:"sample_gb"`
+		TestedNode   string  `json:"tested_node"`
+		TestedWindow string  `json:"tested_window"`
+	}
+	_ = json.Unmarshal(doReq(http.MethodPost, "/api/v1/settings/prometheus/query-test", `{"goal":"vps_tx","expr":"tx_bytes{instance=~\"{{node}}.*\"}[{{window}}]"}`).Body.Bytes(), &rTX)
+	if !rTX.OK || !rTX.HasSample || rTX.TestedNode != "jp-tyo-01" || rTX.TestedWindow != "30d" || math.Abs(rTX.SampleGB-10.0) > 0.01 || !strings.Contains(lastQuery, "jp-tyo-01") || !strings.Contains(lastQuery, "[30d]") {
+		t.Fatalf("unexpected vps_tx response: %+v lastQuery=%q", rTX, lastQuery)
+	}
+
+	// 4. node_cpu uses explicit node override and stays unclamped
+	var rCPU struct {
+		OK         bool    `json:"ok"`
+		HasSample  bool    `json:"has_sample"`
+		SamplePct  float64 `json:"sample_pct"`
+		TestedNode string  `json:"tested_node"`
+	}
+	_ = json.Unmarshal(doReq(http.MethodPost, "/api/v1/settings/prometheus/query-test", `{"goal":"node_cpu","node":"custom-01","expr":"cpu_usage{instance=\"{{node}}\"}"}`).Body.Bytes(), &rCPU)
+	if !rCPU.OK || !rCPU.HasSample || rCPU.TestedNode != "custom-01" || math.Abs(rCPU.SamplePct-123.45) > 0.01 {
+		t.Fatalf("expected unclamped node_cpu 123.45 on custom-01, got %+v", rCPU)
+	}
+
+	// 5. Empty vector returns ok=true, has_sample=false
+	emptyMode = true
+	var rEmpty struct {
+		OK        bool `json:"ok"`
+		HasSample bool `json:"has_sample"`
+	}
+	_ = json.Unmarshal(doReq(http.MethodPost, "/api/v1/settings/prometheus/query-test", `{"goal":"power_30d","expr":"ha_energy"}`).Body.Bytes(), &rEmpty)
+	if !rEmpty.OK || rEmpty.HasSample {
+		t.Fatalf("expected ok=true has_sample=false on empty vector, got %+v", rEmpty)
+	}
+
+	// 6. Cross-origin override with masked/empty secret is rejected with 400
+	if rr := doReq(http.MethodPost, "/api/v1/settings/prometheus/query-test", `{"goal":"power_30d","expr":"ha_energy","prometheus":{"url":"http://evil.example:9090","auth_type":"bearer","bearer_token":""}}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on cross-origin secret reuse, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 7. Invalid goal returns 400
+	if rr := doReq(http.MethodPost, "/api/v1/settings/prometheus/query-test", `{"goal":"unknown","expr":"up"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid goal, got %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestAIHardeningScopesBoundsRedactionAndBackoff(t *testing.T) {
+	ctx := context.Background()
+	srv, handler := newTestServer(t)
+	defer func() { _ = srv.Store.Close() }()
+
+	// 1. Demo seed sets InsightsSchedule=manual so DEMO_MODE never calls out on a schedule
+	if err := srv.SeedDemoData(ctx); err != nil {
+		t.Fatalf("SeedDemoData failed: %v", err)
+	}
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+	demoCfg := srv.GetLLMConfig(ctx, admin.ID)
+	if demoCfg.InsightsSchedule != "manual" {
+		t.Fatalf("expected demo InsightsSchedule=manual, got %q", demoCfg.InsightsSchedule)
+	}
+
+	// Authenticate as seeded demo admin (fresh password via store not needed — use fresh server below)
+	srv2, handler2 := newTestServer(t)
+	defer func() { _ = srv2.Store.Close() }()
+	wSetup := httptest.NewRecorder()
+	handler2.ServeHTTP(wSetup, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", strings.NewReader(`{"username":"admin","password":"Password123!","base_currency":"CNY"}`)))
+	if wSetup.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", wSetup.Code, wSetup.Body.String())
+	}
+	cookies := wSetup.Result().Cookies()
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rr := httptest.NewRecorder()
+		handler2.ServeHTTP(rr, req)
+		return rr
+	}
+	u, _ := srv2.Store.GetUserByUsername(ctx, "admin")
+
+	failLLM := false
+	var lastPromQLUser string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failLLM {
+			http.Error(w, "upstream down", http.StatusBadGateway)
+			return
+		}
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		var sys, user string
+		for _, m := range payload.Messages {
+			if m.Role == "system" {
+				sys = m.Content
+			} else if m.Role == "user" {
+				user = m.Content
+			}
+		}
+		var out string
+		if strings.Contains(sys, "PromQL expert") {
+			lastPromQLUser = user
+			out = "```json\n{\"items\":[{\"goal\":\"power_30d\",\"expr\":\"sum(increase(ha_kwh[30d]))\",\"explanation\":\"ok\"}]}\n```"
+		} else {
+			out = "```json\n{\"title\":\"Digest\",\"body\":\"- OK\",\"severity\":\"info\"}\n```"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": out}}},
+		})
+	}))
+	defer llmSrv.Close()
+
+	// Save Prometheus with a bearer secret & LLM with electricity-only scope
+	if rr := doReq(http.MethodPut, "/api/v1/settings/prometheus", `{"enabled":false,"url":"http://prom.local:9090","auth_type":"bearer","bearer_token":"prom-super-secret-token"}`); rr.Code != http.StatusOK {
+		t.Fatalf("save prom failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":%q,"model":"gpt-test","api_key":"sk-hard","promql_assist_enabled":true,"qa_enabled":true,"digest_enabled":true,"digest_schedule":"weekly","insights_scopes":{"subscriptions":false,"vps":false,"cloud":false,"ai":false,"electricity":true}}`, llmSrv.URL)); rr.Code != http.StatusOK {
+		t.Fatalf("save llm failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 2. PromQL input bounds, unknown current_exprs key dropped, and bearer secret redacted
+	if rr := doReq(http.MethodPost, "/api/v1/llm/promql-assist", fmt.Sprintf(`{"description":%q}`, strings.Repeat("a", 1001))); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >1000 rune description, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/llm/promql-assist", fmt.Sprintf(`{"last_error":%q}`, strings.Repeat("e", 2001))); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >2000 rune last_error, got %d", rr.Code)
+	}
+	pqRR := doReq(http.MethodPost, "/api/v1/llm/promql-assist", `{"goal":"power_30d","description":"fix auth","last_error":"401 with token prom-super-secret-token","current_exprs":{"bogus_key":"should_drop","power_30d":"sum(ha_kwh{token=\"prom-super-secret-token\"})"}}`)
+	if pqRR.Code != http.StatusOK {
+		t.Fatalf("promql assist failed: %d %s", pqRR.Code, pqRR.Body.String())
+	}
+	if strings.Contains(lastPromQLUser, "prom-super-secret-token") || !strings.Contains(lastPromQLUser, "[REDACTED]") || strings.Contains(lastPromQLUser, "bogus_key") || !strings.Contains(lastPromQLUser, `ha_kwh{token=\"[REDACTED]\"}`) {
+		t.Fatalf("expected prom secret redacted in last_error and current_exprs and bogus_key dropped, got: %s", lastPromQLUser)
+	}
+
+	// 3. buildLedgerQAContext with subscriptions=false & electricity=true populates BOTH YTD and PrevYear
+	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	_ = srv2.Store.CreateBill(ctx, &db.Bill{UserID: u.ID, Title: "2026 Elec", Category: "electricity", Currency: "CNY", PaidAmount: 100, ListAmount: 100, BaseAmount: 100, BaseCurrency: "CNY", FXRate: 1, PaidDate: "2026-06-15"})
+	_ = srv2.Store.CreateBill(ctx, &db.Bill{UserID: u.ID, Title: "2025 Elec", Category: "electricity", Currency: "CNY", PaidAmount: 250, ListAmount: 250, BaseAmount: 250, BaseCurrency: "CNY", FXRate: 1, PaidDate: "2025-06-15"})
+	_ = srv2.Store.CreateBill(ctx, &db.Bill{UserID: u.ID, Title: "2025 SaaS", Category: "saas", Currency: "CNY", PaidAmount: 99, ListAmount: 99, BaseAmount: 99, BaseCurrency: "CNY", FXRate: 1, PaidDate: "2025-06-15"})
+	elecOnly := llm.InsightsScopes{Electricity: true}
+	qCtx := srv2.buildLedgerQAContext(ctx, u.ID, now, elecOnly)
+	if qCtx.YTD == nil || qCtx.YTD.TotalPaid != 100 || qCtx.PrevYear == nil || qCtx.PrevYear.TotalPaid != 250 || len(qCtx.RecentBills) != 2 {
+		t.Fatalf("unexpected electricity-only QA context: ytd=%+v prev=%+v bills=%+v", qCtx.YTD, qCtx.PrevYear, qCtx.RecentBills)
+	}
+
+	// 3b. Cross-origin secret reuse guards on PUT settings/prometheus & settings/llm,
+	//     switching prometheus auth_type=none clears secrets cleanly, and negative static_watts -> 400
+	if rr := doReq(http.MethodPut, "/api/v1/settings/prometheus", `{"enabled":false,"url":"http://other.example:9090","auth_type":"bearer","bearer_token":""}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on PUT prometheus cross-origin secret reuse, got %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/settings/llm", `{"enabled":true,"provider":"openai","base_url":"https://evil.example/v1","model":"gpt-test","api_key":""}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on PUT llm cross-origin secret reuse, got %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/settings/power-source", `{"mode":"static","static_watts":-10}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on negative static_watts, got %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/settings/prometheus", `{"enabled":false,"url":"http://other.example:9090","auth_type":"none"}`); rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 switching prometheus auth_type=none to another host, got %d %s", rr.Code, rr.Body.String())
+	}
+	if cleared := srv2.GetPrometheusConfig(ctx, u.ID); cleared.BearerToken != "" || cleared.Password != "" {
+		t.Fatalf("expected prometheus secrets cleared when switching auth_type=none, got %+v", cleared)
+	}
+
+	// 4. handleLLMAsk rejects empty scopes with 400
+	if err := srv2.Store.SetUserSetting(ctx, u.ID, "llm_config", fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":%q,"model":"gpt-test","qa_enabled":true,"insights_scopes":{"subscriptions":false,"vps":false,"cloud":false,"ai":false,"electricity":false}}`, llmSrv.URL), false); err != nil {
+		t.Fatalf("set empty scopes failed: %v", err)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/llm/ask", `{"question":"hello"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on /api/v1/llm/ask with empty scopes, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 5. Scheduled digest sets 1h backoff on upstream failure and clears it on success
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer whSrv.Close()
+	if rr := doReq(http.MethodPost, "/api/v1/notifications/channels", fmt.Sprintf(`{"name":"WH","type":"webhook","enabled":true,"config":{"url":%q}}`, whSrv.URL)); rr.Code != http.StatusCreated {
+		t.Fatalf("create wh failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if err := srv2.Store.SetUserSetting(ctx, u.ID, "llm_config", fmt.Sprintf(`{"enabled":true,"provider":"openai","base_url":%q,"model":"gpt-test","digest_enabled":true,"digest_schedule":"weekly","insights_scopes":{"subscriptions":false,"vps":false,"cloud":false,"ai":false,"electricity":true}}`, llmSrv.URL), false); err != nil {
+		t.Fatalf("set digest cfg failed: %v", err)
+	}
+	monday := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	failLLM = true
+	if _, _, err := srv2.SendAIDigest(ctx, u.ID, monday, false); err == nil {
+		t.Fatalf("expected scheduled digest failure on 502")
+	}
+	if srv2.isDigestDue(ctx, u.ID, "weekly", monday.Add(10*time.Minute)) {
+		t.Fatalf("expected isDigestDue=false during 1h retry backoff")
+	}
+	if !srv2.isDigestDue(ctx, u.ID, "weekly", monday.Add(61*time.Minute)) {
+		t.Fatalf("expected isDigestDue=true after 1h retry backoff expires")
+	}
+	failLLM = false
+	if _, sent, err := srv2.SendAIDigest(ctx, u.ID, monday.Add(61*time.Minute), false); err != nil || sent != 1 {
+		t.Fatalf("expected scheduled digest success after backoff, sent=%d err=%v", sent, err)
+	}
+	if srv2.isDigestDue(ctx, u.ID, "weekly", monday.Add(2*time.Hour)) {
+		t.Fatalf("expected isDigestDue=false after digest sent in same ISO week")
+	}
+	_ = handler
+}
+
 func floatPtr(v float64) *float64 { return &v }

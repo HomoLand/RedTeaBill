@@ -32,10 +32,23 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		acctCur = "CNY"
 	}
 	var userOut any
+	var aiCaps map[string]bool
 	if user != nil {
 		baseCur = s.GetDisplayCurrency(ctx, user.ID)
 		acctCur = s.GetAccountingCurrency(ctx, user.ID)
 		userOut = toUserView(*user)
+		cfg := s.GetLLMConfig(ctx, user.ID)
+		ready := cfg.IsReady()
+		aiCaps = map[string]bool{
+			"ready":          ready,
+			"smart_entry":    ready && cfg.SmartEntryEnabled,
+			"vision":         ready && cfg.SmartEntryEnabled && cfg.SupportsVision,
+			"insights":       ready && cfg.InsightsEnabled,
+			"digest":         ready && cfg.DigestEnabled,
+			"renewal_advice": ready && cfg.RenewalAdviceEnabled,
+			"promql_assist":  ready && cfg.PromQLAssistEnabled,
+			"qa":             ready && cfg.QAEnabled,
+		}
 	}
 	resp := map[string]any{
 		"setup_required":      needsSetup,
@@ -47,6 +60,9 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"base_currency":       baseCur,
 		"display_currency":    baseCur,
 		"accounting_currency": acctCur,
+	}
+	if aiCaps != nil {
+		resp["ai"] = aiCaps
 	}
 	if ssoErr != "" {
 		resp["sso_error"] = ssoErr

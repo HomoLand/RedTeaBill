@@ -28,22 +28,36 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 
 ## ✨ Features
 
-- **Separate subscriptions and paid bills, with dual-track FX (including `RTB`)**
-  Recurring plans and actual payments live separately, so promos and annual discounts record cleanly. Paid bills lock their settlement FX rate while upcoming renewals use live FX; RedTea (`RTB`) can also be set as the base currency.
+- **Separate subscriptions and paid bills, with RedTea (`RTB`) display**
+  Recurring plans and actual payments live separately, so promos and annual discounts record cleanly. Paid bills lock their settlement FX rate while upcoming renewals use live FX; display currency can also be set to RedTea (`RTB`).
 - **Multi-cloud balances, credits, and asset sync**
-  Covers 12 cloud and edge providers, tracking cash balances, vouchers/credits, monthly deductions, cloud domains, and prepaid instance billing cycles.
-- **VPS monthly traffic (panels + Prometheus)**
-  Connects to VirtFusion and Virtualizor panels natively and pulls small-vendor VPS cycle traffic from read-only Prometheus, supporting both, outbound, inbound, and max-side billing modes.
-- **Screenshot entry (VLM)**
-  Press `Ctrl+V` to paste a receipt or invoice screenshot. GPT-4o, Gemini, or Qwen-VL extracts amounts and discounts and either adds a bill to a matching subscription or creates a new one.
-- **Domains, AI credits, and homelab power**
-  Registrar APIs plus zero-key RDAP expiry checks; OpenAI, OpenRouter, DeepSeek, SiliconFlow, and Moonshot/Kimi balances; flat or tiered electricity tariffs with last-known-good hold and static wattage fallback.
+  Covers 12 cloud and edge providers, tracking cash balances, vouchers/credits, monthly spend, cloud domains, and prepaid instance billing cycles.
+- **VPS traffic and node usage**
+  Connects to VirtFusion and Virtualizor panels natively and pulls VPS cycle traffic plus CPU, memory, and disk utilization from read-only Prometheus. Supports both, outbound, inbound, and max-side billing modes, unlimited-traffic plans, and inline PromQL testing with live sample previews.
+- **AI assistant**
+  - **Smart Entry & screenshot vision**: Paste text or `Ctrl+V` receipts to parse multiple subscriptions, bills, and VPS traffic quotas at once.
+  - **Cost insights**: Run on demand or daily/weekly/monthly to flag idle nodes, overlapping plans, and unused credits using traffic and node metrics.
+  - **Periodic digest push**: Send concise weekly or monthly summaries via Telegram or Webhook.
+  - **Renewal advisor & ledger Q&A**: Check whether a subscription is worth renewing in the renew dialog or calendar, and ask natural-language questions from the top bar.
+  - **PromQL assist**: Generate one or multiple PromQL queries from plain language and apply/test them in place.
+- **Domains, AI credits, and electricity**
+  Registrar APIs (Spaceship, Dynadot, Sav, Cloudflare) plus zero-key RDAP expiry checks; OpenAI, OpenRouter, DeepSeek, SiliconFlow, and Moonshot/Kimi balances; flat, monthly tiered, and annual cumulative tiered electricity tariffs with last-known-good hold and static wattage fallback.
 - **Web-configured, single Go binary**
-  Fluent UI 2 Dark/Light UI where accounts, connection tests, notifications, and alert rules are all managed in the browser. Credentials are encrypted with AES-256-GCM and never returned in plaintext; supports K8s `restricted` PSS, ForwardAuth/OIDC SSO, Personal API Tokens, and daily-dedup alerts.
+  Fluent UI 2 Dark/Light responsive UI where accounts, connection tests, notifications, and alert rules are all managed in the browser. Credentials are encrypted with AES-256-GCM; supports K8s `restricted` PSS, ForwardAuth/OIDC SSO, user management, Personal API Tokens, and daily-dedup alerts.
 
 ## 📸 Screenshots
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/demo-insights.png" alt="AI Cost Insights & Resource Usage" width="100%" /><br />
+      <sub><b>AI Cost Insights &amp; Resource Usage</b> · Periodic audits, VPS traffic &amp; cloud/AI balance overview</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/demo-infra.png" alt="Usage & Quotas · VPS Traffic" width="100%" /><br />
+      <sub><b>Usage &amp; Quotas · VPS Traffic</b> · Panel + Prometheus quotas, billing modes &amp; node resources</sub>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <img src="docs/demo-subscriptions.png" alt="Subscriptions & Actual Bills" width="100%" /><br />
@@ -62,9 +76,9 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 | --- | --- |
 | **Cloud** | AWS (free CloudWatch default, opt-in Cost Explorer & Route 53 Domains), GCP (BigQuery export & credits), Aliyun, Tencent, Huawei, **CTYun**, Azure, **Cloudflare** (paid subscriptions & Registrar domains), DigitalOcean, Vultr, Linode, Hetzner |
 | **VPS Panels** | **VirtFusion**, **Virtualizor** (monthly traffic, quotas, billing periods & optional instance sync) |
-| **Registrars & RDAP** | Spaceship, Dynadot, Cloudflare Registrar, zero-key universal RDAP |
+| **Registrars & RDAP** | Spaceship, Dynadot, **Sav**, Cloudflare Registrar, zero-key universal RDAP |
 | **Model Providers** | **OpenAI** (usage-only or prepaid), OpenRouter, DeepSeek, SiliconFlow, Moonshot / Kimi, plus custom JSON balance endpoints |
-| **Power, Traffic & Alerts** | Read-only Prometheus (electricity & VPS traffic), Telegram Bot, generic Webhook (daily dedup) |
+| **Power, Traffic & Alerts** | Read-only Prometheus (electricity, VPS traffic & node resources), Telegram Bot, generic Webhook (alert dedup + periodic digest) |
 
 ## 🚀 Deployment
 

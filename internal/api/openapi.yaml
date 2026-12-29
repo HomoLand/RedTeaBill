@@ -60,11 +60,11 @@ paths:
           description: Personal API Token required (WWW-Authenticate Bearer realm="user-metrics")
   /api/v1/auth/status:
     get:
-      summary: Auth & first-run setup status
+      summary: Auth & first-run setup status (includes authenticated user's ai capability flags)
       security: []
       responses:
         "200":
-          description: Status payload
+          description: Status payload with optional ai flags (ready, smart_entry, vision, insights, digest, renewal_advice, promql_assist, qa)
   /api/v1/auth/setup:
     post:
       summary: Create initial administrator account
@@ -343,9 +343,53 @@ paths:
                         description: Base64-encoded raster image (max 5 MiB decoded)
       responses:
         "200":
-          description: ParsedEntryResult containing summary and items array, each with action (create_subscription, create_subscription_and_bill, add_bill, or update_subscription), optional matched_subscription, and subscription/bill fields
+          description: ParsedEntryResult containing summary and items array, each with action (create_subscription, create_subscription_and_bill, add_bill, or update_subscription), optional matched_subscription, subscription/bill fields, VPS traffic fields (traffic_quota_gb, traffic_reset_day, traffic_mode, prometheus_node), and electricity YTD fields (usage_kwh, ytd_cumulative_kwh, ytd_year, ytd_month)
         "400":
           description: Empty input, invalid image, or vision disabled (supports_vision=false)
+  /api/v1/llm/digest/send:
+    post:
+      summary: Generate and deliver an AI FinOps periodic digest to all enabled notification channels
+      responses:
+        "200":
+          description: Digest delivery result with report and sent count
+        "400":
+          description: AI assistant unconfigured, no scopes selected, or no enabled notification channels
+        "409":
+          description: Digest delivery already in progress
+        "502":
+          description: Upstream LLM failure
+  /api/v1/llm/promql-assist:
+    post:
+      summary: Generate or troubleshoot one or more PromQL expressions using discovered Prometheus metric names and existing expressions (current_exprs) as reference
+      responses:
+        "200":
+          description: Optional summary plus items array of goal, expr, explanation, matched_metrics, and notes
+        "400":
+          description: AI assistant unconfigured, feature disabled, invalid goal, oversized input, or empty input
+        "502":
+          description: Upstream LLM failure
+  /api/v1/llm/renewal-advice:
+    post:
+      summary: Evaluate a single subscription ahead of renewal using recent bills and optional VPS/Prometheus telemetry
+      responses:
+        "200":
+          description: Structured renewal advice (renew, downgrade, cancel, or review)
+        "400":
+          description: AI assistant unconfigured, feature disabled, or missing subscription_id
+        "404":
+          description: Subscription not found
+        "502":
+          description: Upstream LLM failure
+  /api/v1/llm/ask:
+    post:
+      summary: Answer a natural-language ledger question using strictly pre-aggregated exact figures
+      responses:
+        "200":
+          description: Structured answer with key_metrics, matched_items, and optional suggested_nav
+        "400":
+          description: AI assistant unconfigured, feature disabled, no scopes selected, or invalid/empty/oversized question
+        "502":
+          description: Upstream LLM failure
   /api/v1/settings/prometheus:
     get:
       summary: Get Prometheus connection settings (secrets masked)
@@ -363,6 +407,14 @@ paths:
       responses:
         "200":
           description: Connectivity test result
+  /api/v1/settings/prometheus/query-test:
+    post:
+      summary: Test any Prometheus PromQL goal (power_30d, power_ytd, vps_tx, vps_rx, node_cpu, node_mem, node_disk) and return sampled value
+      responses:
+        "200":
+          description: Sampled value, unit, latency, rendered_expr, and optional error or empty-sample status
+        "400":
+          description: Invalid goal, invalid window, or cross-origin secret reuse
   /api/v1/settings/power-source:
     get:
       summary: Get homelab electricity collection strategy
@@ -406,12 +458,12 @@ paths:
           description: Invalid tariff currency (RTB is display-only) or negative/NaN rate/threshold
   /api/v1/settings/llm:
     get:
-      summary: Get AI assistant settings (including optional source_id, smart_entry_enabled, supports_vision, insights_enabled, and insights_scopes; API key masked)
+      summary: Get AI assistant settings (provider, model, source_id, feature toggles, insights_schedule/lang/scopes, digest_enabled/schedule/lang; API key masked)
       responses:
         "200":
           description: LLM configuration
     put:
-      summary: Update AI assistant settings (enabled, provider, base_url, model, api_key, optional AI source_id reuse, smart_entry_enabled, supports_vision, insights_enabled, insights_scopes)
+      summary: Update AI assistant settings (provider, base_url, model, api_key/source_id, smart_entry/vision/insights/digest/renewal_advice/promql_assist/qa toggles, schedules, langs, and insights_scopes)
       responses:
         "200":
           description: Updated LLM configuration
@@ -567,14 +619,14 @@ paths:
       summary: Get cached LLM low-utilization and cost optimization insights report
       responses:
         "200":
-          description: Cached report (or null) plus llm_enabled and insights_enabled flags
+          description: Cached report (or null) plus llm_enabled, insights_enabled, and insights_schedule
     post:
       summary: Generate a fresh LLM low-utilization and cost optimization report from sanitized FinOps metrics
       responses:
         "200":
-          description: Newly generated report persisted for the user
+          description: Newly generated report persisted for the user along with llm_enabled, insights_enabled, and insights_schedule
         "400":
-          description: LLM is disabled, API key not configured, or insights_enabled is false
+          description: LLM is disabled, API key not configured, insights_enabled is false, or no analysis scopes selected
         "409":
           description: Insights analysis already in progress
   /api/v1/currency/rates:

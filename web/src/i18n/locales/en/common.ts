@@ -164,6 +164,24 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
   'image.unknownType': 'unknown',
   'image.canvasUnavailable': 'Canvas 2D context unavailable',
   'image.emptyPayload': 'Empty image payload',
+
+  // AI Ledger Q&A
+  'common.aiAsk.triggerBtn': 'Ask AI',
+  'common.aiAsk.title': 'Ledger Q&A',
+  'common.aiAsk.subtitle': 'Ask where the budget went or which box is gathering dust',
+  'common.aiAsk.placeholder': 'e.g. How much did I spend on domains this year?',
+  'common.aiAsk.send': 'Ask',
+  'common.aiAsk.thinking': 'Checking',
+  'common.aiAsk.failedTitle': 'Query Failed',
+  'common.aiAsk.failed': 'Query failed',
+  'common.aiAsk.emptyTitle': 'Ask about your ledger',
+  'common.aiAsk.emptyDesc': 'Query yearly spend, upcoming renewals, idle VPS nodes, or power tiers.',
+  'common.aiAsk.historyTitle': 'Recent Questions',
+  'common.aiAsk.clear': 'Clear',
+  'common.aiAsk.starter1': 'How much did I spend on domains this year?',
+  'common.aiAsk.starter2': 'What renews in the next 30 days?',
+  'common.aiAsk.starter3': 'Who are my top 5 vendors by spend?',
+  'common.aiAsk.starter4': 'Which VPS nodes are mostly gathering dust?',
 }
 
 export const enCommonLists: Record<keyof typeof zhCommonLists, readonly string[]> = {

@@ -15,7 +15,7 @@ import {
 } from './types'
 
 export interface SubFieldDiff {
-  key: 'amount' | 'billing_cycle' | 'next_renewal_date' | 'auto_renew' | 'status' | 'vendor' | 'category'
+  key: 'amount' | 'billing_cycle' | 'next_renewal_date' | 'auto_renew' | 'status' | 'vendor' | 'category' | 'traffic_quota_gb'
   from: string
   to: string
 }
@@ -130,6 +130,18 @@ export function computeSubDiffs(
     })
   }
 
+  if (draft.category === 'vps' && draft.trafficQuotaGb.trim() !== '') {
+    const nextQuota = Math.max(0, Number(draft.trafficQuotaGb) || 0)
+    const prevQuota = Number(existing.traffic_quota_gb) || 0
+    if (Math.abs(nextQuota - prevQuota) > 0.01) {
+      diffs.push({
+        key: 'traffic_quota_gb',
+        from: prevQuota > 0 ? `${prevQuota} GB` : '0',
+        to: nextQuota > 0 ? `${nextQuota} GB` : '0',
+      })
+    }
+  }
+
   return diffs
 }
 
@@ -217,9 +229,20 @@ export function buildDraftItems(
             : false,
       status: String(raw.status || (action === 'update_subscription' ? linked?.status || '' : 'active')).trim(),
       linkedEntity: String(raw.linked_entity || '').trim(),
-      trafficQuotaGb: numOrZero(raw.traffic_quota_gb) > 0 ? String(numOrZero(raw.traffic_quota_gb)) : '',
-      trafficResetDay: String(Number(raw.traffic_reset_day) >= 1 && Number(raw.traffic_reset_day) <= 31 ? Number(raw.traffic_reset_day) : 1),
-      trafficMode: raw.traffic_mode || 'both',
+      prometheusNode: String(raw.prometheus_node || (action === 'update_subscription' ? linked?.prometheus_node || '' : '')).trim(),
+      trafficQuotaGb: numOrZero(raw.traffic_quota_gb) > 0
+        ? String(numOrZero(raw.traffic_quota_gb))
+        : action === 'update_subscription' && numOrZero(linked?.traffic_quota_gb) > 0
+          ? String(numOrZero(linked?.traffic_quota_gb))
+          : '',
+      trafficResetDay: String(
+        Number(raw.traffic_reset_day) >= 1 && Number(raw.traffic_reset_day) <= 31
+          ? Number(raw.traffic_reset_day)
+          : action === 'update_subscription' && Number(linked?.traffic_reset_day) >= 1
+            ? Number(linked?.traffic_reset_day)
+            : 1,
+      ),
+      trafficMode: raw.traffic_mode || (action === 'update_subscription' ? linked?.traffic_mode || 'both' : 'both'),
       tagsText: Array.isArray(raw.tags) ? raw.tags.join(', ') : '',
       listAmount: listAmt > 0 ? String(round2(listAmt)) : '',
       discountAmount: discAmt > 0 ? String(round2(discAmt)) : '0',
@@ -229,6 +252,16 @@ export function buildDraftItems(
       periodEnd: String(raw.period_end || '').trim(),
       promoNote: String(raw.promo_note || '').trim(),
       usageKWh: numOrZero(raw.usage_kwh) > 0 ? String(numOrZero(raw.usage_kwh)) : '',
+      ytdCumulativeKWh: numOrZero(raw.ytd_cumulative_kwh) > 0 ? String(numOrZero(raw.ytd_cumulative_kwh)) : '',
+      ytdYear:
+        Number(raw.ytd_year) >= 2000 && Number(raw.ytd_year) <= 2100
+          ? String(Math.trunc(Number(raw.ytd_year)))
+          : String(new Date().getFullYear()),
+      ytdMonth:
+        Number(raw.ytd_month) >= 1 && Number(raw.ytd_month) <= 12
+          ? String(Math.trunc(Number(raw.ytd_month)))
+          : String(new Date().getMonth() + 1),
+      syncElecYtd: numOrZero(raw.ytd_cumulative_kwh) > 0,
       notes: String(raw.notes || '').trim(),
       execStatus: 'idle',
     }
@@ -264,6 +297,7 @@ export function buildSubCreatePayload(draft: LLMDraftItem) {
     auto_renew: draft.autoRenew,
     status: draft.status || 'active',
     linked_entity: draft.linkedEntity.trim(),
+    prometheus_node: draft.prometheusNode.trim(),
     traffic_quota_gb: Math.max(0, Number(draft.trafficQuotaGb) || 0),
     traffic_reset_day: Math.min(31, Math.max(1, Number(draft.trafficResetDay) || 1)),
     traffic_mode: draft.trafficMode || 'both',
@@ -291,11 +325,21 @@ export function buildSubUpdatePayload(draft: LLMDraftItem, existing: Subscriptio
     next_renewal_date: draft.nextRenewalDate.trim() || existing.next_renewal_date,
     auto_renew: draft.autoRenew,
     status: draft.status || existing.status || 'active',
-    // Strictly preserve unparsed metadata on existing subscriptions
+    // Preserve existing linked_entity / tags / notes, update VPS traffic when provided
     linked_entity: existing.linked_entity || '',
-    traffic_quota_gb: Number(existing.traffic_quota_gb) || 0,
-    traffic_reset_day: Number(existing.traffic_reset_day) || 1,
-    traffic_mode: existing.traffic_mode || 'both',
+    prometheus_node: draft.prometheusNode.trim() || existing.prometheus_node || '',
+    traffic_quota_gb:
+      draft.category === 'vps' && draft.trafficQuotaGb.trim() !== ''
+        ? Math.max(0, Number(draft.trafficQuotaGb) || 0)
+        : Number(existing.traffic_quota_gb) || 0,
+    traffic_reset_day:
+      draft.category === 'vps' && Number(draft.trafficResetDay) >= 1
+        ? Math.min(31, Math.max(1, Number(draft.trafficResetDay) || 1))
+        : Number(existing.traffic_reset_day) || 1,
+    traffic_mode:
+      draft.category === 'vps' && draft.trafficMode
+        ? draft.trafficMode
+        : existing.traffic_mode || 'both',
     tags: Array.isArray(existing.tags) ? existing.tags : [],
     notes: existing.notes || '',
     external_ref: existing.external_ref || '',
@@ -369,6 +413,7 @@ export function draftToSubFormPreset(draft: LLMDraftItem): Partial<SubFormState>
     auto_renew: draft.autoRenew,
     status: draft.status || 'active',
     linked_entity: draft.linkedEntity,
+    prometheus_node: draft.prometheusNode,
     traffic_quota_gb: draft.trafficQuotaGb,
     traffic_reset_day: draft.trafficResetDay,
     traffic_mode: draft.trafficMode,

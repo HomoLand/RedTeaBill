@@ -84,16 +84,28 @@ func (s InsightsScopes) EnabledList() []string {
 
 // Config holds web-configurable LLM provider settings for AI features.
 type Config struct {
-	Enabled           bool            `json:"enabled"`
-	Provider          string          `json:"provider"` // openai | gemini
-	BaseURL           string          `json:"base_url"`
-	Model             string          `json:"model"`
-	APIKey            string          `json:"api_key,omitempty"`
-	SourceID          string          `json:"source_id,omitempty"`
-	SupportsVision    bool            `json:"supports_vision"`
-	SmartEntryEnabled bool            `json:"smart_entry_enabled"`
-	InsightsEnabled   bool            `json:"insights_enabled"`
-	InsightsScopes    *InsightsScopes `json:"insights_scopes,omitempty"`
+	Enabled              bool            `json:"enabled"`
+	Provider             string          `json:"provider"` // openai | gemini
+	BaseURL              string          `json:"base_url"`
+	Model                string          `json:"model"`
+	APIKey               string          `json:"api_key,omitempty"`
+	SourceID             string          `json:"source_id,omitempty"`
+	SupportsVision       bool            `json:"supports_vision"`
+	SmartEntryEnabled    bool            `json:"smart_entry_enabled"`
+	InsightsEnabled      bool            `json:"insights_enabled"`
+	InsightsSchedule     string          `json:"insights_schedule,omitempty"` // manual | daily | weekly | monthly
+	InsightsLang         string          `json:"insights_lang,omitempty"`     // zh | en
+	InsightsScopes       *InsightsScopes `json:"insights_scopes,omitempty"`
+	DigestEnabled        bool            `json:"digest_enabled"`
+	DigestSchedule       string          `json:"digest_schedule,omitempty"` // monthly | weekly
+	DigestLang           string          `json:"digest_lang,omitempty"`     // zh | en
+	RenewalAdviceEnabled bool            `json:"renewal_advice_enabled"`
+	PromQLAssistEnabled  bool            `json:"promql_assist_enabled"`
+	QAEnabled            bool            `json:"qa_enabled"`
+}
+
+func (c Config) IsReady() bool {
+	return c.Enabled && strings.TrimSpace(c.APIKey) != ""
 }
 
 func (c Config) EffectiveInsightsScopes() InsightsScopes {
@@ -103,16 +115,38 @@ func (c Config) EffectiveInsightsScopes() InsightsScopes {
 	return *c.InsightsScopes
 }
 
+// NormalizeInsightsSchedule normalizes the automatic refresh schedule for cost insights.
+func NormalizeInsightsSchedule(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "daily":
+		return "daily"
+	case "weekly":
+		return "weekly"
+	case "monthly":
+		return "monthly"
+	default:
+		return "manual"
+	}
+}
+
 func DefaultConfig() Config {
 	scopes := DefaultInsightsScopes()
 	return Config{
-		Provider:          "openai",
-		BaseURL:           "https://api.openai.com/v1",
-		Model:             "gpt-4o-mini",
-		SupportsVision:    true,
-		SmartEntryEnabled: true,
-		InsightsEnabled:   false,
-		InsightsScopes:    &scopes,
+		Provider:             "openai",
+		BaseURL:              "https://api.openai.com/v1",
+		Model:                "gpt-4o-mini",
+		SupportsVision:       true,
+		SmartEntryEnabled:    true,
+		InsightsEnabled:      false,
+		InsightsSchedule:     "weekly",
+		InsightsLang:         "zh",
+		InsightsScopes:       &scopes,
+		DigestEnabled:        false,
+		DigestSchedule:       "monthly",
+		DigestLang:           "zh",
+		RenewalAdviceEnabled: true,
+		PromQLAssistEnabled:  true,
+		QAEnabled:            true,
 	}
 }
 
@@ -149,8 +183,10 @@ type ParsedSubscription struct {
 	AutoRenew             bool                  `json:"auto_renew"`
 	Status                string                `json:"status,omitempty"` // active | paused | retired
 	LinkedEntity          string                `json:"linked_entity"`
+	PrometheusNode        string                `json:"prometheus_node,omitempty"`
 	TrafficQuotaGB        float64               `json:"traffic_quota_gb"`
 	TrafficResetDay       int                   `json:"traffic_reset_day"`
+	TrafficMode           string                `json:"traffic_mode,omitempty"`
 	Tags                  []string              `json:"tags"`
 	Notes                 string                `json:"notes"`
 	PaidDate              string                `json:"paid_date,omitempty"`
@@ -163,6 +199,9 @@ type ParsedSubscription struct {
 	AdvanceRenewal        bool                  `json:"advance_renewal"`
 	UpdateDefaultAmount   bool                  `json:"update_default_amount"`
 	UsageKWh              float64               `json:"usage_kwh,omitempty"`
+	YTDCumulativeKWh      float64               `json:"ytd_cumulative_kwh,omitempty"`
+	YTDYear               int                   `json:"ytd_year,omitempty"`
+	YTDMonth              int                   `json:"ytd_month,omitempty"`
 }
 
 // ParsedEntryResult holds one or more recognized entries and an optional brief summary.
@@ -216,8 +255,10 @@ Item JSON fields:
 - "auto_renew" (boolean): whether auto-renew is enabled.
 - "status" (string): one of "active", "paused", "retired" (omit if unknown).
 - "linked_entity" (string): node hostname, domain name, or SIM number.
-- "traffic_quota_gb" (number): monthly VPS traffic cap in GB if mentioned.
+- "prometheus_node" (string): Prometheus instance/node label if explicitly mentioned.
+- "traffic_quota_gb" (number): monthly VPS traffic cap in GB if mentioned (convert TB using 1 TB = 1024 GB; use 0 for unlimited traffic).
 - "traffic_reset_day" (integer): monthly traffic reset day (1-31).
+- "traffic_mode" (string): VPS traffic accounting direction: "both" (bidirectional/in+out), "tx" (outbound only), "rx" (inbound only), or "max" (single-direction max). Omit if unmentioned.
 - "tags" (array of strings): optional short tags.
 - "notes" (string): optional concise notes.
 - "paid_date" (string): actual payment date in "YYYY-MM-DD" ONLY when payment is confirmed.
@@ -229,7 +270,10 @@ Item JSON fields:
 - "period_end" (string): service period end date in "YYYY-MM-DD".
 - "advance_renewal" (boolean): true if an add_bill payment is a renewal that should advance next_renewal_date; false for one-off add-on charges. Omit if unknown unless clearly specified.
 - "update_default_amount" (boolean): true only if the user explicitly says the subscription's regular/default price permanently changed.
-- "usage_kwh" (number): electricity consumption in kWh when category is "electricity".
+- "usage_kwh" (number): current-period electricity consumption in kWh when category is "electricity".
+- "ytd_cumulative_kwh" (number): annual cumulative electricity usage in kWh if shown on a State Grid / CSG / utility bill (e.g. "本年累计电量" / "YTD usage").
+- "ytd_year" (integer): calendar year (YYYY) for ytd_cumulative_kwh if shown.
+- "ytd_month" (integer): last covered month (1-12) for ytd_cumulative_kwh if shown.
 
 Rules:
 - Use JSON numbers (not quoted strings) for numeric/integer fields.
@@ -246,7 +290,13 @@ Example 1 (multi-item subscription overview page, payment status unknown):
 		`{"summary":"New Spotify Duo receipt with intro discount","items":[{"action":"create_subscription_and_bill","matched_subscription_id":"","name":"Spotify Duo","category":"media","vendor":"Spotify","billing_type":"fixed","currency":"USD","amount":16.99,"billing_cycle":"monthly","next_renewal_date":"2027-01-27","auto_renew":true,"status":"active","list_amount":16.99,"discount_amount":5,"paid_amount":11.99,"promo_note":"Intro offer","paid_date":"2026-12-27"}]}` + "\n" + jsonFence + "\n\n" +
 		"Example 3 (renewal payment matched to an existing subscription):\n" +
 		jsonFence + "json\n" +
-		`{"summary":"GreenCloud JP renewal payment","items":[{"action":"add_bill","matched_subscription_id":"sub-123","match_reason":"Matches GreenCloud JP","name":"GreenCloud JP","category":"vps","vendor":"greencloudvps","currency":"USD","amount":20,"list_amount":25,"discount_amount":5,"paid_amount":20,"promo_note":"BF20","paid_date":"2026-12-26","billing_cycle":"annual","advance_renewal":true}]}` + "\n" + jsonFence
+		`{"summary":"GreenCloud JP renewal payment","items":[{"action":"add_bill","matched_subscription_id":"sub-123","match_reason":"Matches GreenCloud JP","name":"GreenCloud JP","category":"vps","vendor":"greencloudvps","currency":"USD","amount":20,"list_amount":25,"discount_amount":5,"paid_amount":20,"promo_note":"BF20","paid_date":"2026-12-26","billing_cycle":"annual","advance_renewal":true}]}` + "\n" + jsonFence + "\n\n" +
+		"Example 4 (new VPS with monthly traffic quota & direction):\n" +
+		jsonFence + "json\n" +
+		`{"summary":"New VPS with 2TB outbound traffic","items":[{"action":"create_subscription","name":"DMIT LAX Pro","category":"vps","vendor":"DMIT","billing_type":"fixed","currency":"USD","amount":36.9,"billing_cycle":"annual","next_renewal_date":"2027-12-15","auto_renew":false,"status":"active","traffic_quota_gb":2048,"traffic_reset_day":15,"traffic_mode":"tx"}]}` + "\n" + jsonFence + "\n\n" +
+		"Example 5 (electricity bill with annual cumulative kWh):\n" +
+		jsonFence + "json\n" +
+		`{"summary":"December electricity bill with YTD total","items":[{"action":"add_bill","name":"2026-12 Home Electricity","category":"electricity","vendor":"State Grid","currency":"CNY","amount":268.5,"paid_amount":268.5,"list_amount":268.5,"paid_date":"2026-12-28","billing_cycle":"monthly","usage_kwh":420,"ytd_cumulative_kwh":4920,"ytd_year":2026,"ytd_month":12}]}` + "\n" + jsonFence
 }
 
 func validateImages(images []ImageInput) ([]ImageInput, error) {
@@ -755,7 +805,9 @@ func isEmptyParsedItem(p ParsedSubscription) bool {
 		strings.TrimSpace(p.MatchedSubscriptionID) == "" &&
 		p.Amount <= 0 &&
 		p.PaidAmount <= 0 &&
-		p.ListAmount <= 0
+		p.ListAmount <= 0 &&
+		p.UsageKWh <= 0 &&
+		p.YTDCumulativeKWh <= 0
 }
 
 var knownSchemaKeys = []string{
@@ -1502,6 +1554,45 @@ func normalizeParsed(p *ParsedSubscription) {
 	}
 	if p.TrafficResetDay < 1 || p.TrafficResetDay > 31 {
 		p.TrafficResetDay = 1
+	}
+	if p.TrafficQuotaGB < 0 || math.IsNaN(p.TrafficQuotaGB) || math.IsInf(p.TrafficQuotaGB, 0) {
+		p.TrafficQuotaGB = 0
+	}
+	p.PrometheusNode = strings.TrimSpace(p.PrometheusNode)
+	switch strings.ToLower(strings.TrimSpace(p.TrafficMode)) {
+	case "both", "bidirectional", "in+out", "rx+tx", "total":
+		p.TrafficMode = "both"
+	case "tx", "out", "outbound", "egress":
+		p.TrafficMode = "tx"
+	case "rx", "in", "inbound", "ingress":
+		p.TrafficMode = "rx"
+	case "max", "max_direction", "single", "single_max":
+		p.TrafficMode = "max"
+	default:
+		p.TrafficMode = ""
+	}
+	if p.UsageKWh < 0 || math.IsNaN(p.UsageKWh) || math.IsInf(p.UsageKWh, 0) {
+		p.UsageKWh = 0
+	}
+	if p.YTDCumulativeKWh < 0 || math.IsNaN(p.YTDCumulativeKWh) || math.IsInf(p.YTDCumulativeKWh, 0) {
+		p.YTDCumulativeKWh = 0
+	}
+	if p.YTDMonth < 0 || p.YTDMonth > 12 {
+		p.YTDMonth = 0
+	}
+	if p.YTDCumulativeKWh > 0 && p.YTDYear <= 0 {
+		refDate := strings.TrimSpace(p.PeriodEnd)
+		if refDate == "" {
+			refDate = strings.TrimSpace(p.PaidDate)
+		}
+		if len(refDate) >= 7 {
+			if dt, err := time.Parse("2006-01", refDate[:7]); err == nil {
+				p.YTDYear = dt.Year()
+				if p.YTDMonth == 0 {
+					p.YTDMonth = int(dt.Month())
+				}
+			}
+		}
 	}
 	if p.Tags == nil {
 		p.Tags = []string{}

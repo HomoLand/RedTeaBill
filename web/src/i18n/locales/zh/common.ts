@@ -162,6 +162,24 @@ export const zhCommon = {
   'image.unknownType': '未知',
   'image.canvasUnavailable': '浏览器不支持 Canvas 2D 压缩',
   'image.emptyPayload': '图片内容为空',
+
+  // AI Ledger Q&A
+  'common.aiAsk.triggerBtn': 'AI 查账',
+  'common.aiAsk.title': 'AI 查账',
+  'common.aiAsk.subtitle': '钱花哪去了、哪台机在吃灰，直接开口问',
+  'common.aiAsk.placeholder': '例如：今年域名一共花了多少钱？未来 30 天有哪些续费？',
+  'common.aiAsk.send': '提问',
+  'common.aiAsk.thinking': '翻账本中',
+  'common.aiAsk.failedTitle': '查询失败',
+  'common.aiAsk.failed': '查询失败，请稍后重试',
+  'common.aiAsk.emptyTitle': '有啥想查的，尽管问',
+  'common.aiAsk.emptyDesc': '年度总账、近期续费、吃灰 VPS 或电费阶梯，直接问就行。',
+  'common.aiAsk.historyTitle': '最近问答',
+  'common.aiAsk.clear': '清空',
+  'common.aiAsk.starter1': '今年域名一共花了多少钱？',
+  'common.aiAsk.starter2': '未来 30 天有哪些即将到期或续费？',
+  'common.aiAsk.starter3': '支出最高的 5 个厂商是谁？',
+  'common.aiAsk.starter4': '有没有买了就在吃灰的低利用率 VPS？',
 } as const
 
 export const zhCommonLists = {

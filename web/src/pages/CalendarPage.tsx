@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, RefreshCw, Coffee, CalendarDays } from 'lucide-react'
+import { ChevronLeft, ChevronRight, RefreshCw, Coffee, CalendarDays, Sparkles, Loader2 } from 'lucide-react'
 import { api, fmtFXRate, fmtMoney, localDateISO } from '../lib/api'
 import { formatVendor } from '../lib/providers'
 import { Lang, createTranslator } from '../i18n'
@@ -8,6 +8,7 @@ import { FluentInfoBar, FluentBadge, type ToastFn } from '../components/FluentUI
 
 interface CalendarPageProps {
   lang: Lang
+  aiRenewalEnabled?: boolean
   refreshTick: number
   onChanged: () => void
   onToast?: ToastFn
@@ -15,6 +16,7 @@ interface CalendarPageProps {
 
 export const CalendarPage: React.FC<CalendarPageProps> = ({
   lang,
+  aiRenewalEnabled,
   refreshTick,
   onChanged,
   onToast,
@@ -27,7 +29,41 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
   const [loading, setLoading] = useState(true)
   const [selectedDay, setSelectedDay] = useState<{ date: string; events: any[] } | null>(null)
   const [renewingId, setRenewingId] = useState<string | null>(null)
+  const [adviceMap, setAdviceMap] = useState<Record<string, any>>({})
+  const [adviceLoadingIds, setAdviceLoadingIds] = useState<Record<string, boolean>>({})
   const reqIdRef = useRef(0)
+  const adviceGenRef = useRef(0)
+
+  useEffect(() => {
+    adviceGenRef.current++
+    setAdviceMap({})
+    setAdviceLoadingIds({})
+  }, [lang])
+
+  const checkRenewalAdvice = async (subId: string) => {
+    if (adviceLoadingIds[subId]) return
+    const gen = adviceGenRef.current
+    setAdviceLoadingIds((prev) => ({ ...prev, [subId]: true }))
+    try {
+      const res = await api<any>('/api/v1/llm/renewal-advice', {
+        method: 'POST',
+        body: JSON.stringify({ subscription_id: subId, lang }),
+      })
+      if (gen !== adviceGenRef.current) return
+      setAdviceMap((prev) => ({ ...prev, [subId]: res }))
+    } catch (e: any) {
+      if (gen !== adviceGenRef.current) return
+      onToast?.(e.message || t('subs.renew.adviceFailed'), 'error')
+    } finally {
+      if (gen === adviceGenRef.current) {
+        setAdviceLoadingIds((prev) => {
+          const next = { ...prev }
+          delete next[subId]
+          return next
+        })
+      }
+    }
+  }
 
   const load = async () => {
     const reqId = ++reqIdRef.current
@@ -131,6 +167,12 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
         body: '{}',
       })
       const newDate = res?.subscription?.next_renewal_date || t('calendar.renewUpdated')
+      setAdviceMap((prev) => {
+        if (!(ev.id in prev)) return prev
+        const next = { ...prev }
+        delete next[ev.id]
+        return next
+      })
       onToast?.(t('calendar.renewSuccess', { title: ev.title, date: newDate }), 'success')
       const updated = await load()
       onChanged()
@@ -555,74 +597,120 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
               )
             }
             const urgent = ev.days_until <= 7
+            const adv = adviceMap[ev.id]
+            const advColor =
+              adv?.verdict === 'renew'
+                ? 'success'
+                : adv?.verdict === 'downgrade'
+                  ? 'warning'
+                  : adv?.verdict === 'cancel'
+                    ? 'danger'
+                    : 'info'
+            const advLabel =
+              adv?.verdict === 'renew'
+                ? t('subs.renew.verdictRenew')
+                : adv?.verdict === 'downgrade'
+                  ? t('subs.renew.verdictDowngrade')
+                  : adv?.verdict === 'cancel'
+                    ? t('subs.renew.verdictCancel')
+                    : t('subs.renew.verdictReview')
             return (
               <div
                 key={`${ev.kind}-${ev.id}`}
-                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 border border-[var(--border)] bg-[var(--surface-2)]/35 rounded-xl p-3.5"
+                className="border border-[var(--border)] bg-[var(--surface-2)]/35 rounded-xl p-3.5 space-y-2.5"
               >
-                <div className="min-w-[140px] sm:min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-semibold text-sm truncate">{ev.title}</span>
-                    <FluentBadge
-                      color={ev.kind === 'domain' ? 'violet' : urgent ? 'danger' : 'info'}
-                      appearance="tint"
-                      className="!text-[10px]"
-                    >
-                      {ev.kind === 'domain' ? t('calendar.badgeDomain') : t(`cat_${ev.category}`)}
-                    </FluentBadge>
-                    {ev.auto_renew && (
-                      <FluentBadge color="success" appearance="outline" className="!text-[10px]">
-                        {t('calendar.badgeAuto')}
+                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                  <div className="min-w-[140px] sm:min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-sm truncate">{ev.title}</span>
+                      <FluentBadge
+                        color={ev.kind === 'domain' ? 'violet' : urgent ? 'danger' : 'info'}
+                        appearance="tint"
+                        className="!text-[10px]"
+                      >
+                        {ev.kind === 'domain' ? t('calendar.badgeDomain') : t(`cat_${ev.category}`)}
                       </FluentBadge>
-                    )}
-                  </div>
-                  <div className="text-xs text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
-                    {ev.kind === 'subscription' && <span>{t(`cyc_${ev.billing_cycle}`)}</span>}
-                    {ev.vendor && (
-                      <>
-                        {ev.kind === 'subscription' && <span>·</span>}
-                        <span>{formatVendor(ev.vendor, lang)}</span>
-                      </>
-                    )}
-                    <span>·</span>
-                    <span
-                      className={`tabular-nums font-medium ${
-                        urgent ? 'text-red-500' : 'text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {ev.days_until < 0
-                        ? `${Math.abs(ev.days_until)}d ${t('overdueDays')}`
-                        : ev.days_until === 0
-                        ? t('dueToday')
-                        : `${ev.days_until} ${t('daysLeft')}`}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2.5 shrink-0 ml-auto">
-                  {ev.amount > 0 && (
-                    <div className="text-right tabular-nums">
-                      <div className="text-xs font-bold">{fmtMoney(ev.amount, ev.currency, lang)}</div>
-                      {ev.currency && ev.currency !== baseCur && ev.base_amount > 0 && (
-                        <div className="text-[10px] text-[var(--text-muted)]">
-                          ≈ {fmtMoney(ev.base_amount, baseCur, lang)}
-                        </div>
+                      {ev.auto_renew && (
+                        <FluentBadge color="success" appearance="outline" className="!text-[10px]">
+                          {t('calendar.badgeAuto')}
+                        </FluentBadge>
                       )}
                     </div>
-                  )}
-                  {ev.kind === 'subscription' && (
-                    <button
-                      onClick={() => renewFromCalendar(ev)}
-                      disabled={renewingId === ev.id}
-                      className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs"
-                    >
-                      <RefreshCw
-                        className={`w-3 h-3 ${renewingId === ev.id ? 'animate-spin' : ''}`}
-                      />
-                      <span>{t('calendar.renewBtn')}</span>
-                    </button>
-                  )}
+                    <div className="text-xs text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
+                      {ev.kind === 'subscription' && <span>{t(`cyc_${ev.billing_cycle}`)}</span>}
+                      {ev.vendor && (
+                        <>
+                          {ev.kind === 'subscription' && <span>·</span>}
+                          <span>{formatVendor(ev.vendor, lang)}</span>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span
+                        className={`tabular-nums font-medium ${
+                          urgent ? 'text-red-500' : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {ev.days_until < 0
+                          ? `${Math.abs(ev.days_until)}d ${t('overdueDays')}`
+                          : ev.days_until === 0
+                          ? t('dueToday')
+                          : `${ev.days_until} ${t('daysLeft')}`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0 ml-auto">
+                    {ev.amount > 0 && (
+                      <div className="text-right tabular-nums">
+                        <div className="text-xs font-bold">{fmtMoney(ev.amount, ev.currency, lang)}</div>
+                        {ev.currency && ev.currency !== baseCur && ev.base_amount > 0 && (
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            ≈ {fmtMoney(ev.base_amount, baseCur, lang)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {ev.kind === 'subscription' && aiRenewalEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => void checkRenewalAdvice(ev.id)}
+                        disabled={Boolean(adviceLoadingIds[ev.id])}
+                        className="btn-secondary !h-8 !w-8 !min-h-0 !p-0 justify-center"
+                        title={t('subs.renew.adviceBtn')}
+                        aria-label={t('subs.renew.adviceBtn')}
+                      >
+                        {adviceLoadingIds[ev.id] ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-500" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-violet-500" />
+                        )}
+                      </button>
+                    )}
+                    {ev.kind === 'subscription' && (
+                      <button
+                        onClick={() => renewFromCalendar(ev)}
+                        disabled={renewingId === ev.id}
+                        className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${renewingId === ev.id ? 'animate-spin' : ''}`}
+                        />
+                        <span>{t('calendar.renewBtn')}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {adv && (
+                  <div className="pt-2 border-t border-[var(--border)]/60 text-[11px] space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <FluentBadge color={advColor} appearance="tint" className="!text-[10px]">
+                        {advLabel}
+                      </FluentBadge>
+                      <span className="font-semibold text-[var(--text)]">{adv.headline}</span>
+                    </div>
+                    <div className="text-[var(--text-secondary)] leading-snug">{adv.summary}</div>
+                  </div>
+                )}
               </div>
             )
           })}

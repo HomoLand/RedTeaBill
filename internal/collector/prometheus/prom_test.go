@@ -138,6 +138,8 @@ func TestFallbackKWh30dAndQueryScalarOptional(t *testing.T) {
 		switch mode {
 		case "valid":
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1735000000,"144.2"]}]}}`))
+		case "scalar":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"scalar","result":[1735000000,"42.5"]}}`))
 		case "empty":
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
 		case "nan":
@@ -154,6 +156,11 @@ func TestFallbackKWh30dAndQueryScalarOptional(t *testing.T) {
 	v, found, err := cli.QueryScalarOptional(ctx, "expr")
 	if err != nil || !found || math.Abs(v-144.2) > 1e-6 {
 		t.Fatalf("valid case got v=%f found=%v err=%v", v, found, err)
+	}
+	mode = "scalar"
+	v, found, err = cli.QueryScalarOptional(ctx, "scalar_expr")
+	if err != nil || !found || math.Abs(v-42.5) > 1e-6 {
+		t.Fatalf("scalar case got v=%f found=%v err=%v", v, found, err)
 	}
 	mode = "empty"
 	v, found, err = cli.QueryScalarOptional(ctx, "expr")
@@ -227,6 +234,93 @@ func TestQueryNodeResources(t *testing.T) {
 	errRes := errCli.QueryNodeResources(context.Background(), "hk-node-1", "", "", "")
 	if errRes.HasAny() || !errRes.HadError || errRes.Status() != "error" {
 		t.Fatalf("expected status=error on HTTP 500, got %+v (%s)", errRes, errRes.Status())
+	}
+}
+
+func TestListMetricNamesAndFilterRelevantMetrics(t *testing.T) {
+	var sawAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/label/__name__/values" {
+			http.NotFound(w, r)
+			return
+		}
+		sawAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":["go_gc_duration_seconds","hass_entity_power_w","ha_sensor_energy_kwh","node_cpu_seconds_total","node_memory_MemAvailable_bytes","node_network_transmit_bytes_total","hass_entity_power_w"]}`))
+	}))
+	defer srv.Close()
+
+	cli := &Client{
+		Config:     Config{URL: srv.URL, AuthType: "bearer", BearerToken: "tok-123"},
+		HTTPClient: srv.Client(),
+	}
+	names, err := cli.ListMetricNames(context.Background())
+	if err != nil {
+		t.Fatalf("ListMetricNames error: %v", err)
+	}
+	if sawAuth != "Bearer tok-123" {
+		t.Fatalf("expected Bearer auth header, got %q", sawAuth)
+	}
+	if len(names) != 6 || names[0] != "go_gc_duration_seconds" {
+		t.Fatalf("expected 6 sorted unique metric names, got %v", names)
+	}
+
+	powerFiltered := FilterRelevantMetrics(names, "power_30d", "use hass_entity_power_w", 5)
+	if len(powerFiltered) == 0 || powerFiltered[0] != "hass_entity_power_w" {
+		t.Fatalf("expected hass_entity_power_w ranked first, got %v", powerFiltered)
+	}
+	txFiltered := FilterRelevantMetrics(names, "vps_tx", "", 3)
+	if len(txFiltered) == 0 || txFiltered[0] != "node_network_transmit_bytes_total" {
+		t.Fatalf("expected node_network_transmit_bytes_total first for vps_tx, got %v", txFiltered)
+	}
+	cpuFiltered := FilterRelevantMetrics(names, "node_cpu", "", 3)
+	if len(cpuFiltered) == 0 || cpuFiltered[0] != "node_cpu_seconds_total" {
+		t.Fatalf("expected node_cpu_seconds_total first for node_cpu, got %v", cpuFiltered)
+	}
+
+	// Broad auto query ranks subsystem metrics above noisy node_arp_*
+	broadNames := []string{
+		"node_arp_entries",
+		"node_arp_table_size",
+		"node_filesystem_avail_bytes",
+		"node_network_transmit_bytes_total",
+	}
+	broadFiltered := FilterRelevantMetrics(broadNames, "", "vps promql", 2)
+	if len(broadFiltered) != 2 || broadFiltered[0] != "node_network_transmit_bytes_total" || broadFiltered[1] != "node_filesystem_avail_bytes" {
+		t.Fatalf("expected subsystem metrics ranked above node_arp_*, got %v", broadFiltered)
+	}
+
+	// Reference expression prefix boosts matching exporter metrics
+	expNames := []string{
+		"node_cpu_seconds_total",
+		"node_memory_MemAvailable_bytes",
+		"telegraf_cpu_usage",
+		"telegraf_mem_used_percent",
+		"unrelated_metric_total",
+	}
+	refFiltered := FilterRelevantMetrics(expNames, "", `sum(increase(telegraf_net_bytes_sent{host="{{node}}"}[{{window}}]))`, 3)
+	if len(refFiltered) < 2 || !strings.HasPrefix(refFiltered[0], "telegraf_") || !strings.HasPrefix(refFiltered[1], "telegraf_") {
+		t.Fatalf("expected telegraf_* exporter metrics boosted by reference expr, got %v", refFiltered)
+	}
+
+	// Stopwords like "in" / "use" must not match unrelated metrics, and fallback deduplicates
+	unmatched := FilterRelevantMetrics([]string{"alpha_metric", "alpha_metric", "beta_metric"}, "unknown_goal", "use in the of", 5)
+	if len(unmatched) != 2 || unmatched[0] != "alpha_metric" || unmatched[1] != "beta_metric" {
+		t.Fatalf("expected deduped fallback metrics, got %v", unmatched)
+	}
+
+	// Prometheus query error redacts BearerToken & truncates
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"error","error":"bad token SECRET_PROM_999"}`))
+	}))
+	defer errSrv.Close()
+	errCli := &Client{Config: Config{URL: errSrv.URL, AuthType: "bearer", BearerToken: "SECRET_PROM_999"}, HTTPClient: errSrv.Client()}
+	if _, _, err := errCli.QueryScalarOptional(context.Background(), "up"); err == nil || strings.Contains(err.Error(), "SECRET_PROM_999") {
+		t.Fatalf("expected redacted query error, got %v", err)
+	}
+	if _, err := errCli.ListMetricNames(context.Background()); err == nil || strings.Contains(err.Error(), "SECRET_PROM_999") {
+		t.Fatalf("expected redacted ListMetricNames error, got %v", err)
 	}
 }
 

@@ -4,6 +4,8 @@ import { api, fmtMoney } from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
 import { FluentPivot, ConfirmDialog, type ToastFn } from '../components/FluentUI'
 import {
+  BILL_CATEGORIES,
+  CATEGORIES,
   EMPTY_BILLS_SUMMARY,
   computeLiveRate,
   createEmptyBillForm,
@@ -29,21 +31,31 @@ import { ImportModal } from './subscriptions/ImportModal'
 interface SubscriptionsPageProps {
   lang: Lang
   baseCurrency?: string
+  aiCaps?: {
+    ready: boolean
+    smart_entry: boolean
+    renewal_advice: boolean
+  }
   refreshTick: number
   onChanged: () => void
   onToast?: ToastFn
   billIntent?: { category: string; nonce: number } | null
   onConsumeBillIntent?: () => void
+  navIntent?: { tab?: 'plans' | 'bills'; category?: string; q?: string; nonce: number } | null
+  onConsumeNavIntent?: () => void
 }
 
 export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   lang,
   baseCurrency = 'CNY',
+  aiCaps,
   refreshTick,
   onChanged,
   onToast,
   billIntent,
   onConsumeBillIntent,
+  navIntent,
+  onConsumeNavIntent,
 }) => {
   const { t } = createTranslator(lang)
   const [items, setItems] = useState<SubscriptionItem[]>([])
@@ -56,6 +68,10 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     baseCurrency && baseCurrency !== 'RTB' ? baseCurrency : 'CNY',
   )
   const [activeTab, setActiveTab] = useState<'plans' | 'bills'>('plans')
+  const [plansCat, setPlansCat] = useState<string>('all')
+  const [plansQuery, setPlansQuery] = useState('')
+  const [billsCat, setBillsCat] = useState<string>('all')
+  const [billsQuery, setBillsQuery] = useState('')
   const [billSubFilter, setBillSubFilter] = useState('all')
   const [loading, setLoading] = useState(true)
   const [billsLoading, setBillsLoading] = useState(false)
@@ -178,8 +194,33 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
     load()
     loadBills()
     loadRates()
-    loadLLMFlag()
-  }, [refreshTick])
+    if (!aiCaps) {
+      loadLLMFlag()
+    }
+  }, [refreshTick, aiCaps])
+
+  useEffect(() => {
+    if (!navIntent) return
+    const targetTab = navIntent.tab || activeTab
+    const rawCat = String(navIntent.category || '').trim()
+    const nextQ = String(navIntent.q || '').trim()
+    if (targetTab === 'bills') {
+      const validCat = (BILL_CATEGORIES as readonly string[]).includes(rawCat) ? rawCat : 'all'
+      setActiveTab('bills')
+      setBillSubFilter('all')
+      setBillsCat(validCat)
+      setBillsQuery(nextQ)
+    } else {
+      const validCat = (CATEGORIES as readonly string[]).includes(rawCat) ? rawCat : 'all'
+      setActiveTab('plans')
+      setPlansCat(validCat)
+      setPlansQuery(nextQ)
+    }
+    onConsumeNavIntent?.()
+  }, [navIntent])
+
+  const effectiveSmartEntry = aiCaps ? Boolean(aiCaps.smart_entry) : smartEntryEnabled
+  const effectiveRenewalAdvice = Boolean(aiCaps?.renewal_advice)
 
   useEffect(() => {
     if (!billIntent) return
@@ -459,7 +500,11 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
           items={items}
           baseCur={baseCur}
           loading={loading}
-          showSmartEntry={smartEntryEnabled}
+          showSmartEntry={effectiveSmartEntry}
+          cat={plansCat}
+          onCatChange={setPlansCat}
+          q={plansQuery}
+          onQChange={setPlansQuery}
           onCreate={() => openCreateSub()}
           onOpenLLM={() => setLlmOpen(true)}
           onOpenImport={() => setImportOpen(true)}
@@ -480,10 +525,14 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
           baseCur={baseCur}
           redTeaPrice={billRedTeaPrice || 4}
           loading={billsLoading}
-          showSmartEntry={smartEntryEnabled}
+          showSmartEntry={effectiveSmartEntry}
           getLiveRate={getLiveRate}
           subFilter={billSubFilter}
           onSubFilterChange={setBillSubFilter}
+          categoryFilter={billsCat}
+          onCategoryFilterChange={setBillsCat}
+          query={billsQuery}
+          onQueryChange={setBillsQuery}
           onCreateBill={openCreateBill}
           onOpenLLM={() => setLlmOpen(true)}
           onEditBill={openEditBill}
@@ -506,6 +555,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         lang={lang}
         target={renewTarget}
         baseCur={accountingCur}
+        aiRenewalEnabled={effectiveRenewalAdvice}
         form={renewForm}
         fxRate={renewFxRate}
         baseAmount={renewBaseAmount}

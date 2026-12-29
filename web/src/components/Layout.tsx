@@ -12,6 +12,7 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  Sparkles,
 } from 'lucide-react'
 import { createTranslator, getNextLang, LOCALES, type Lang } from '../i18n'
 import type { ToastFn } from './FluentUI'
@@ -28,16 +29,15 @@ interface LayoutProps {
   dark: boolean
   onToggleDark: () => void
   baseCurrency: string
-  onChangeDisplayCurrency?: (cur: string) => void
   username: string
   onSyncAll: () => void
   syncing: boolean
+  aiQAEnabled?: boolean
+  onOpenAIAsk?: () => void
   onLogout: () => void
   onToast?: ToastFn
   children: React.ReactNode
 }
-
-const QUICK_DISPLAY_CURRENCIES = ['CNY', 'USD', 'EUR', 'HKD', 'JPY', 'GBP', 'SGD', 'AUD', 'VND', 'RTB']
 
 const navItems: { key: PageKey; labelKey: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'dashboard', labelKey: 'navDashboard', icon: LayoutDashboard },
@@ -106,10 +106,11 @@ export const Layout: React.FC<LayoutProps> = ({
   dark,
   onToggleDark,
   baseCurrency,
-  onChangeDisplayCurrency,
   username,
   onSyncAll,
   syncing,
+  aiQAEnabled,
+  onOpenAIAsk,
   onLogout,
   onToast,
   children,
@@ -251,25 +252,9 @@ export const Layout: React.FC<LayoutProps> = ({
               </div>
               <span className="truncate text-xs font-medium text-[var(--text)]">{username}</span>
             </div>
-            {onChangeDisplayCurrency ? (
-              <select
-                aria-label={t('settings.general.displayCurrency')}
-                title={t('settings.general.displayCurrency')}
-                value={baseCurrency}
-                onChange={(e) => onChangeDisplayCurrency(e.target.value)}
-                className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)] font-mono text-[10px] shrink-0 tabular-nums border border-transparent hover:border-[var(--border)] focus:outline-none focus:border-[var(--accent)] cursor-pointer"
-              >
-                {Array.from(new Set([...QUICK_DISPLAY_CURRENCIES, baseCurrency])).map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)] font-mono text-[10px] shrink-0 tabular-nums">
-                {baseCurrency}
-              </span>
-            )}
+            <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)] font-mono text-[10px] shrink-0 tabular-nums">
+              {baseCurrency}
+            </span>
           </div>
         ) : (
           <div
@@ -336,6 +321,17 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {aiQAEnabled && onOpenAIAsk && (
+              <button
+                type="button"
+                onClick={onOpenAIAsk}
+                className="btn-secondary text-xs !h-8 !min-h-0 !py-0 !px-2 sm:!px-3 whitespace-nowrap shrink-0"
+                title={t('common.aiAsk.triggerBtn')}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-violet-500" />
+                <span className="hidden sm:inline">{t('common.aiAsk.triggerBtn')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onSyncAll}
