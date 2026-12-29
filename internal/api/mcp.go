@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/buildinfo"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/llm"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
@@ -484,7 +485,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRPCResult(w, req.ID, map[string]any{
 			"protocolVersion": "2025-03-26",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "redteabill", "version": "1.0.0"},
+			"serverInfo":      map[string]any{"name": "redteabill", "version": buildinfo.Current().Version},
 		})
 	case "notifications/initialized":
 		w.WriteHeader(http.StatusAccepted)

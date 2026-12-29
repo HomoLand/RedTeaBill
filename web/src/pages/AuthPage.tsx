@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Lock, ArrowRight, ShieldCheck, User, Globe } from 'lucide-react'
 import { BrandLogo } from '../components/Layout'
+import { AppFooter, type AppInfo } from '../components/AppFooter'
 import { FluentInfoBar, FluentBadge, FluentSelect } from '../components/FluentUI'
 import { api } from '../lib/api'
 import { getCurrencyOptions } from '../lib/currencies'
@@ -12,10 +13,11 @@ interface AuthPageProps {
   ssoName?: string
   ssoError?: string
   lang: Lang
+  appInfo?: AppInfo
   onSuccess: () => void
 }
 
-export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoError, lang, onSuccess }) => {
+export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoError, lang, appInfo, onSuccess }) => {
   const { t, tList } = createTranslator(lang)
   const subtitles = tList('auth.loginSubtitles')
   const footers = tList('auth.footerQuotes')
@@ -94,7 +96,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoE
   }
 
   return (
-    <div className="relative min-h-dvh flex items-center justify-center p-3 sm:p-4 mica-bg overflow-hidden">
+    <div className="relative min-h-dvh flex flex-col items-center justify-center p-3 sm:p-4 mica-bg overflow-hidden">
       {/* Subtle warm tea ambient glow behind the Acrylic card */}
       <div
         aria-hidden="true"
@@ -224,6 +226,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, ssoMode, ssoName, ssoE
           <span className="truncate text-right">{footers[quoteIdx % footers.length]}</span>
         </div>
       </div>
+
+      <AppFooter lang={lang} appInfo={appInfo} variant="compact" />
     </div>
   )
 }

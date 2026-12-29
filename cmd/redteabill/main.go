@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/HomoLand/RedTeaBill/internal/api"
 	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/buildinfo"
 	"github.com/HomoLand/RedTeaBill/internal/collector"
 	"github.com/HomoLand/RedTeaBill/internal/collector/ai"
 	"github.com/HomoLand/RedTeaBill/internal/collector/aliyun"
@@ -67,9 +69,14 @@ func runHealthcheck(listenAddr string) int {
 
 func main() {
 	cfg := config.Load()
+	bi := buildinfo.Current()
 	for _, arg := range os.Args[1:] {
 		if arg == "--healthcheck" {
 			os.Exit(runHealthcheck(cfg.ListenAddr))
+		}
+		if arg == "--version" || arg == "-version" || arg == "-v" {
+			fmt.Println(bi.String())
+			os.Exit(0)
 		}
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: parseLogLevel(cfg.LogLevel)}))
@@ -170,7 +177,7 @@ func main() {
 	}
 
 	go func() {
-		slog.Info("RedTeaBill server listening", "addr", cfg.ListenAddr, "db", cfg.DBDriver, "data_dir", cfg.DataDir)
+		slog.Info("RedTeaBill server listening", "addr", cfg.ListenAddr, "db", cfg.DBDriver, "data_dir", cfg.DataDir, "version", bi.Version, "commit", bi.Commit)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("http server error", "err", err)
 			os.Exit(1)

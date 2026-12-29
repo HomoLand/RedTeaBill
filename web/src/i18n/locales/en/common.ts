@@ -161,6 +161,9 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
   'auth.ssoFailed': 'SSO sign-in failed. Please retry or check the identity provider configuration.',
   'auth.footerBrand': 'RedTeaBill',
 
+  // Footer
+  'footer.ariaLabel': 'Footer information',
+
   // Image Attachment Errors
   'image.readDataFailed': 'Failed to read image data',
   'image.readFileFailed': 'Failed to read image file',

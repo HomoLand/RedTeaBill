@@ -159,6 +159,9 @@ export const zhCommon = {
   'auth.ssoFailed': 'SSO 登录失败，请重试或联系管理员检查身份源配置。',
   'auth.footerBrand': 'RedTeaBill · 红茶账单',
 
+  // Footer
+  'footer.ariaLabel': '页脚信息',
+
   // Image Attachment Errors
   'image.readDataFailed': '读取图片数据失败',
   'image.readFileFailed': '读取图片文件失败',

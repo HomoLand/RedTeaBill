@@ -3,6 +3,7 @@ import { Info, CheckCircle2, AlertTriangle, XCircle, X } from 'lucide-react'
 import { api } from './lib/api'
 import { createTranslator, getNextLang, type Lang } from './i18n'
 import { Layout, PageKey, SettingsSection, InfraSection, BrandLogo } from './components/Layout'
+import type { AppInfo } from './components/AppFooter'
 import type { ToastFn } from './components/FluentUI'
 import { AuthPage } from './pages/AuthPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -42,6 +43,7 @@ interface AuthStatus {
   display_currency?: string
   accounting_currency?: string
   ai?: AICapabilities
+  app?: AppInfo
 }
 
 type ToastVariant = 'info' | 'success' | 'warning' | 'error'
@@ -255,7 +257,7 @@ export const App: React.FC = () => {
   }
 
   if (auth.setup_required) {
-    return <AuthPage mode="setup" lang={lang} onSuccess={loadAuth} />
+    return <AuthPage mode="setup" lang={lang} appInfo={auth.app} onSuccess={loadAuth} />
   }
 
   if (!auth.authenticated) {
@@ -266,6 +268,7 @@ export const App: React.FC = () => {
         ssoName={auth.sso_name}
         ssoError={auth.sso_error}
         lang={lang}
+        appInfo={auth.app}
         onSuccess={loadAuth}
       />
     )
@@ -289,6 +292,7 @@ export const App: React.FC = () => {
         onOpenAIAsk={() => setAiAskOpen(true)}
         onLogout={handleLogout}
         onToast={showToast}
+        appInfo={auth.app}
       >
         {page === 'dashboard' && (
           <DashboardPage lang={lang} refreshTick={refreshTick} onNavigate={handleNavigate} onToast={showToast} />

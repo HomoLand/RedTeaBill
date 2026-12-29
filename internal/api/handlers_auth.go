@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/buildinfo"
 	"github.com/HomoLand/RedTeaBill/internal/db"
 )
 
@@ -63,6 +64,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"base_currency":       baseCur,
 		"display_currency":    baseCur,
 		"accounting_currency": acctCur,
+		"app":                 buildinfo.Current(),
 	}
 	if aiCaps != nil {
 		resp["ai"] = aiCaps

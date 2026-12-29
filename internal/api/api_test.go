@@ -85,11 +85,36 @@ func newTestServer(t *testing.T) (*Server, http.Handler) {
 func TestAPIEndToEndFlow(t *testing.T) {
 	_, handler := newTestServer(t)
 
-	// 1. Health & OpenAPI
+	// 1. Health, Auth Status App Info & OpenAPI
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("healthz status=%d", w.Code)
+	}
+	var healthResp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &healthResp); err != nil || healthResp["version"] == "" {
+		t.Fatalf("healthz missing version: %s (err=%v)", w.Body.String(), err)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("auth/status failed: %d %s", w.Code, w.Body.String())
+	}
+	var statusResp struct {
+		App struct {
+			Version    string `json:"version"`
+			RepoURL    string `json:"repo_url"`
+			License    string `json:"license"`
+			LicenseURL string `json:"license_url"`
+			Copyright  string `json:"copyright"`
+		} `json:"app"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("decode auth/status failed: %v", err)
+	}
+	if statusResp.App.Version == "" || statusResp.App.RepoURL != "https://github.com/HomoLand/RedTeaBill" ||
+		statusResp.App.License != "MITNC-1.0" || statusResp.App.LicenseURL == "" || statusResp.App.Copyright == "" {
+		t.Fatalf("unexpected auth/status app metadata: %+v", statusResp.App)
 	}
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.yaml", nil))

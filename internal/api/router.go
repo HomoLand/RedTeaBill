@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
+	"github.com/HomoLand/RedTeaBill/internal/buildinfo"
 	"github.com/HomoLand/RedTeaBill/internal/metrics"
 	webembed "github.com/HomoLand/RedTeaBill/web"
 )
@@ -35,10 +36,15 @@ func (s *Server) NewRouter() http.Handler {
 	r.Use(securityHeaders)
 
 	loginLimiter := newIPRateLimiter(authRateLimitMax, authRateLimitWindow)
+	bi := buildinfo.Current()
 
 	// Health check (K8s liveness/readiness)
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": "1.0.0"})
+		payload := map[string]string{"status": "ok", "version": bi.Version}
+		if bi.Commit != "" {
+			payload["commit"] = bi.Commit
+		}
+		writeJSON(w, http.StatusOK, payload)
 	})
 
 	// Native system-level Prometheus /metrics endpoint (no tenant billing or PII data)
@@ -46,7 +52,7 @@ func (s *Server) NewRouter() http.Handler {
 	sysReg.MustRegister(collectors.NewGoCollector())
 	sysReg.MustRegister(metrics.NewSystemCollector(&metrics.SystemProvider{
 		Store:     s.Store,
-		Version:   "1.0.0",
+		Version:   bi.Version,
 		StartedAt: s.StartedAt,
 	}))
 	r.With(s.Auth.MetricsAuth).Handle("/metrics", promhttp.HandlerFor(sysReg, promhttp.HandlerOpts{}))

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { createTranslator, getNextLang, LOCALES, type Lang } from '../i18n'
 import type { ToastFn } from './FluentUI'
+import { AppFooter, type AppInfo } from './AppFooter'
 
 export type PageKey = 'dashboard' | 'subscriptions' | 'calendar' | 'infra' | 'settings'
 export type SettingsSection = 'billing' | 'sources' | 'alerts' | 'llm' | 'auth'
@@ -36,6 +37,7 @@ interface LayoutProps {
   onOpenAIAsk?: () => void
   onLogout: () => void
   onToast?: ToastFn
+  appInfo?: AppInfo
   children: React.ReactNode
 }
 
@@ -113,6 +115,7 @@ export const Layout: React.FC<LayoutProps> = ({
   onOpenAIAsk,
   onLogout,
   onToast,
+  appInfo,
   children,
 }) => {
   const [isNarrow, setIsNarrow] = useState(() =>
@@ -442,7 +445,10 @@ export const Layout: React.FC<LayoutProps> = ({
         </header>
 
         <main className="flex-1 overflow-y-auto overflow-x-hidden main-scroll px-2.5 py-2.5 sm:px-4 sm:py-4 lg:px-6 lg:py-5">
-          <div className="max-w-7xl mx-auto space-y-3.5 sm:space-y-4 min-w-0">{children}</div>
+          <div className="max-w-7xl mx-auto min-h-full flex flex-col min-w-0">
+            <div className="flex-1 space-y-3.5 sm:space-y-4 min-w-0">{children}</div>
+            <AppFooter lang={lang} appInfo={appInfo} />
+          </div>
         </main>
 
         {/* Mobile Bottom Navigation Bar */}

@@ -18,8 +18,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
+ARG APP_VERSION=dev
+ARG APP_COMMIT=
+ARG APP_BUILD_DATE=
 RUN GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} CGO_ENABLED=0 \
-    go build -trimpath -ldflags="-s -w" -o /out/redteabill ./cmd/redteabill \
+    go build -trimpath \
+    -ldflags="-s -w -X 'github.com/HomoLand/RedTeaBill/internal/buildinfo.Version=${APP_VERSION}' -X 'github.com/HomoLand/RedTeaBill/internal/buildinfo.Commit=${APP_COMMIT}' -X 'github.com/HomoLand/RedTeaBill/internal/buildinfo.BuildDate=${APP_BUILD_DATE}'" \
+    -o /out/redteabill ./cmd/redteabill \
     && go version -m /out/redteabill | grep -q "GOARCH=${TARGETARCH:-amd64}"
 
 # Stage 3: Prepare non-root writable directories for distroless
@@ -29,6 +34,7 @@ RUN mkdir -p /rootfs/data /rootfs/tmp && chown -R 65532:65532 /rootfs/data /root
 # Stage 4: Minimal nonroot runtime (Kubernetes restricted PSS compliant)
 FROM gcr.io/distroless/static-debian13:nonroot
 LABEL org.opencontainers.image.source="https://github.com/HomoLand/RedTeaBill"
+LABEL org.opencontainers.image.licenses="LicenseRef-MITNC-1.0"
 USER 65532:65532
 COPY --from=go-builder /out/redteabill /redteabill
 COPY --from=rootfs-prep --chown=65532:65532 /rootfs/data /data
