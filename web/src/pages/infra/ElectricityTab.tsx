@@ -1,5 +1,5 @@
 import React from 'react'
-import { RefreshCw, Plus, Zap, SlidersHorizontal, Receipt, Settings2 } from 'lucide-react'
+import { RefreshCw, Plus, Zap, Receipt, Settings2 } from 'lucide-react'
 import { FluentInfoBar, FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
@@ -82,8 +82,6 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
   const source = String(elec?.source || (elec?.kwh_30d > 0 ? 'live' : 'none'))
   const sourceBadge = (() => {
     switch (source) {
-      case 'live':
-        return { color: 'success' as const, label: t('infra.power.srcLive') }
       case 'cached':
         return { color: 'warning' as const, label: t('infra.power.srcCached') }
       case 'bill':
@@ -99,7 +97,7 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
           label: t('infra.power.srcFallback', { watts: staticWatts }),
         }
       default:
-        return { color: 'neutral' as const, label: t('infra.power.srcNone') }
+        return null
     }
   })()
 
@@ -142,15 +140,27 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
           </span>
         }
         action={
-          <button
-            type="button"
-            onClick={onSyncProm}
-            disabled={busy}
-            className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-            <span>{t('infra.power.syncProm')}</span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => onNavigate('settings', 'billing')}
+              title={t('infra.power.tariffSettings')}
+              aria-label={t('infra.power.tariffSettings')}
+              className="btn-secondary !h-8 !w-8 sm:!w-auto !min-h-0 !p-0 sm:!px-3 text-xs shrink-0 justify-center whitespace-nowrap"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t('infra.power.tariffSettings')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onSyncProm}
+              disabled={busy}
+              className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs shrink-0 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+              <span>{t('infra.power.syncProm')}</span>
+            </button>
+          </>
         }
       >
         <div className="space-y-4">
@@ -183,44 +193,28 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
               message={staleMessage}
             />
           )}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+          {(tariffSummary || isAnnualTiered || sourceBadge) && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 text-xs">
               {tariffSummary && (
-                <FluentBadge appearance="tint" color="brand" className="h-7 px-2.5 text-[11px] tabular-nums">
+                <FluentBadge appearance="tint" color="brand" className="h-6 px-2 text-[11px] tabular-nums">
                   {tariffSummary}
                 </FluentBadge>
               )}
               {isAnnualTiered && (
-                <FluentBadge appearance="tint" color="warning" className="h-7 px-2.5 text-[11px] tabular-nums">
+                <FluentBadge appearance="tint" color="warning" className="h-6 px-2 text-[11px] tabular-nums">
                   {t('infra.power.priorYtdBadge', {
                     kwh: Number(elec?.prior_ytd_kwh || 0).toFixed(0),
                     src: priorYtdSourceLabel,
                   })}
                 </FluentBadge>
               )}
-              <FluentBadge appearance="tint" color={sourceBadge.color} className="h-7 px-2.5 text-[11px] tabular-nums">
-                {sourceBadge.label}
-              </FluentBadge>
+              {sourceBadge && (
+                <FluentBadge appearance="tint" color={sourceBadge.color} className="h-6 px-2 text-[11px] tabular-nums">
+                  {sourceBadge.label}
+                </FluentBadge>
+              )}
             </div>
-            <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 shrink-0 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={() => onNavigate('settings', 'sources')}
-                className="btn-secondary !h-7 !min-h-0 !py-0 px-2.5 text-[11px] justify-center whitespace-nowrap rounded-md"
-              >
-                <Settings2 className="w-3.5 h-3.5" />
-                <span>{t('infra.power.collection')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('settings', 'billing')}
-                className="btn-secondary !h-7 !min-h-0 !py-0 px-2.5 text-[11px] justify-center whitespace-nowrap rounded-md"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>{t('infra.power.tariffSettings')}</span>
-              </button>
-            </div>
-          </div>
+          )}
           <div className="grid grid-cols-2 gap-2.5 sm:gap-4 items-stretch">
             <div className="rounded-lg bg-[var(--surface-2)] border border-[var(--border)] p-3 sm:p-3.5 min-w-0 flex flex-col justify-between">
               <div className="text-[11px] sm:text-xs text-[var(--text-muted)] truncate">

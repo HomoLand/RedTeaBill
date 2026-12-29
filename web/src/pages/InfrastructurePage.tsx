@@ -234,7 +234,6 @@ export const InfrastructurePage: React.FC<{
               lang={lang}
               vpsList={vpsList}
               providerMap={providerMap}
-              trafficSource={data?.traffic_source}
               busy={busy}
               onSync={() => syncScope('vps')}
               onNavigate={onNavigate}

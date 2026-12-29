@@ -5,6 +5,7 @@ import {
   RefreshCw,
   ChevronDown,
   ChevronUp,
+  ChevronRight,
 } from 'lucide-react'
 import { fmtMoney } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
@@ -47,17 +48,20 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
 
   if (expiring.length === 0 && highTrafficVps <= 0) return null
 
-  const hasUrgent = expiring.some((item) => item.days_until <= 7)
+  const urgentCount = expiring.filter((item) => item.days_until <= 7).length
+  const hasUrgent = urgentCount > 0
   const visibleExpiring = showAllExpiring ? expiring : expiring.slice(0, 3)
 
   const bannerTitle = (() => {
     const parts: string[] = []
     if (expiring.length > 0) {
       parts.push(
-        t('dashboard.attention.expiring', {
-          count: expiring.length,
-          urgent: hasUrgent ? t('dashboard.attention.urgentSuffix') : '',
-        }),
+        urgentCount > 0
+          ? t('dashboard.attention.expiringUrgent', {
+              count: expiring.length,
+              urgent: urgentCount,
+            })
+          : t('dashboard.attention.expiring', { count: expiring.length }),
       )
     }
     if (highTrafficVps > 0 && expiring.length === 0) {
@@ -79,16 +83,14 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
       intent={hasUrgent || highTrafficVps > 0 ? 'error' : 'warning'}
       title={bannerTitle}
       action={
-        <div
-          className={`flex items-center gap-2 w-full sm:w-auto ${
-            hasBothActions ? 'justify-between sm:justify-end' : 'justify-end'
-          }`}
-        >
+        <div className="flex items-center gap-2 shrink-0">
           {highTrafficVps > 0 && (
             <button
               type="button"
               onClick={() => onNavigate('infra', 'vps')}
-              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/30 hover:bg-red-500/25 transition-colors cursor-pointer whitespace-nowrap tabular-nums shrink-0"
+              className={`${
+                expiring.length > 0 ? 'hidden sm:inline-flex' : 'inline-flex'
+              } items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/30 hover:bg-red-500/25 transition-colors cursor-pointer whitespace-nowrap tabular-nums shrink-0`}
             >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>{t('dashboard.attention.highTrafficBtn', { count: highTrafficVps })}</span>
@@ -109,6 +111,19 @@ export const AttentionBanner: React.FC<AttentionBannerProps> = ({
       message={
         expiring.length > 0 ? (
           <div className="space-y-1.5">
+            {hasBothActions && (
+              <button
+                type="button"
+                onClick={() => onNavigate('infra', 'vps')}
+                className="sm:hidden w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-500/12 text-red-700 dark:text-red-300 border border-red-500/30 hover:bg-red-500/20 transition-colors cursor-pointer tabular-nums"
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{t('dashboard.attention.highTrafficBtn', { count: highTrafficVps })}</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-80" />
+              </button>
+            )}
             <div className={`grid ${gridColsClass} gap-2`}>
               {visibleExpiring.map((item) => {
                 const urgent = item.days_until <= 7

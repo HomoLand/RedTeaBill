@@ -51,9 +51,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.vps.dirTx': 'Outbound',
   'infra.vps.dirRx': 'Inbound',
   'infra.vps.dirMax': 'Max',
-  'infra.vps.strategyPromOnly': 'Prometheus Only',
-  'infra.vps.strategyProviderOnly': 'Provider / Panel Only',
-  'infra.vps.strategyProviderFirst': 'Provider / Panel First',
   'infra.vps.title': 'VPS Traffic & Resources',
   'infra.vps.collection': 'Collection',
   'infra.vps.syncBtn': 'Sync Now',
@@ -93,12 +90,10 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.power.priorSrcBills': 'YTD bills',
   'infra.power.priorSrcMixed': 'Baseline + bills',
   'infra.power.priorSrcNone': 'Starting from 0',
-  'infra.power.srcLive': 'Prometheus Live',
   'infra.power.srcCached': 'Cached Last-Known-Good',
   'infra.power.srcBill': 'Current-Month Bills',
   'infra.power.srcStatic': 'Static · {watts} W',
   'infra.power.srcFallback': 'Fallback · {watts} W',
-  'infra.power.srcNone': 'No Data',
   'infra.power.staleQueryErrCached':
     'Last query failed{err}; holding valid reading from {time}.',
   'infra.power.staleQueryErrFallback':
@@ -115,7 +110,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.power.pendingFirstSync': 'pending',
   'infra.power.disabledSubtitle':
     'Falls back to recorded current-month bills when Prometheus is disabled.',
-  'infra.power.collection': 'Collection',
   'infra.power.tariffSettings': 'Tariff Settings',
   'infra.power.syncProm': 'Sync Prometheus',
   'infra.power.promDisabledTitle': 'External Prometheus Disabled',

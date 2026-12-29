@@ -116,7 +116,6 @@ export const SourcesTab: React.FC<{
   const [expandedErr, setExpandedErr] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const [showVaultNotice, setShowVaultNotice] = useState(true)
   const [srcCatFilter, setSrcCatFilter] = useState<'all' | 'cloud' | 'vps_panel' | 'edge' | 'ai'>('all')
 
   // Wizard modal state
@@ -529,14 +528,12 @@ export const SourcesTab: React.FC<{
         }
         bodyClassName="space-y-3.5 text-xs"
       >
-        {showVaultNotice && (
-          <FluentInfoBar
-            intent="info"
-            title={t('settings.sources.vaultTitle')}
-            message={t('settings.sources.vaultMsg')}
-            onDismiss={() => setShowVaultNotice(false)}
-          />
-        )}
+        <FluentInfoBar
+          intent="info"
+          title={t('settings.sources.vaultTitle')}
+          message={t('settings.sources.vaultMsg')}
+          persistDismissKey="sources_vault_notice"
+        />
 
         {!loading && sources.length > 0 && (
           <SegmentedControl

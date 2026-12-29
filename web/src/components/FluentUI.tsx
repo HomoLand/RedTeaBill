@@ -492,6 +492,7 @@ export interface FluentInfoBarProps {
   message?: React.ReactNode
   action?: React.ReactNode
   onDismiss?: () => void
+  persistDismissKey?: string
   className?: string
 }
 
@@ -535,36 +536,55 @@ export const FluentInfoBar: React.FC<FluentInfoBarProps> = ({
   message,
   action,
   onDismiss,
+  persistDismissKey,
   className = '',
 }) => {
   const { container, iconColor, Icon } = infoBarStyles[intent]
+  const storageKey = persistDismissKey ? `rtb_notice_dismissed:${persistDismissKey}` : ''
+  const [dismissed, setDismissed] = useState<boolean>(() => {
+    if (!storageKey) return false
+    try {
+      return localStorage.getItem(storageKey) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  if (dismissed) return null
+
+  const canDismiss = Boolean(onDismiss || persistDismissKey)
+  const handleDismiss = () => {
+    if (storageKey) {
+      try {
+        localStorage.setItem(storageKey, '1')
+      } catch {
+        // ignore storage errors
+      }
+      setDismissed(true)
+    }
+    onDismiss?.()
+  }
 
   return (
     <div
       role={intent === 'error' ? 'alert' : 'status'}
       className={`rounded-lg border px-3 py-2 sm:px-3.5 sm:py-2.5 text-[13px] backdrop-blur-md ${container} ${className}`}
     >
-      {/* Top header row: icon + title + action + dismiss on one aligned midline, wraps cleanly on narrow mobile */}
-      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-2 min-w-[140px] flex-1">
+      {/* Top header row: icon + title + action + dismiss on one aligned midline */}
+      <div className="flex items-center justify-between gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <Icon className={`w-4 h-4 shrink-0 ${iconColor}`} />
-          <div className="font-semibold text-xs sm:text-[13px] leading-snug text-[var(--text)] min-w-0">
+          <div className="font-semibold text-xs sm:text-[13px] leading-snug text-[var(--text)] min-w-0 truncate sm:whitespace-normal">
             {title}
           </div>
         </div>
-        {(action || onDismiss) && (
-          <div
-            className={`flex items-center gap-1.5 sm:gap-2 ${
-              action
-                ? 'w-full sm:w-auto sm:shrink-0 justify-between sm:justify-end'
-                : 'shrink-0 ml-auto'
-            }`}
-          >
+        {(action || canDismiss) && (
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
             {action}
-            {onDismiss && (
+            {canDismiss && (
               <button
                 type="button"
-                onClick={onDismiss}
+                onClick={handleDismiss}
                 aria-label="Dismiss"
                 className="p-1 -mr-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer shrink-0"
               >

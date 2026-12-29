@@ -93,6 +93,28 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
         </button>
       </div>
 
+      {/* Option B: Full-width clickable electricity summary strip */}
+      <button
+        type="button"
+        onClick={() => onNavigate('infra', 'power')}
+        title={powerTitle}
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-xs"
+      >
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+          <span className="font-medium text-[var(--text)] whitespace-nowrap">{t('tabPower')}</span>
+          <span className="text-[var(--text-muted)] tabular-nums truncate">
+            · {Number(electricityKWh || 0).toFixed(0)} kWh
+          </span>
+        </span>
+        <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
+          <span className="font-semibold text-[var(--text)]">
+            {fmtMoney(electricityCost, currency, lang)}
+          </span>
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        </span>
+      </button>
+
       {visible.length === 0 ? (
         <EmptyState
           icon={Server}
@@ -249,28 +271,6 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
           })}
         </div>
       )}
-
-      {/* Option B: Full-width clickable electricity summary strip */}
-      <button
-        type="button"
-        onClick={() => onNavigate('infra', 'power')}
-        title={powerTitle}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-xs"
-      >
-        <span className="inline-flex items-center gap-2 min-w-0">
-          <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-          <span className="font-medium text-[var(--text)] whitespace-nowrap">{t('tabPower')}</span>
-          <span className="text-[var(--text-muted)] tabular-nums truncate">
-            · {Number(electricityKWh || 0).toFixed(0)} kWh
-          </span>
-        </span>
-        <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
-          <span className="font-semibold text-[var(--text)]">
-            {fmtMoney(electricityCost, currency, lang)}
-          </span>
-          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-        </span>
-      </button>
     </div>
   )
 }

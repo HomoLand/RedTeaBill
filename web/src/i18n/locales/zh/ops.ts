@@ -49,9 +49,6 @@ export const zhOps = {
   'infra.vps.dirTx': '出站',
   'infra.vps.dirRx': '入站',
   'infra.vps.dirMax': '单边最大值',
-  'infra.vps.strategyPromOnly': '仅 Prometheus',
-  'infra.vps.strategyProviderOnly': '仅云厂 / 面板 API',
-  'infra.vps.strategyProviderFirst': '云厂 / 面板 API 优先',
   'infra.vps.title': 'VPS 流量与资源',
   'infra.vps.collection': '采集设置',
   'infra.vps.syncBtn': '立即同步',
@@ -91,12 +88,10 @@ export const zhOps = {
   'infra.power.priorSrcBills': '本年账单累计',
   'infra.power.priorSrcMixed': '基准 + 账单',
   'infra.power.priorSrcNone': '从 0 起算',
-  'infra.power.srcLive': 'Prometheus 实时',
   'infra.power.srcCached': '沿用上次有效读数',
   'infra.power.srcBill': '来自当月实付账单',
   'infra.power.srcStatic': '静态功耗估算 · {watts} W',
   'infra.power.srcFallback': '保底功耗估算 · {watts} W',
-  'infra.power.srcNone': '暂无数据',
   'infra.power.staleQueryErrCached':
     '最近一次查询失败{err}，已沿用 {time} 的有效读数。',
   'infra.power.staleQueryErrFallback':
@@ -113,7 +108,6 @@ export const zhOps = {
   'infra.power.pendingFirstSync': '等待首次同步',
   'infra.power.disabledSubtitle':
     '未启用外部 Prometheus 时自动回退至当月已录入账单统计。',
-  'infra.power.collection': '采集设置',
   'infra.power.tariffSettings': '电价设置',
   'infra.power.syncProm': '同步 Prometheus',
   'infra.power.promDisabledTitle': '未启用外部 Prometheus',

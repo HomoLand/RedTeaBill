@@ -28,11 +28,11 @@ export const zhDashboard = {
   'dashboard.kpiBalanceSub': '云 {cloud} · 模型 {ai} · MTD {mtd}',
 
   // AttentionBanner
-  'dashboard.attention.expiring': '30 天内有 {count} 项即将到期{urgent}',
-  'dashboard.attention.urgentSuffix': '，含 7 天内紧急项',
+  'dashboard.attention.expiring': '{count} 项即将到期',
+  'dashboard.attention.expiringUrgent': '{count} 项即将到期，{urgent} 项紧急',
   'dashboard.attention.highTrafficTitle': '{count} 台 VPS 月流量已达 ≥85%',
   'dashboard.attention.highTrafficBtn': '{count} 台 VPS 流量 ≥85%',
-  'dashboard.attention.calendarLink': '续费日历 →',
+  'dashboard.attention.calendarLink': '续费日历',
   'dashboard.attention.renew': '立即续费',
   'dashboard.attention.collapse': '收起',
   'dashboard.attention.showMore': '展开其余 {count} 项',

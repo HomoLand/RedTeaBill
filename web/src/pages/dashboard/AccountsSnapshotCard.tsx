@@ -134,6 +134,33 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
         </button>
       </div>
 
+      {/* Option B: Full-width clickable domains summary strip */}
+      <button
+        type="button"
+        onClick={() => onNavigate('infra', 'domains')}
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-xs"
+      >
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <Globe className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+          <span className="font-medium text-[var(--text)] whitespace-nowrap">
+            {t('dashboard.accounts.domainsLabel')}
+          </span>
+          {expiringDomainsCount > 0 && (
+            <FluentBadge
+              color="warning"
+              appearance="tint"
+              className="!h-5 !py-0 !px-1.5 !text-[10px] tabular-nums shrink-0"
+            >
+              {t('dashboard.accounts.domainsExpiring', { count: expiringDomainsCount })}
+            </FluentBadge>
+          )}
+        </span>
+        <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
+          <span className="font-semibold text-[var(--text)]">{domainsCount}</span>
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        </span>
+      </button>
+
       {unifiedAccounts.length === 0 ? (
         <EmptyState
           icon={accountFilter === 'ai' ? Cpu : Cloud}
@@ -336,33 +363,6 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
           })}
         </div>
       )}
-
-      {/* Option B: Full-width clickable domains summary strip */}
-      <button
-        type="button"
-        onClick={() => onNavigate('infra', 'domains')}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-xs"
-      >
-        <span className="inline-flex items-center gap-2 min-w-0">
-          <Globe className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-          <span className="font-medium text-[var(--text)] whitespace-nowrap">
-            {t('dashboard.accounts.domainsLabel')}
-          </span>
-          {expiringDomainsCount > 0 && (
-            <FluentBadge
-              color="warning"
-              appearance="tint"
-              className="!h-5 !py-0 !px-1.5 !text-[10px] tabular-nums shrink-0"
-            >
-              {t('dashboard.accounts.domainsExpiring', { count: expiringDomainsCount })}
-            </FluentBadge>
-          )}
-        </span>
-        <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
-          <span className="font-semibold text-[var(--text)]">{domainsCount}</span>
-          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-        </span>
-      </button>
     </div>
   )
 }

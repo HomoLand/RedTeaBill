@@ -134,33 +134,16 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
     insightsSchedule === 'daily' ||
     insightsSchedule === 'weekly' ||
     insightsSchedule === 'monthly'
+  const scheduleLabel = hasScheduleBadge
+    ? t(
+        insightsSchedule === 'daily'
+          ? 'dashboard.insights.autoDaily'
+          : insightsSchedule === 'weekly'
+            ? 'dashboard.insights.autoWeekly'
+            : 'dashboard.insights.autoMonthly'
+      )
+    : ''
   const hasSavingBadge = Boolean(report && report.potential_monthly_saving > 0)
-  const hasBadges = hasScheduleBadge || Boolean(report)
-
-  const leftBadges = (
-    <>
-      {hasScheduleBadge && (
-        <FluentBadge color="neutral" appearance="tint" className="!h-6 !py-0 !px-2 !text-[10.5px] shrink-0">
-          {t(
-            insightsSchedule === 'daily'
-              ? 'dashboard.insights.autoDaily'
-              : insightsSchedule === 'weekly'
-                ? 'dashboard.insights.autoWeekly'
-                : 'dashboard.insights.autoMonthly'
-          )}
-        </FluentBadge>
-      )}
-      {report && (
-        <FluentBadge
-          color={scoreColor(report.health_score)}
-          appearance="tint"
-          className="!h-6 !py-0 !px-2 tabular-nums !text-[10.5px] shrink-0"
-        >
-          {t('dashboard.insights.scoreBadge', { score: report.health_score })}
-        </FluentBadge>
-      )}
-    </>
-  )
 
   const savingBadge = hasSavingBadge && report ? (
     <FluentBadge color="success" appearance="tint" className="!h-6 !py-0 !px-2 tabular-nums !text-[10.5px] shrink-0">
@@ -172,45 +155,6 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
       </span>
     </FluentBadge>
   ) : null
-
-  const actionButtons = (
-    <>
-      {report && (
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="btn-subtle !h-8 !py-0 !px-2 text-xs inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-        >
-          {expanded ? (
-            <>
-              <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('dashboard.insights.collapse')}</span>
-            </>
-          ) : (
-            <>
-              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('dashboard.insights.expand')}</span>
-            </>
-          )}
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={runAnalysis}
-        disabled={analyzing}
-        className="btn-primary !h-8 !min-h-0 !py-0 !px-2.5 text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-      >
-        <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${analyzing ? 'animate-spin' : ''}`} />
-        <span>
-          {analyzing
-            ? t('dashboard.insights.analyzing')
-            : report
-              ? t('dashboard.insights.rerunBtn')
-              : t('dashboard.insights.analyzeBtn')}
-        </span>
-      </button>
-    </>
-  )
 
   const highlights = Array.isArray(report?.highlights) ? report.highlights : []
   const highlightsGridClass =
@@ -227,39 +171,39 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
 
   return (
     <div className="card p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
-      <div className="pb-3 border-b border-[var(--border)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
-        {/* Row 1: [icon] Title + primary action (always non-wrapping) */}
-        <div className="flex items-center justify-between gap-2 min-w-0 lg:flex-1">
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
-            <Sparkles className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
-            <h3 className="text-sm font-semibold whitespace-nowrap truncate">
-              {t('dashboard.insights.title')}
-            </h3>
-          </div>
-
-          {hasBadges && (
-            <div className="hidden lg:flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
-              {leftBadges}
-              {savingBadge}
-            </div>
+      <div className="pb-3 border-b border-[var(--border)] flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <Sparkles className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
+          <h3 className="text-sm font-semibold whitespace-nowrap truncate">
+            {t('dashboard.insights.title')}
+          </h3>
+          {report && (
+            <FluentBadge
+              color={scoreColor(report.health_score)}
+              appearance="tint"
+              className="!h-6 !py-0 !px-2 tabular-nums !text-[10.5px] shrink-0"
+            >
+              {t('dashboard.insights.scoreBadge', { score: report.health_score })}
+            </FluentBadge>
           )}
-
-          <div className="flex lg:hidden items-center gap-1.5 shrink-0">
-            {actionButtons}
-          </div>
+          {savingBadge && <span className="hidden sm:inline-flex shrink-0">{savingBadge}</span>}
         </div>
 
-        {/* Row 2 (mobile/tablet): uniform-height bilaterally anchored badge strip */}
-        {hasBadges && (
-          <div className="flex lg:hidden flex-wrap items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1.5">{leftBadges}</div>
-            {savingBadge}
-          </div>
-        )}
-
-        <div className="hidden lg:flex items-center gap-1.5 shrink-0">
-          {actionButtons}
-        </div>
+        <button
+          type="button"
+          onClick={runAnalysis}
+          disabled={analyzing}
+          className="btn-primary !h-8 !min-h-0 !py-0 !px-2.5 text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${analyzing ? 'animate-spin' : ''}`} />
+          <span>
+            {analyzing
+              ? t('dashboard.insights.analyzing')
+              : report
+                ? t('dashboard.insights.rerunBtn')
+                : t('dashboard.insights.analyzeBtn')}
+          </span>
+        </button>
       </div>
 
       {!report ? (
@@ -268,16 +212,47 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
         </p>
       ) : (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
-            <p className="text-[var(--text-secondary)] leading-relaxed flex-1 min-w-[160px] break-words">
-              {report.summary}
-            </p>
-            <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0">
-              {t('dashboard.insights.meta', {
-                model: report.model,
-                time: fmtDateTime(report.generated_at),
-              })}
-            </span>
+          <p className="text-xs text-[var(--text-secondary)] leading-relaxed break-words">
+            {report.summary}
+          </p>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]/60">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-[11px] text-[var(--text-muted)] tabular-nums">
+              {scheduleLabel && (
+                <>
+                  <span>{scheduleLabel}</span>
+                  <span>·</span>
+                </>
+              )}
+              <span>
+                {t('dashboard.insights.meta', {
+                  model: report.model,
+                  time: fmtDateTime(report.generated_at),
+                })}
+              </span>
+              {savingBadge && <span className="sm:hidden inline-flex shrink-0">{savingBadge}</span>}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="btn-subtle !h-7 !py-0 !px-2 text-xs text-[var(--accent)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              {expanded ? (
+                <>
+                  <span>{t('dashboard.insights.collapse')}</span>
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                </>
+              ) : (
+                <>
+                  <span>
+                    {t('dashboard.insights.expand')}
+                    {recs.length > 0 ? ` (${recs.length})` : ''}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                </>
+              )}
+            </button>
           </div>
 
           {expanded && (

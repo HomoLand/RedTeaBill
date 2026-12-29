@@ -30,11 +30,11 @@ export const enDashboard: Record<keyof typeof zhDashboard, string> = {
   'dashboard.kpiBalanceSub': 'Cloud {cloud} · AI {ai} · MTD {mtd}',
 
   // AttentionBanner
-  'dashboard.attention.expiring': '{count} expiring in 30d{urgent}',
-  'dashboard.attention.urgentSuffix': ', incl. ≤7d urgent',
+  'dashboard.attention.expiring': '{count} due soon',
+  'dashboard.attention.expiringUrgent': '{count} due soon, {urgent} urgent',
   'dashboard.attention.highTrafficTitle': '{count} VPS traffic ≥85%',
   'dashboard.attention.highTrafficBtn': '{count} VPS ≥85%',
-  'dashboard.attention.calendarLink': 'Calendar →',
+  'dashboard.attention.calendarLink': 'Calendar',
   'dashboard.attention.renew': 'Renew',
   'dashboard.attention.collapse': 'Collapse',
   'dashboard.attention.showMore': 'Show {count} more',

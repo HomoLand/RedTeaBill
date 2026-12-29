@@ -1,5 +1,5 @@
 import React from 'react'
-import { Server, RefreshCw, AlertTriangle, Settings2, ChevronRight } from 'lucide-react'
+import { Server, RefreshCw, AlertTriangle, Settings2 } from 'lucide-react'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
@@ -16,7 +16,6 @@ interface VPSTrafficTabProps {
   lang: Lang
   vpsList: any[]
   providerMap?: Record<string, ProviderMetaInfo>
-  trafficSource?: any
   busy: boolean
   onSync: () => void
   onNavigate: (p: PageKey, subTab?: SettingsSection) => void
@@ -26,13 +25,11 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
   lang,
   vpsList,
   providerMap,
-  trafficSource,
   busy,
   onSync,
   onNavigate,
 }) => {
   const { t } = createTranslator(lang)
-  const strategyMode = String(trafficSource?.mode || 'provider_first')
 
   const localizeTrafficDirection = (mode: string): string => {
     const m = String(mode || '').toLowerCase()
@@ -43,28 +40,10 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
     return ''
   }
 
-  const strategyLabel =
-    strategyMode === 'prometheus_only'
-      ? t('infra.vps.strategyPromOnly')
-      : strategyMode === 'provider_only'
-        ? t('infra.vps.strategyProviderOnly')
-        : t('infra.vps.strategyProviderFirst')
-
   return (
     <SectionCard
       icon={Server}
-      title={
-        <span className="inline-flex items-center gap-2 min-w-0 max-w-full">
-          <span className="truncate">{t('infra.vps.title')}</span>
-          <FluentBadge
-            appearance="tint"
-            color="brand"
-            className="hidden sm:inline-flex text-[10.5px] shrink-0"
-          >
-            {strategyLabel}
-          </FluentBadge>
-        </span>
-      }
+      title={t('infra.vps.title')}
       action={
         <>
           <button
@@ -89,21 +68,6 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
         </>
       }
     >
-      {vpsList.length > 0 && (
-        <button
-          type="button"
-          onClick={() => onNavigate('settings', 'sources')}
-          className="sm:hidden w-full h-7 px-2.5 mb-3 rounded-md border border-[var(--border)] bg-[var(--surface-2)]/45 hover:bg-[var(--surface-hover)] flex items-center justify-between gap-2 text-[11px] transition-colors cursor-pointer"
-        >
-          <span className="font-medium text-[var(--accent-text)] truncate min-w-0">
-            {strategyLabel}
-          </span>
-          <span className="inline-flex items-center gap-0.5 text-[var(--text-muted)] shrink-0 whitespace-nowrap">
-            <span>{t('infra.vps.collection')}</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </span>
-        </button>
-      )}
       {vpsList.length === 0 ? (
         <EmptyState
           icon={Server}
