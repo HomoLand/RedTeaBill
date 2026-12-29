@@ -260,7 +260,7 @@ func spaHandler(dist fs.FS) http.HandlerFunc {
 			return
 		}
 		cleanPath := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-		if cleanPath == "" || cleanPath == "." {
+		if cleanPath == "" || cleanPath == "." || cleanPath == "index.html" {
 			serveIndexHTML(w, dist)
 			return
 		}
@@ -275,6 +275,16 @@ func spaHandler(dist fs.FS) http.HandlerFunc {
 			serveIndexHTML(w, dist)
 			return
 		}
+		switch {
+		case cleanPath == "sw.js":
+			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+		case cleanPath == "manifest.webmanifest":
+			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+		case strings.HasPrefix(cleanPath, "assets/"):
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		fileServer.ServeHTTP(w, r)
 	}
 }
@@ -288,6 +298,7 @@ func serveIndexHTML(w http.ResponseWriter, dist fs.FS) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }

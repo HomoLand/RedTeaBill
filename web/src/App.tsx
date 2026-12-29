@@ -116,6 +116,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
     localStorage.setItem('rtb_theme', dark ? 'dark' : 'light')
+    const meta = document.querySelector('meta[name="theme-color"]')
+    if (meta) {
+      meta.setAttribute('content', dark ? '#1f1f1f' : '#f3f3f3')
+    }
   }, [dark])
 
   useEffect(() => {
@@ -354,7 +358,7 @@ export const App: React.FC = () => {
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-[60] flex flex-col gap-2 w-[min(360px,calc(100vw-2.5rem))] pointer-events-none"
+          className="fixed top-16 left-1/2 -translate-x-1/2 md:top-auto md:left-auto md:translate-x-0 md:bottom-5 md:right-5 z-[60] flex flex-col gap-2 w-[min(360px,calc(100vw-1.5rem))] md:w-[min(360px,calc(100vw-2.5rem))] pointer-events-none"
         >
           {toasts.map((item) => {
             const { accentBar, iconClass, borderClass, Icon } = toastStyles[item.variant]

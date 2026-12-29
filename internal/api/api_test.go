@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
@@ -5780,3 +5781,39 @@ func TestEnrichedLLMContextsAndElectricityTiers(t *testing.T) {
 }
 
 func floatPtr(v float64) *float64 { return &v }
+
+func TestSPAHandlerPWAHeaders(t *testing.T) {
+	mockFS := fstest.MapFS{
+		"index.html":           {Data: []byte("<html></html>")},
+		"sw.js":                {Data: []byte("self.addEventListener('fetch',()=>{})")},
+		"manifest.webmanifest": {Data: []byte(`{"name":"RedTeaBill"}`)},
+		"assets/app-123.js":    {Data: []byte("console.log(1)")},
+	}
+	h := spaHandler(mockFS)
+
+	cases := []struct {
+		path   string
+		wantCT string
+		wantCC string
+	}{
+		{"/", "text/html", "no-cache"},
+		{"/index.html", "", "no-cache"},
+		{"/sw.js", "application/javascript", "no-cache"},
+		{"/manifest.webmanifest", "application/manifest+json", "no-cache"},
+		{"/assets/app-123.js", "", "immutable"},
+		{"/unknown-route", "text/html", "no-cache"},
+	}
+	for _, tc := range cases {
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rw.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d", tc.path, rw.Code)
+		}
+		if tc.wantCT != "" && !strings.Contains(rw.Header().Get("Content-Type"), tc.wantCT) {
+			t.Fatalf("%s: expected Content-Type containing %q, got %q", tc.path, tc.wantCT, rw.Header().Get("Content-Type"))
+		}
+		if tc.wantCC != "" && !strings.Contains(rw.Header().Get("Cache-Control"), tc.wantCC) {
+			t.Fatalf("%s: expected Cache-Control containing %q, got %q", tc.path, tc.wantCC, rw.Header().Get("Cache-Control"))
+		}
+	}
+}
