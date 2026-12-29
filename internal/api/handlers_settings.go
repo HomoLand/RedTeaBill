@@ -811,6 +811,19 @@ func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	req.TelegramChannelID = strings.TrimSpace(req.TelegramChannelID)
+	req.TelegramAllowedChatIDs = strings.TrimSpace(req.TelegramAllowedChatIDs)
+	if req.TelegramChannelID != "" {
+		ch, err := s.Store.GetNotificationChannel(ctx, uid, req.TelegramChannelID)
+		if err != nil {
+			writeInternalError(w, "get telegram channel failed", err)
+			return
+		}
+		if ch == nil || !strings.EqualFold(ch.Type, "telegram") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid telegram_channel_id"})
+			return
+		}
+	}
 	if req.InsightsScopes == nil {
 		def := llm.DefaultInsightsScopes()
 		req.InsightsScopes = &def
@@ -876,6 +889,9 @@ func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request)
 	}
 	s.clearInsightsRetryBackoff(uid)
 	s.clearDigestRetryBackoff(uid)
+	if !s.DemoMode && s.bgCtx != nil {
+		s.reconcileTelegramBots(s.bgCtx)
+	}
 	s.handleGetLLMSettings(w, r)
 }
 

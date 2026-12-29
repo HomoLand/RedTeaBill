@@ -5,7 +5,13 @@ import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api, safeJsonParse } from '../../lib/api'
 import { formatProviderBadge, type ProviderMetaInfo } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
-import type { AISourceOption, LLMInsightsScopes, LLMSettings, NotifyFn } from './types'
+import type {
+  AISourceOption,
+  LLMInsightsScopes,
+  LLMSettings,
+  NotifyFn,
+  TelegramChannelOption,
+} from './types'
 
 const DEFAULT_INSIGHTS_SCOPES: LLMInsightsScopes = {
   subscriptions: true,
@@ -40,7 +46,9 @@ interface LLMTabProps {
   llmCfg: LLMSettings
   setLlmCfg: React.Dispatch<React.SetStateAction<LLMSettings>>
   aiSources: AISourceOption[]
+  telegramChannels?: TelegramChannelOption[]
   providerMap?: Record<string, ProviderMetaInfo>
+  onGoAlerts?: () => void
   onChanged?: () => void
   notify: NotifyFn
 }
@@ -50,7 +58,9 @@ export const LLMTab: React.FC<LLMTabProps> = ({
   llmCfg,
   setLlmCfg,
   aiSources,
+  telegramChannels = [],
   providerMap,
+  onGoAlerts,
   onChanged,
   notify,
 }) => {
@@ -148,6 +158,9 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           promql_assist_enabled: llmCfg.promql_assist_enabled !== false,
           qa_enabled: llmCfg.qa_enabled !== false,
           alert_attribution_enabled: llmCfg.alert_attribution_enabled !== false,
+          telegram_bot_enabled: !!llmCfg.telegram_bot_enabled,
+          telegram_channel_id: String(llmCfg.telegram_channel_id || '').trim(),
+          telegram_allowed_chat_ids: String(llmCfg.telegram_allowed_chat_ids || '').trim(),
         }),
       })
       setLlmCfg(res)
@@ -503,6 +516,70 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               label={t('settings.llm.alertAttrLabel')}
               description={t('settings.llm.alertAttrDesc')}
             />
+          </div>
+          <div className="px-4 py-3 space-y-2.5">
+            <FluentToggle
+              id="llm-tg-bot-enabled"
+              checked={!!llmCfg.telegram_bot_enabled}
+              onChange={(checked) =>
+                setLlmCfg({ ...llmCfg, telegram_bot_enabled: checked })
+              }
+              label={t('settings.llm.tgBotLabel')}
+              description={t('settings.llm.tgBotDesc')}
+            />
+            {!!llmCfg.telegram_bot_enabled && (
+              <div className="pt-1 sm:pl-[50px] space-y-2.5">
+                {telegramChannels.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-[11.5px] text-amber-700 dark:text-amber-300">
+                    <span>{t('settings.llm.tgBotNoChannel')}</span>
+                    {onGoAlerts && (
+                      <button
+                        type="button"
+                        onClick={onGoAlerts}
+                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] shrink-0"
+                      >
+                        {t('settings.llm.tgBotGoAlerts')}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <FormField label={t('settings.llm.tgBotChannel')}>
+                      <FluentSelect
+                        size="sm"
+                        value={llmCfg.telegram_channel_id || 'auto'}
+                        onChange={(val) =>
+                          setLlmCfg({
+                            ...llmCfg,
+                            telegram_channel_id: val === 'auto' ? '' : val,
+                          })
+                        }
+                        options={[
+                          { value: 'auto', label: t('settings.llm.tgBotChannelAuto') },
+                          ...telegramChannels.map((c) => ({
+                            value: c.id,
+                            label: c.name,
+                          })),
+                        ]}
+                      />
+                    </FormField>
+                    <FormField label={t('settings.llm.tgBotAllowedChats')}>
+                      <input
+                        className="input !h-8 !min-h-0 font-mono text-[11px]"
+                        placeholder={t('settings.llm.tgBotAllowedPh')}
+                        value={llmCfg.telegram_allowed_chat_ids || ''}
+                        onChange={(e) =>
+                          setLlmCfg({
+                            ...llmCfg,
+                            telegram_allowed_chat_ids: e.target.value,
+                          })
+                        }
+                      />
+                    </FormField>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

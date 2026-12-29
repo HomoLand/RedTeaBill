@@ -96,7 +96,18 @@ export interface LLMSettings {
   promql_assist_enabled?: boolean
   qa_enabled?: boolean
   alert_attribution_enabled?: boolean
+  telegram_bot_enabled?: boolean
+  telegram_channel_id?: string
+  telegram_allowed_chat_ids?: string
   source_id?: string
+}
+
+export interface TelegramChannelOption {
+  id: string
+  name: string
+  type: string
+  enabled: boolean
+  config_json?: string
 }
 
 export interface AISourceOption {

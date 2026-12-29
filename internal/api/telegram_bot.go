@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/llm"
 	"github.com/HomoLand/RedTeaBill/internal/notify"
 )
@@ -51,12 +52,9 @@ type tgCallbackQuery struct {
 	Message *tgMessage `json:"message,omitempty"`
 }
 
-func parseAllowedTGChats(cfg map[string]any) map[string]bool {
+func parseAllowedTGChats(overrideList string, cfg map[string]any) map[string]bool {
 	out := map[string]bool{}
-	rawList := ""
-	if v, ok := cfg["allowed_chat_ids"]; ok && v != nil {
-		rawList = strings.TrimSpace(fmt.Sprint(v))
-	}
+	rawList := strings.TrimSpace(overrideList)
 	if rawList != "" {
 		for _, part := range strings.Split(rawList, ",") {
 			id := strings.TrimSpace(part)
@@ -73,6 +71,31 @@ func parseAllowedTGChats(cfg map[string]any) map[string]bool {
 		}
 	}
 	return out
+}
+
+func selectTelegramChannelForBot(chs []db.NotificationChannel, preferredID string) *db.NotificationChannel {
+	preferredID = strings.TrimSpace(preferredID)
+	if preferredID != "" {
+		for i := range chs {
+			if chs[i].ID == preferredID && strings.EqualFold(chs[i].Type, "telegram") {
+				return &chs[i]
+			}
+		}
+		return nil
+	}
+	var fallback *db.NotificationChannel
+	for i := range chs {
+		if !strings.EqualFold(chs[i].Type, "telegram") {
+			continue
+		}
+		if chs[i].Enabled {
+			return &chs[i]
+		}
+		if fallback == nil {
+			fallback = &chs[i]
+		}
+	}
+	return fallback
 }
 
 func (s *Server) stopAllTelegramBots() {
@@ -101,62 +124,60 @@ func (s *Server) reconcileTelegramBots(ctx context.Context) {
 		lang        string
 	}{}
 	for _, u := range users {
+		llmCfg := s.GetLLMConfig(ctx, u.ID)
+		if !llmCfg.IsReady() || !llmCfg.TelegramBotEnabled {
+			continue
+		}
 		chs, err := s.Store.ListNotificationChannels(ctx, u.ID)
 		if err != nil {
 			continue
 		}
-		for _, ch := range chs {
-			if !ch.Enabled || !strings.EqualFold(ch.Type, "telegram") {
+		ch := selectTelegramChannelForBot(chs, llmCfg.TelegramChannelID)
+		if ch == nil {
+			continue
+		}
+		var cfg map[string]any
+		if strings.TrimSpace(ch.ConfigJSON) != "" {
+			_ = json.Unmarshal([]byte(ch.ConfigJSON), &cfg)
+		}
+		allowed := parseAllowedTGChats(llmCfg.TelegramAllowedChatIDs, cfg)
+		if len(allowed) == 0 {
+			continue
+		}
+		secrets, err := s.Cipher.DecryptMap(ch.SecretsEnc)
+		if err != nil {
+			continue
+		}
+		token := strings.TrimSpace(secrets["bot_token"])
+		if token == "" || strings.ContainsAny(token, "/?#\\\r\n") {
+			continue
+		}
+		apiBase := "https://api.telegram.org"
+		if v, ok := cfg["api_base"].(string); ok && strings.TrimSpace(v) != "" {
+			apiBase = strings.TrimRight(strings.TrimSpace(v), "/")
+			if notify.ValidateHTTPURL(apiBase) != nil {
 				continue
 			}
-			var cfg map[string]any
-			if strings.TrimSpace(ch.ConfigJSON) != "" {
-				_ = json.Unmarshal([]byte(ch.ConfigJSON), &cfg)
-			}
-			botOn, _ := cfg["bot_enabled"].(bool)
-			if !botOn {
-				continue
-			}
-			allowed := parseAllowedTGChats(cfg)
-			if len(allowed) == 0 {
-				continue
-			}
-			secrets, err := s.Cipher.DecryptMap(ch.SecretsEnc)
-			if err != nil {
-				continue
-			}
-			token := strings.TrimSpace(secrets["bot_token"])
-			if token == "" || strings.ContainsAny(token, "/?#\\\r\n") {
-				continue
-			}
-			apiBase := "https://api.telegram.org"
-			if v, ok := cfg["api_base"].(string); ok && strings.TrimSpace(v) != "" {
-				apiBase = strings.TrimRight(strings.TrimSpace(v), "/")
-				if notify.ValidateHTTPURL(apiBase) != nil {
-					continue
-				}
-			}
-			llmCfg := s.GetLLMConfig(ctx, u.ID)
-			lang := llmCfg.InsightsLang
-			if lang != "en" {
-				lang = "zh"
-			}
-			fp := fmt.Sprintf("%s|%s|%v|%s", apiBase, token, allowed, lang)
-			desired[ch.ID] = struct {
-				userID      string
-				apiBase     string
-				botToken    string
-				allowed     map[string]bool
-				fingerprint string
-				lang        string
-			}{
-				userID:      u.ID,
-				apiBase:     apiBase,
-				botToken:    token,
-				allowed:     allowed,
-				fingerprint: fp,
-				lang:        lang,
-			}
+		}
+		lang := llmCfg.InsightsLang
+		if lang != "en" {
+			lang = "zh"
+		}
+		fp := fmt.Sprintf("%s|%s|%v|%s", apiBase, token, allowed, lang)
+		desired[ch.ID] = struct {
+			userID      string
+			apiBase     string
+			botToken    string
+			allowed     map[string]bool
+			fingerprint string
+			lang        string
+		}{
+			userID:      u.ID,
+			apiBase:     apiBase,
+			botToken:    token,
+			allowed:     allowed,
+			fingerprint: fp,
+			lang:        lang,
 		}
 	}
 

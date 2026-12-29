@@ -39,12 +39,12 @@ interface LayoutProps {
   children: React.ReactNode
 }
 
-const navItems: { key: PageKey; labelKey: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { key: 'dashboard', labelKey: 'navDashboard', icon: LayoutDashboard },
-  { key: 'subscriptions', labelKey: 'navSubscriptions', icon: Layers },
-  { key: 'calendar', labelKey: 'navCalendar', icon: CalendarDays },
-  { key: 'infra', labelKey: 'navInfra', icon: Gauge },
-  { key: 'settings', labelKey: 'navSettings', icon: Settings },
+const navItems: { key: PageKey; labelKey: string; shortLabelKey: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { key: 'dashboard', labelKey: 'navDashboard', shortLabelKey: 'navShortDashboard', icon: LayoutDashboard },
+  { key: 'subscriptions', labelKey: 'navSubscriptions', shortLabelKey: 'navShortSubscriptions', icon: Layers },
+  { key: 'calendar', labelKey: 'navCalendar', shortLabelKey: 'navShortCalendar', icon: CalendarDays },
+  { key: 'infra', labelKey: 'navInfra', shortLabelKey: 'navShortInfra', icon: Gauge },
+  { key: 'settings', labelKey: 'navSettings', shortLabelKey: 'navShortSettings', icon: Settings },
 ]
 
 function pickRandomIndex(length: number, prev: number): number {
@@ -119,12 +119,36 @@ export const Layout: React.FC<LayoutProps> = ({
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   )
   const [collapsed, setCollapsed] = useState(false)
+  const [accountOpen, setAccountOpen] = useState(false)
   const [logoPop, setLogoPop] = useState(false)
   const sipCountRef = useRef(0)
   const sipTimerRef = useRef<number | null>(null)
   const lastSipIdxRef = useRef(-1)
   const lastDeepIdxRef = useRef(-1)
+  const accountMenuRef = useRef<HTMLDivElement>(null)
   const { t, tList } = createTranslator(lang)
+
+  useEffect(() => {
+    if (!accountOpen) return
+    const onDocClick = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountOpen(false)
+    }
+    document.addEventListener('mousedown', onDocClick)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDocClick)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [accountOpen])
+
+  useEffect(() => {
+    setAccountOpen(false)
+  }, [page])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return
@@ -300,10 +324,10 @@ export const Layout: React.FC<LayoutProps> = ({
 
   return (
     <div className="flex h-dvh overflow-hidden mica-bg text-[var(--text)]">
-      {/* Docked Windows 11 NavigationView Sidebar (auto-compact rail on narrow viewports) */}
+      {/* Docked Windows 11 NavigationView Sidebar (md+ only; mobile uses bottom tab bar) */}
       <aside
-        className={`flex flex-col shrink-0 border-r border-[var(--border)] acrylic transition-[width] duration-180 ease-out ${
-          isCompact ? 'w-[52px] sm:w-[64px]' : 'w-[260px]'
+        className={`hidden md:flex flex-col shrink-0 border-r border-[var(--border)] acrylic transition-[width] duration-180 ease-out ${
+          isCompact ? 'w-[60px] lg:w-[64px]' : 'w-[260px]'
         }`}
       >
         {renderSidebarContent()}
@@ -312,9 +336,19 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Acrylic Header Bar */}
-        <header className="h-14 border-b border-[var(--border)] acrylic flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-4 lg:px-6 shrink-0 z-10">
+        <header className="h-14 border-b border-[var(--border)] acrylic flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 lg:px-6 shrink-0 z-20">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
-            <activeNav.icon className="block w-4 h-4 text-[var(--accent)] shrink-0" />
+            <button
+              type="button"
+              onClick={handleLogoClick}
+              title="RedTeaBill"
+              className="md:hidden inline-flex items-center shrink-0 cursor-pointer"
+            >
+              <span className={logoPop ? 'animate-fluent-pop inline-flex' : 'inline-flex'}>
+                <BrandLogo small />
+              </span>
+            </button>
+            <activeNav.icon className="hidden md:block w-4 h-4 text-[var(--accent)] shrink-0" />
             <h1 className="text-[14.5px] sm:text-[15px] font-semibold tracking-tight text-[var(--text)] truncate">
               {t(activeNav.labelKey)}
             </h1>
@@ -363,12 +397,88 @@ export const Layout: React.FC<LayoutProps> = ({
                 <Moon className="w-4 h-4 text-[var(--text-secondary)]" />
               )}
             </button>
+            {/* Mobile compact account avatar + popover */}
+            <div ref={accountMenuRef} className="relative md:hidden shrink-0">
+              <button
+                type="button"
+                onClick={() => setAccountOpen((v) => !v)}
+                aria-expanded={accountOpen}
+                aria-label={username}
+                className="w-7 h-7 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-subtle-border)] text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center uppercase cursor-pointer"
+              >
+                {(username || 'A').slice(0, 1)}
+              </button>
+              {accountOpen && (
+                <div
+                  style={{
+                    backgroundColor: 'var(--surface-dialog)',
+                    boxShadow: 'var(--shadow-16)',
+                  }}
+                  className="absolute right-0 top-10 w-48 rounded-xl border border-[var(--border)] p-2 space-y-1.5 z-50 backdrop-blur-2xl"
+                >
+                  <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border)]">
+                    <span className="text-xs font-medium text-[var(--text)] truncate">
+                      {username}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)] font-mono text-[10px] shrink-0 tabular-nums">
+                      {baseCurrency}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(false)
+                      onLogout()
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('logout')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto overflow-x-hidden main-scroll px-2.5 py-3.5 sm:px-4 sm:py-5 lg:px-7 lg:py-6">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden main-scroll px-3 py-3.5 sm:px-4 sm:py-5 lg:px-7 lg:py-6">
           <div className="max-w-7xl mx-auto space-y-4 sm:space-y-5 min-w-0">{children}</div>
         </main>
+
+        {/* Mobile Bottom Navigation Bar */}
+        <nav
+          aria-label="Primary"
+          className="md:hidden shrink-0 border-t border-[var(--border)] acrylic pb-[env(safe-area-inset-bottom)] z-10"
+        >
+          <div className="grid grid-cols-5 h-14">
+            {navItems.map((item) => {
+              const Icon = item.icon
+              const active = page === item.key
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => onNavigate(item.key)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer min-w-0 ${
+                    active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-0 left-1/2 -translate-x-1/2 w-6 h-[2.5px] rounded-full bg-[var(--accent)]"
+                    />
+                  )}
+                  <Icon className="w-[18px] h-[18px] shrink-0" />
+                  <span className="text-[10px] leading-tight truncate max-w-full px-1">
+                    {t(item.shortLabelKey)}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </nav>
       </div>
     </div>
   )

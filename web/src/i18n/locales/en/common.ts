@@ -12,6 +12,11 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
   navCalendar: 'Calendar',
   navInfra: 'Usage & Quotas',
   navSettings: 'Settings',
+  navShortDashboard: 'Overview',
+  navShortSubscriptions: 'Bills',
+  navShortCalendar: 'Calendar',
+  navShortInfra: 'Usage',
+  navShortSettings: 'Settings',
 
   // Shared Actions & States
   syncAll: 'Sync All',
@@ -180,9 +185,6 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
   'common.aiAsk.starter2': 'What renews in the next 30 days?',
   'common.aiAsk.starter3': 'Who are my top 5 vendors by spend?',
   'common.aiAsk.starter4': 'Which VPS nodes are mostly gathering dust?',
-  'common.aiAsk.modeAuto': 'Auto',
-  'common.aiAsk.modeQa': 'Q&A',
-  'common.aiAsk.modeWhatIf': 'What-If',
   'common.aiAsk.newChat': 'New Chat',
   'common.aiAsk.attachImage': 'Attach screenshot',
   'common.aiAsk.intent.qa': 'Q&A',

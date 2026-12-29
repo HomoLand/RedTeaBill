@@ -101,6 +101,9 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "create notification channel failed", err)
 		return
 	}
+	if ch.Type == "telegram" && !s.DemoMode && s.bgCtx != nil {
+		s.reconcileTelegramBots(s.bgCtx)
+	}
 	writeJSON(w, http.StatusCreated, s.maskChannel(*ch))
 }
 
@@ -154,6 +157,9 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "update notification channel failed", err)
 		return
 	}
+	if existing.Type == "telegram" && !s.DemoMode && s.bgCtx != nil {
+		s.reconcileTelegramBots(s.bgCtx)
+	}
 	writeJSON(w, http.StatusOK, s.maskChannel(*existing))
 }
 
@@ -168,6 +174,9 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	if !deleted {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "channel not found"})
 		return
+	}
+	if !s.DemoMode && s.bgCtx != nil {
+		s.reconcileTelegramBots(s.bgCtx)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

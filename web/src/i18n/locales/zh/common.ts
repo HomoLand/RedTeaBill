@@ -10,6 +10,11 @@ export const zhCommon = {
   navCalendar: '续费日历',
   navInfra: '用量与资源',
   navSettings: '系统设置',
+  navShortDashboard: '总览',
+  navShortSubscriptions: '订阅',
+  navShortCalendar: '日历',
+  navShortInfra: '用量',
+  navShortSettings: '设置',
 
   // Shared Actions & States
   syncAll: '同步全部',
@@ -178,9 +183,6 @@ export const zhCommon = {
   'common.aiAsk.starter2': '未来 30 天有哪些即将到期或续费？',
   'common.aiAsk.starter3': '支出最高的 5 个厂商是谁？',
   'common.aiAsk.starter4': '有没有买了就在吃灰的低利用率 VPS？',
-  'common.aiAsk.modeAuto': '自动',
-  'common.aiAsk.modeQa': '查账',
-  'common.aiAsk.modeWhatIf': '买前推演',
   'common.aiAsk.newChat': '新对话',
   'common.aiAsk.attachImage': '上传截图',
   'common.aiAsk.intent.qa': '查账',

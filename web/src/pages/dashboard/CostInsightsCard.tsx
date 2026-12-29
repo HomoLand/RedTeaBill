@@ -229,14 +229,18 @@ export const CostInsightsCard: React.FC<CostInsightsCardProps> = ({
           {expanded && (
             <>
               {Array.isArray(report.highlights) && report.highlights.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {report.highlights.map((h, i) => (
-                    <span
+                    <div
                       key={i}
-                      className="px-2 py-0.5 rounded-full text-[11px] bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text-secondary)]"
+                      className="flex items-start gap-2 rounded-lg px-3 py-2 text-[11.5px] leading-relaxed bg-[var(--surface-2)]/70 border border-[var(--border)] text-[var(--text-secondary)] break-words"
                     >
-                      {h}
-                    </span>
+                      <span
+                        aria-hidden="true"
+                        className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] mt-1.5 shrink-0"
+                      />
+                      <span className="min-w-0 flex-1">{h}</span>
+                    </div>
                   ))}
                 </div>
               )}

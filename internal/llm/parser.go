@@ -103,6 +103,9 @@ type Config struct {
 	PromQLAssistEnabled     bool            `json:"promql_assist_enabled"`
 	QAEnabled               bool            `json:"qa_enabled"`
 	AlertAttributionEnabled bool            `json:"alert_attribution_enabled"`
+	TelegramBotEnabled      bool            `json:"telegram_bot_enabled"`
+	TelegramChannelID       string          `json:"telegram_channel_id,omitempty"`
+	TelegramAllowedChatIDs  string          `json:"telegram_allowed_chat_ids,omitempty"`
 }
 
 func (c Config) IsReady() bool {
@@ -149,6 +152,7 @@ func DefaultConfig() Config {
 		PromQLAssistEnabled:     true,
 		QAEnabled:               true,
 		AlertAttributionEnabled: true,
+		TelegramBotEnabled:      false,
 	}
 }
 

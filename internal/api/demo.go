@@ -449,7 +449,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 	tgEnc, _ := s.Cipher.EncryptMap(map[string]string{"bot_token": "000000000:AAHdemoTokenOnlyForPreview"})
 	tgCh := &db.NotificationChannel{
 		UserID: uid, Name: "Homelab Telegram Bot (Demo)", Type: "telegram", Enabled: false,
-		ConfigJSON: `{"chat_id":"-1001234567890","bot_enabled":true}`, SecretsEnc: tgEnc,
+		ConfigJSON: `{"chat_id":"-1001234567890"}`, SecretsEnc: tgEnc,
 	}
 	_ = s.Store.CreateNotificationChannel(ctx, tgCh)
 	_ = s.Store.UpdateNotificationChannelTest(ctx, uid, tgCh.ID, "ok", "")
@@ -496,6 +496,8 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		PromQLAssistEnabled:     true,
 		QAEnabled:               true,
 		AlertAttributionEnabled: true,
+		TelegramBotEnabled:      true,
+		TelegramChannelID:       tgCh.ID,
 	}
 	if llmBytes, err := json.Marshal(demoLLMCfg); err == nil {
 		_ = s.Store.SetUserSetting(ctx, uid, "llm_config", string(llmBytes), false)

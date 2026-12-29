@@ -25,6 +25,7 @@ import type {
   PowerSourceSettings,
   PrometheusSettings,
   ProviderMetaInfo,
+  TelegramChannelOption,
   TrafficSourceSettings,
   UserItem,
 } from './settings/types'
@@ -123,6 +124,7 @@ export const SettingsPage: React.FC<{
   })
   const [users, setUsers] = useState<UserItem[]>([])
   const [tokens, setTokens] = useState<APITokenItem[]>([])
+  const [channels, setChannels] = useState<TelegramChannelOption[]>([])
 
   const notify = (
     text: string,
@@ -136,7 +138,7 @@ export const SettingsPage: React.FC<{
     setLoading(true)
     setLoadError('')
     try {
-      const [g, r, s, pv, p, pw, tr, el, l, tok, a, u] = await Promise.all([
+      const [g, r, s, pv, p, pw, tr, el, l, tok, ch, a, u] = await Promise.all([
         api('/api/v1/settings/general'),
         api('/api/v1/currency/rates'),
         api('/api/v1/sources'),
@@ -147,6 +149,7 @@ export const SettingsPage: React.FC<{
         api('/api/v1/settings/electricity'),
         api('/api/v1/settings/llm'),
         api('/api/v1/tokens'),
+        api('/api/v1/notifications/channels'),
         isAdmin ? api('/api/v1/settings/auth') : Promise.resolve(null),
         isAdmin ? api('/api/v1/users') : Promise.resolve(null),
       ])
@@ -161,6 +164,7 @@ export const SettingsPage: React.FC<{
       setTariff(el || null)
       setLlmCfg(l)
       setTokens(tok.items || [])
+      setChannels(ch?.items || [])
       if (isAdmin && a) {
         setAuthCfg(a)
       } else if (!isAdmin) {
@@ -194,6 +198,11 @@ export const SettingsPage: React.FC<{
   const aiSources = useMemo(
     () => sources.filter((s) => String(s.category || '').toLowerCase() === 'ai'),
     [sources]
+  )
+
+  const telegramChannels = useMemo(
+    () => channels.filter((c) => String(c.type || '').toLowerCase() === 'telegram'),
+    [channels]
   )
 
   const providerMap = useMemo(() => {
@@ -348,7 +357,9 @@ export const SettingsPage: React.FC<{
               llmCfg={llmCfg}
               setLlmCfg={setLlmCfg}
               aiSources={aiSources}
+              telegramChannels={telegramChannels}
               providerMap={providerMap}
+              onGoAlerts={() => onSectionChange('alerts')}
               onChanged={onChanged}
               notify={notify}
             />

@@ -128,7 +128,7 @@ interface ChatTurn {
   actionMsg?: string
 }
 
-type ModeHint = 'auto' | 'qa' | 'what_if'
+type ModeHint = 'auto'
 
 interface AIAskModalProps {
   lang: Lang
@@ -169,7 +169,6 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
 }) => {
   const { t } = createTranslator(lang)
   const [message, setMessage] = useState('')
-  const [modeHint, setModeHint] = useState<ModeHint>('auto')
   const [images, setImages] = useState<AttachedImage[]>([])
   const [sessionID, setSessionID] = useState<string>(() => makeSessionID())
   const [busy, setBusy] = useState(false)
@@ -276,7 +275,7 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
       const body: Record<string, any> = {
         session_id: sessionID,
         message: msg,
-        mode_hint: modeHint,
+        mode_hint: 'auto' as ModeHint,
         lang,
         reset,
       }
@@ -608,32 +607,9 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
       maxWidth="max-w-3xl"
     >
       <div className="space-y-3.5">
-        {/* Mode pills + reset */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50">
-            {([
-              ['auto', 'common.aiAsk.modeAuto'],
-              ['qa', 'common.aiAsk.modeQa'],
-              ['what_if', 'common.aiAsk.modeWhatIf'],
-            ] as const).map(([val, labelKey]) => {
-              const active = modeHint === val
-              return (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setModeHint(val)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[var(--surface-solid)] text-[var(--text)] shadow-sm border border-[var(--border)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text)] border border-transparent'
-                  }`}
-                >
-                  {t(labelKey)}
-                </button>
-              )
-            })}
-          </div>
-          {history.length > 0 && (
+        {/* Reset button (only when conversation has started) */}
+        {history.length > 0 && (
+          <div className="flex items-center justify-end">
             <button
               type="button"
               onClick={handleReset}
@@ -643,8 +619,8 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
               <RotateCcw className="w-3 h-3" />
               <span>{t('common.aiAsk.newChat')}</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Conversation turns */}
         {history.length === 0 && !busy && !err && (
@@ -663,7 +639,7 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => void submitMessage(s)}
-                  className="px-2.5 py-1 rounded-full text-[11px] border border-[var(--border)] bg-[var(--surface-2)]/50 hover:border-[var(--accent)]/50 hover:text-[var(--accent)] transition-colors cursor-pointer disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-lg text-[11px] leading-snug text-left border border-[var(--border)] bg-[var(--surface-2)]/50 hover:border-[var(--accent)]/50 hover:text-[var(--accent)] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {s}
                 </button>

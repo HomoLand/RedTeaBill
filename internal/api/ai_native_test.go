@@ -739,3 +739,89 @@ func TestAINativeSecurityHardening(t *testing.T) {
 		t.Fatalf("expected executeProposedAction update_subscription to reject RTB currency")
 	}
 }
+
+func TestTelegramBotDrivenByLLMConfig(t *testing.T) {
+	srv, handler, adminCookie, _, _, _ := setupTwoUsersWithAI(t, func(_ int, _ string) string { return "{}" })
+	t.Cleanup(srv.stopAllTelegramBots)
+	ctx := context.Background()
+	users, _ := srv.Store.ListEnabledUsers(ctx)
+	uid := users[0].ID
+
+	// Mock Telegram getUpdates endpoint (thread-safe)
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		_, _ = rw.Write([]byte(`{"ok":true,"result":[]}`))
+	}))
+	defer tgSrv.Close()
+
+	// Create a Telegram channel with alert-push DISABLED (enabled: false)
+	secEnc, _ := srv.Cipher.EncryptMap(map[string]string{"bot_token": "123456:mocktoken"})
+	ch := &db.NotificationChannel{
+		UserID:     uid,
+		Name:       "TG Alerts Off",
+		Type:       "telegram",
+		Enabled:    false,
+		ConfigJSON: `{"chat_id":"1001","api_base":"` + tgSrv.URL + `"}`,
+		SecretsEnc: secEnc,
+	}
+	if err := srv.Store.CreateNotificationChannel(ctx, ch); err != nil {
+		t.Fatalf("create tg channel: %v", err)
+	}
+
+	// Enable Telegram AI Bot in LLM settings (even though ch.Enabled == false)
+	curLLM := srv.GetLLMConfig(ctx, uid)
+	llmCfg := map[string]any{
+		"enabled":                   true,
+		"provider":                  "openai",
+		"base_url":                  curLLM.BaseURL,
+		"model":                     "gpt-4o-mini",
+		"api_key":                   "****",
+		"qa_enabled":                true,
+		"telegram_bot_enabled":      true,
+		"telegram_channel_id":       ch.ID,
+		"telegram_allowed_chat_ids": "1001, 2002",
+	}
+	b, _ := json.Marshal(llmCfg)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewReader(b))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save llm settings failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Confirm bot runner started despite alert-push ch.Enabled == false
+	srv.tgBotMu.Lock()
+	_, running := srv.tgBots[ch.ID]
+	srv.tgBotMu.Unlock()
+	if !running {
+		t.Fatalf("expected telegram bot running when enabled in LLM settings even with channel push disabled")
+	}
+
+	// Check parseAllowedTGChats prefers override list and falls back to channel chat_id
+	allowed := parseAllowedTGChats("1001, 2002", map[string]any{"chat_id": "9999"})
+	if !allowed["1001"] || !allowed["2002"] || allowed["9999"] {
+		t.Fatalf("unexpected override allowlist: %#v", allowed)
+	}
+	fallback := parseAllowedTGChats("", map[string]any{"chat_id": "9999"})
+	if !fallback["9999"] {
+		t.Fatalf("expected fallback to channel chat_id, got %#v", fallback)
+	}
+
+	// Disable Telegram AI Bot in LLM settings -> bot stops immediately
+	llmCfg["telegram_bot_enabled"] = false
+	b, _ = json.Marshal(llmCfg)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewReader(b))
+	req.AddCookie(adminCookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("disable tg bot failed: %d %s", w.Code, w.Body.String())
+	}
+	srv.tgBotMu.Lock()
+	_, stillRunning := srv.tgBots[ch.ID]
+	srv.tgBotMu.Unlock()
+	if stillRunning {
+		t.Fatalf("expected telegram bot stopped when disabled in LLM settings")
+	}
+}

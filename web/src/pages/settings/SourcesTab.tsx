@@ -722,8 +722,8 @@ export const SourcesTab: React.FC<{
                     </div>
                   )}
 
-                  <div className="mt-auto pt-2.5 border-t border-[var(--border)]/70 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 shrink-0 sm:shrink sm:min-w-0">
+                  <div className="mt-auto pt-2.5 border-t border-[var(--border)]/70 flex flex-nowrap items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-1 min-w-0 flex-1">
                       {isErr && src.last_error ? (
                         <button
                           type="button"
@@ -766,12 +766,12 @@ export const SourcesTab: React.FC<{
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 xl:gap-1.5 shrink-0 ml-auto">
+                    <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => testCard(src)}
                         disabled={!!testingCardIds[src.id]}
-                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-1.5 sm:!px-2 xl:!px-2.5 !gap-1 text-[11px] sm:text-xs whitespace-nowrap"
+                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-2 xl:!px-2.5 !gap-1 text-[11px] sm:text-xs whitespace-nowrap"
                         title={t('testConn')}
                       >
                         <Zap
@@ -783,7 +783,7 @@ export const SourcesTab: React.FC<{
                         type="button"
                         onClick={() => syncOne(src)}
                         disabled={!!syncingIds[src.id]}
-                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-1.5 sm:!px-2 xl:!px-2.5 !gap-1 text-[11px] sm:text-xs whitespace-nowrap"
+                        className="btn-secondary !h-7 !min-h-0 !py-0 !px-2 xl:!px-2.5 !gap-1 text-[11px] sm:text-xs whitespace-nowrap"
                         title={t('manualSync')}
                       >
                         <RefreshCw
