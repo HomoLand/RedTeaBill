@@ -220,6 +220,29 @@ func (d *DB) ListLatestCloudSnapshots(ctx context.Context, userID string) ([]Clo
 	return out, rows.Err()
 }
 
+// ListCloudSnapshotsSince returns historical cloud snapshots since cutoffRFC3339 ordered chronologically per source.
+func (d *DB) ListCloudSnapshotsSince(ctx context.Context, userID, cutoffRFC3339 string) ([]CloudSnapshot, error) {
+	rows, err := d.Query(ctx, `SELECT id, user_id, source_id, provider, account_name, balance, cash_balance, credit_balance, credits_applied, mtd_spend, currency,
+		services_json, traffic_remaining_gb, traffic_total_gb, extra_json, synced_at
+		FROM cloud_snapshots
+		WHERE user_id = ? AND synced_at >= ?
+		ORDER BY source_id ASC, synced_at ASC`, userID, cutoffRFC3339)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []CloudSnapshot
+	for rows.Next() {
+		var s CloudSnapshot
+		if err := rows.Scan(&s.ID, &s.UserID, &s.SourceID, &s.Provider, &s.AccountName, &s.Balance, &s.CashBalance, &s.CreditBalance, &s.CreditsApplied, &s.MTDSpend, &s.Currency,
+			&s.ServicesJSON, &s.TrafficRemainingGB, &s.TrafficTotalGB, &s.ExtraJSON, &s.SyncedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 func (d *DB) UpsertDomainRecord(ctx context.Context, r *DomainRecord) error {
 	if r.ID == "" {
 		r.ID = uuid.NewString()
@@ -310,6 +333,27 @@ func (d *DB) ListLatestAICreditSnapshots(ctx context.Context, userID string) ([]
 			continue
 		}
 		seen[s.SourceID] = true
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// ListAICreditSnapshotsSince returns historical AI credit snapshots since cutoffRFC3339 ordered chronologically per source.
+func (d *DB) ListAICreditSnapshotsSince(ctx context.Context, userID, cutoffRFC3339 string) ([]AICreditSnapshot, error) {
+	rows, err := d.Query(ctx, `SELECT id, user_id, source_id, provider, account_name, remaining_balance, total_usage, currency, extra_json, synced_at
+		FROM ai_credit_snapshots
+		WHERE user_id = ? AND synced_at >= ?
+		ORDER BY source_id ASC, synced_at ASC`, userID, cutoffRFC3339)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []AICreditSnapshot
+	for rows.Next() {
+		var s AICreditSnapshot
+		if err := rows.Scan(&s.ID, &s.UserID, &s.SourceID, &s.Provider, &s.AccountName, &s.RemainingBalance, &s.TotalUsage, &s.Currency, &s.ExtraJSON, &s.SyncedAt); err != nil {
+			return nil, err
+		}
 		out = append(out, s)
 	}
 	return out, rows.Err()

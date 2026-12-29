@@ -8,6 +8,7 @@ interface ModalProps {
   headerAction?: React.ReactNode
   onClose: () => void
   maxWidth?: string
+  bodyClassName?: string
   footer?: React.ReactNode
   children: React.ReactNode
 }
@@ -19,6 +20,7 @@ export const Modal: React.FC<ModalProps> = ({
   headerAction,
   onClose,
   maxWidth = 'max-w-2xl',
+  bodyClassName = 'flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5',
   footer,
   children,
 }) => {
@@ -80,7 +82,7 @@ export const Modal: React.FC<ModalProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5">{children}</div>
+        <div className={bodyClassName}>{children}</div>
 
         {footer && (
           <div className="px-4 py-2.5 sm:px-5 sm:py-3 border-t border-[var(--border)] bg-[var(--surface-subtle)] shrink-0 flex flex-wrap items-center justify-end gap-2">

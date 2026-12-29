@@ -162,8 +162,8 @@ func TestV3MigrationBackfillsLegacyData(t *testing.T) {
 	if hist, _ := upgraded.ListMonthlySpendHistory(ctx, "u-admin", 12); len(hist) != 1 || hist[0].Month != "2026-12" {
 		t.Fatalf("expected legacy history backfilled, got %+v", hist)
 	}
-	if rules, _ := upgraded.ListAlertRules(ctx, "u-admin"); len(rules) != 6 {
-		t.Fatalf("expected 6 alert rules (1 migrated + 5 seeded), got %+v", rules)
+	if rules, _ := upgraded.ListAlertRules(ctx, "u-admin"); len(rules) != 8 {
+		t.Fatalf("expected 8 alert rules (1 migrated + 7 seeded), got %+v", rules)
 	}
 	// Verify tenant settings moved to user_settings while global sso_config stayed in settings
 	if st, ok, _ := upgraded.GetUserSetting(ctx, "u-admin", "base_currency"); !ok || st.ValueText != "USD" {
@@ -913,5 +913,81 @@ func TestEntryDraftsCRUDAndIsolation(t *testing.T) {
 	}
 	if ok, err := d.DeleteEntryDraft(ctx, u1.ID, dr.ID); err != nil || !ok {
 		t.Fatalf("delete draft failed: %v %v", ok, err)
+	}
+}
+
+func TestEmailInboxesAndMessagesCRUD(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "email.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	u1 := &User{Username: "alice", Role: "admin", AuthProvider: "local", Enabled: true}
+	u2 := &User{Username: "bob", Role: "user", AuthProvider: "local", Enabled: true}
+	if err := d.CreateUser(ctx, u1); err != nil {
+		t.Fatalf("create u1: %v", err)
+	}
+	if err := d.CreateUser(ctx, u2); err != nil {
+		t.Fatalf("create u2: %v", err)
+	}
+
+	inbox := &EmailInbox{
+		UserID:   u1.ID,
+		Name:     "Primary IMAP",
+		Host:     "imap.example.com",
+		Port:     993,
+		UseTLS:   true,
+		Username: "alice@example.com",
+		Enabled:  true,
+	}
+	if err := d.CreateEmailInbox(ctx, inbox); err != nil {
+		t.Fatalf("create inbox: %v", err)
+	}
+	if other, err := d.GetEmailInbox(ctx, u2.ID, inbox.ID); err != nil || other != nil {
+		t.Fatalf("expected cross-user get nil, got %+v err=%v", other, err)
+	}
+	if err := d.UpdateEmailInboxSyncState(ctx, u1.ID, inbox.ID, 42, "2026-12-29T10:00:00Z", "ok", ""); err != nil {
+		t.Fatalf("update sync state: %v", err)
+	}
+	gotInbox, err := d.GetEmailInbox(ctx, u1.ID, inbox.ID)
+	if err != nil || gotInbox == nil || gotInbox.LastUID != 42 || gotInbox.LastStatus != "ok" {
+		t.Fatalf("unexpected inbox after sync state update: %+v err=%v", gotInbox, err)
+	}
+
+	msg := &EmailMessage{
+		UserID:        u1.ID,
+		InboxID:       inbox.ID,
+		MessageID:     "<inv-1@hetzner.com>",
+		IMAPUID:       42,
+		FromAddr:      "billing@hetzner.com",
+		Subject:       "Invoice #INV-1",
+		ReceivedAt:    "2026-12-29T09:59:00Z",
+		Stage:         "notice",
+		MergeStatus:   "awaiting_payment",
+		InvoiceKey:    "hetzner:inv-1",
+		InvoiceNumber: "INV-1",
+		Vendor:        "hetzner",
+		Amount:        4.51,
+		Currency:      "EUR",
+		DueDate:       "2027-01-05",
+		Summary:       "Upcoming Hetzner renewal",
+	}
+	if err := d.InsertEmailMessage(ctx, msg); err != nil {
+		t.Fatalf("insert email message: %v", err)
+	}
+	if has, err := d.HasEmailMessage(ctx, u1.ID, inbox.ID, msg.MessageID); err != nil || !has {
+		t.Fatalf("expected HasEmailMessage true, got %v err=%v", has, err)
+	}
+	if has, err := d.HasEmailMessage(ctx, u2.ID, inbox.ID, msg.MessageID); err != nil || has {
+		t.Fatalf("expected cross-user HasEmailMessage false, got %v err=%v", has, err)
+	}
+	thread, err := d.FindEmailMessagesByInvoiceKey(ctx, u1.ID, "hetzner:inv-1")
+	if err != nil || len(thread) != 1 || thread[0].Amount != 4.51 {
+		t.Fatalf("unexpected thread lookup: %+v err=%v", thread, err)
+	}
+	if deleted, err := d.DeleteEmailInbox(ctx, u1.ID, inbox.ID); err != nil || !deleted {
+		t.Fatalf("delete inbox failed: %v %v", deleted, err)
 	}
 }

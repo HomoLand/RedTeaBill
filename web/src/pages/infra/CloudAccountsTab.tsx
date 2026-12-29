@@ -15,6 +15,7 @@ interface CloudAccountsTabProps {
   lang: Lang
   cloudAccounts: any[]
   providerMap?: Record<string, ProviderMetaInfo>
+  burnRates?: Record<string, any>
   busy: boolean
   onSync: () => void
   onNavigate: (p: PageKey, subTab?: SettingsSection | InfraSection) => void
@@ -24,6 +25,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
   lang,
   cloudAccounts,
   providerMap,
+  burnRates = {},
   busy,
   onSync,
   onNavigate,
@@ -122,6 +124,29 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                     {formatProviderBadge(acc.provider, lang, providerMap)}
                   </FluentBadge>
                 </div>
+
+                {(() => {
+                  const br = burnRates?.[`cloud:${acc.source_id}`]
+                  const ratio = Number(br?.spike_ratio)
+                  const runway = Number(br?.runway_hours)
+                  const hasSpike = Boolean(br?.is_spike && Number.isFinite(ratio))
+                  const hasRunway = Number.isFinite(runway) && runway > 0 && runway < 72
+                  if (!hasSpike && !hasRunway) return null
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {hasSpike && (
+                        <FluentBadge appearance="tint" color="danger" className="!text-[10px] tabular-nums">
+                          {t('infra.burn.spikeBadge', { ratio: ratio.toFixed(1) })}
+                        </FluentBadge>
+                      )}
+                      {hasRunway && (
+                        <FluentBadge appearance="tint" color="danger" className="!text-[10px] tabular-nums">
+                          {t('infra.burn.runwayShort', { hours: Math.round(runway) })}
+                        </FluentBadge>
+                      )}
+                    </div>
+                  )
+                })()}
 
                 {/* Metrics Block */}
                 <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-[var(--border)]/70">

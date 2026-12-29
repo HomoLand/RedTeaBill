@@ -813,6 +813,7 @@ func (s *Server) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request)
 	}
 	req.TelegramChannelID = strings.TrimSpace(req.TelegramChannelID)
 	req.TelegramAllowedChatIDs = strings.TrimSpace(req.TelegramAllowedChatIDs)
+	req.OfferAllowedDomains = strings.Join(req.EffectiveOfferAllowedDomains(), ", ")
 	if req.TelegramChannelID != "" {
 		ch, err := s.Store.GetNotificationChannel(ctx, uid, req.TelegramChannelID)
 		if err != nil {

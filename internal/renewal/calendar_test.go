@@ -227,3 +227,176 @@ func TestResolveActiveBillsBySubAndPaidCheck(t *testing.T) {
 		t.Fatalf("expected newest overlapping custom-cycle bill b-newest, got %+v", ovActive["s-ov"])
 	}
 }
+
+func fptr(v float64) *float64 { return &v }
+
+func TestEvaluateBurnRate(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	pts := []SpendPoint{
+		{Timestamp: now.Add(-6 * 24 * time.Hour), CumulativeSpend: 0, RemainingBalance: 35},
+		{Timestamp: now.Add(-1 * 24 * time.Hour), CumulativeSpend: 10, RemainingBalance: 25},
+		{Timestamp: now, CumulativeSpend: 20, RemainingBalance: 15},
+	}
+	res := EvaluateBurnRate(pts, 3.0, 5.0, now)
+	if !res.IsSpike || math.Abs(res.SpikeRatio-5.0) > 0.1 || math.Abs(res.RunwayHours-36.0) > 0.1 {
+		t.Fatalf("unexpected spike/ratio/runway: %+v", res)
+	}
+
+	if resLow := EvaluateBurnRate(pts, 3.0, 20.0, now); resLow.IsSpike {
+		t.Fatalf("expected no spike below minDailyNative, got %+v", resLow)
+	}
+
+	shortPts := []SpendPoint{
+		{Timestamp: now.Add(-2 * 24 * time.Hour), CumulativeSpend: 0, RemainingBalance: 50},
+		{Timestamp: now.Add(-1 * 24 * time.Hour), CumulativeSpend: 2, RemainingBalance: 48},
+		{Timestamp: now, CumulativeSpend: 12, RemainingBalance: 38},
+	}
+	if resShort := EvaluateBurnRate(shortPts, 3.0, 5.0, now); resShort.IsSpike {
+		t.Fatalf("expected no spike with <2d baseline, got %+v", resShort)
+	}
+
+	decNow := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	resetPts := []SpendPoint{
+		{Timestamp: time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC), CumulativeSpend: 94, RemainingBalance: 100},
+		{Timestamp: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC), CumulativeSpend: 100, RemainingBalance: 94},
+		{Timestamp: decNow, CumulativeSpend: 12, RemainingBalance: 82},
+	}
+	resReset := EvaluateBurnRate(resetPts, 3.0, 5.0, decNow)
+	if math.Abs(resReset.BaselineDailyRate-2.0) > 0.1 || math.Abs(resReset.DailyRate24h-12.0) > 0.1 || !resReset.IsSpike {
+		t.Fatalf("expected proper month-boundary reset handling, got %+v", resReset)
+	}
+
+	// NaN/Inf inputs never propagate
+	nanPts := []SpendPoint{
+		{Timestamp: now.Add(-3 * 24 * time.Hour), CumulativeSpend: math.NaN(), RemainingBalance: math.Inf(1)},
+		{Timestamp: now, CumulativeSpend: math.Inf(1), RemainingBalance: math.Inf(1)},
+	}
+	resNaN := EvaluateBurnRate(nanPts, math.NaN(), math.Inf(-1), now)
+	if resNaN.IsSpike || !isFinite(resNaN.DailyRate24h) || !isFinite(resNaN.RunwayHours) {
+		t.Fatalf("expected finite safe burn rate result, got %+v", resNaN)
+	}
+}
+
+func TestComputeVPSEfficiency(t *testing.T) {
+	inputs := []VPSEfficiencyInput{
+		{
+			SubscriptionID:   "idle",
+			Name:             "Idle Box",
+			MonthlyCost:      50,
+			Currency:         "CNY",
+			CPUCores:         fptr(2),
+			MemTotalGB:       fptr(4),
+			DiskTotalGB:      fptr(40),
+			QuotaGB:          1000,
+			TrafficCollected: true,
+			PercentUsed:      5,
+			CPUAvg7dPct:      fptr(4),
+			MemAvg7dPct:      fptr(10),
+			DiskUsedPct:      fptr(12),
+		},
+		{
+			SubscriptionID:   "uncol",
+			Name:             "Uncollected Box",
+			MonthlyCost:      30,
+			Currency:         "CNY",
+			QuotaGB:          0,
+			TrafficCollected: false,
+			CPUAvg7dPct:      fptr(math.Inf(1)),
+		},
+		{
+			SubscriptionID:   "work",
+			Name:             "Workhorse Box",
+			MonthlyCost:      80,
+			Currency:         "CNY",
+			CPUCores:         fptr(4),
+			MemTotalGB:       fptr(8),
+			DiskTotalGB:      fptr(160),
+			QuotaGB:          1000,
+			TrafficCollected: true,
+			PercentUsed:      75,
+			CPUAvg7dPct:      fptr(60),
+			MemAvg7dPct:      fptr(68),
+			DiskUsedPct:      fptr(55),
+		},
+	}
+
+	res := ComputeVPSEfficiency(inputs, 4.0)
+	if res.WorkhorseCount != 1 || res.IdleCount != 1 || res.UncollectedCount != 1 {
+		t.Fatalf("unexpected tier counts: %+v", res)
+	}
+	if math.Abs(res.IdleMonthlyCost-50) > 1e-6 || math.Abs(res.IdleMonthlyRTB-12.5) > 1e-6 {
+		t.Fatalf("unexpected idle cost: %.2f / %.2f RTB", res.IdleMonthlyCost, res.IdleMonthlyRTB)
+	}
+	if res.Items[0].SubscriptionID != "work" || res.Items[0].Rank != 1 {
+		t.Fatalf("expected workhorse at #1, got %+v", res.Items[0])
+	}
+	if res.Items[1].SubscriptionID != "idle" || res.Items[1].Rank != 2 {
+		t.Fatalf("expected idle at #2, got %+v", res.Items[1])
+	}
+	if res.Items[2].SubscriptionID != "uncol" || res.Items[2].Rank != 0 || res.Items[2].EffectiveUtilPct != nil || res.Items[2].Tier != "uncollected" {
+		t.Fatalf("uncollected/Inf must stay unranked and not idle: %+v", res.Items[2])
+	}
+}
+
+func TestBuildCashflowForecast(t *testing.T) {
+	now := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
+	subs := []db.Subscription{
+		{ID: "s1", Name: "VPS Monthly", Category: "vps", Status: "active", BillingType: "fixed", Amount: 100, Currency: "CNY", BillingCycle: "monthly", NextRenewalDate: "2026-11-20"},
+		{ID: "s2", Name: "BF Annual", Category: "vps", Status: "active", BillingType: "fixed", Amount: 1200, Currency: "CNY", BillingCycle: "annual", NextRenewalDate: "2026-11-28"},
+		{ID: "s3", Name: "example.com", Category: "domain", LinkedEntity: "example.com", Status: "active", BillingType: "fixed", Amount: 100, Currency: "CNY", BillingCycle: "annual", NextRenewalDate: "2027-02-10"},
+		{ID: "s-bad", Name: "NaN Sub", Category: "vps", Status: "active", BillingType: "fixed", Amount: math.NaN(), Currency: "CNY", BillingCycle: "monthly", NextRenewalDate: "2026-11-20"},
+	}
+	doms := []db.DomainRecord{
+		{ID: "d1", Domain: "example.com", ExpiresAt: "2027-02-10"},
+		{ID: "d2", Domain: "extra.org", ExpiresAt: "2027-03-05"},
+	}
+	clouds := []db.CloudSnapshot{
+		{SourceID: "c1", Provider: "aliyun", AccountName: "Aliyun Main", CreditBalance: 300, Currency: "CNY", ExtraJSON: `{"credit_expires_at":"2027-01-10"}`},
+		{SourceID: "c2", Provider: "aws", AccountName: "AWS", CreditBalance: 50, Currency: "CNY", ExtraJSON: `{}`},
+		{SourceID: "c3", Provider: "gcp", AccountName: "GCP", CreditBalance: math.Inf(1), Currency: "CNY", ExtraJSON: `{"credit_expires_at":"2027-01-10"}`},
+	}
+	calcPower := func(kwh, prior float64) float64 {
+		rem := 1000.0 - prior
+		if rem <= 0 {
+			return kwh * 1.00
+		}
+		if kwh <= rem {
+			return kwh * 0.50
+		}
+		return rem*0.50 + (kwh-rem)*1.00
+	}
+	convert := func(amt float64, from, to string) float64 { return amt }
+
+	fc := BuildCashflowForecast(subs, doms, clouds, 0, "CNY", true, calcPower, 900, 200, 50, 500, "CNY", convert, now)
+	if len(fc.Months) != 12 {
+		t.Fatalf("expected 12 months, got %d", len(fc.Months))
+	}
+	if math.Abs(fc.Months[0].PowerEst-150) > 1e-6 || math.Abs(fc.Months[0].Total-1500) > 1e-6 || !fc.Months[0].ExceedsBudget || !fc.Months[0].IsPeak {
+		t.Fatalf("unexpected Nov 2026 month: %+v", fc.Months[0])
+	}
+	if math.Abs(fc.Months[2].PowerEst-100) > 1e-6 {
+		t.Fatalf("expected Jan 2027 power reset to 100, got %f", fc.Months[2].PowerEst)
+	}
+	if fc.PeakMonth != "2026-11" || math.Abs(fc.PeakAmount-1500) > 1e-6 {
+		t.Fatalf("unexpected peak: %s %.2f", fc.PeakMonth, fc.PeakAmount)
+	}
+	if math.Abs(fc.SinkingFundMonthly-108.33) > 0.02 {
+		t.Fatalf("expected sinking fund ~108.33, got %f", fc.SinkingFundMonthly)
+	}
+	if len(fc.Months[3].Items) != 2 {
+		t.Fatalf("expected 2 items in 2027-02 (deduped domain), got %+v", fc.Months[3].Items)
+	}
+	foundExtra := false
+	for _, it := range fc.Months[4].Items {
+		if it.Kind == "domain" && it.Name == "extra.org" {
+			foundExtra = true
+		}
+	}
+	if !foundExtra {
+		t.Fatalf("expected extra.org in 2027-03, got %+v", fc.Months[4].Items)
+	}
+	if len(fc.ExpiringCredits) != 1 || fc.ExpiringCredits[0].SourceID != "c1" {
+		t.Fatalf("expected 1 expiring credit c1, got %+v", fc.ExpiringCredits)
+	}
+}

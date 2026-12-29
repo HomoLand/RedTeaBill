@@ -28,21 +28,24 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 
 ## ✨ 主要功能
 
-- **订阅与实付分开记，支持红茶（`RTB`）折算**
-  周期计划和实际扣款分开记录，黑五或年付折扣直接填进实付账单。已付账单锁定当时的结算汇率，待付按实时汇率估算；展示币种也支持设为红茶（`RTB`）。
-- **多云余额、赠金与资产同步**
-  接入 12 家公有云和边缘平台，同步现金余额、代金券/赠金、当月消耗、云上域名和包年包月实例账期。
-- **VPS 流量与节点监控**
-  原生对接 VirtFusion / Virtualizor 面板，并通过外部只读 Prometheus 补齐周期流量、资源使用率与节点硬件规格，方便跨节点对比性价比。支持双向、出站、入站、单边最大值计费模式与不限流量实例，PromQL 可在网页内直接测试查看采样值。
+- **订阅、实付、12 个月现金流预测与年度回顾**
+  周期计划和实际扣款分开记录，黑五或年付折扣直接填进实付账单。已付账单锁定当时的结算汇率，待付按实时汇率估算；展示币种也支持设为红茶（`RTB`）。内置 12 个月现金流峰值预测与非月付预备金规划，并支持生成月度 / 年度 **RedTea Wrapped** 回顾与脱敏高清 PNG 分享卡。
+- **多云余额、临期赠金与资产同步**
+  接入 12 家公有云和边缘平台，同步现金余额、代金券与临期赠金、当月消耗、云上域名和包年包月实例账期。
+- **VPS 流量、性价比天梯与节点整合建议**
+  原生对接 VirtFusion / Virtualizor 面板，并通过外部只读 Prometheus 补齐周期流量、资源使用率与节点硬件规格，提供跨节点性价比天梯与 AI 节点整合建议。支持双向、出站、入站、单边最大值计费模式与不限流量实例，PromQL 可在网页内直接测试查看采样值。
+- **多邮箱账单收件箱与 Webhook 入站**
+  支持绑定多个 IMAP 邮箱或通过入站 Webhook 自动收取账单邮件，将 `Notice → Paid → Confirmed` 邮件自动归并到同一生命周期，并推送续费提醒或暂存草稿。
 - **AI 助手**
-  - **智能录入、批量清洗与草稿箱**：支持文字、`Ctrl+V` 截图和 CSV / Markdown 账单批量识别；手动表单、智能录入、Telegram 与 MCP 提交的记录统一暂存进草稿箱，方便批量核对入账。
-  - **多轮 AI 操作台与买前推演**：支持多轮自然语言查账、买前预算与重叠评估，以及变更前后的差异预览与人工确认。
+  - **智能录入、批量清洗与草稿箱**：支持文字、`Ctrl+V` 截图和 CSV / Markdown 账单批量识别；手动表单、智能录入、账单邮件、Telegram 与 MCP 提交的记录统一暂存进草稿箱，支持批量审核、批量入账与批量删除。
+  - **多轮 AI 操作台与内联图表**：支持多轮自然语言查账并直接渲染内联迷你图表与对比表格，以及变更前后的差异预览与人工确认。
+  - **买前推演与好价评估**：提供成交评级、同配置横评与旧机置换方案，并支持在 Telegram 直接转发优惠消息或白名单链接解析评估。
   - **成本巡检、续费评估与告警归因**：按需或定期结合流量、节点用量与阶梯电价排查闲置与重叠；续费前快速评估是否值得续；告警时附带简短根因与建议。
-  - **定期摘要与 Telegram 双向 Bot**：定时推送周报或月报；支持在 Telegram 直接发文字或截图查账、推演、记账并点击按钮确认。
+  - **定期摘要与 Telegram 双向 Bot**：定时推送周报或月报；支持在 Telegram 直接发文字、转发优惠或发送截图查账、评估、记账并点击按钮确认。
   - **PromQL 与自定义接口辅助**：自然语言生成并测试 PromQL；粘贴示例 JSON 或 OpenAPI Schema 自动识别自定义 AI 接口字段映射。
   - **内置 MCP Server**：接入外部 AI 客户端与 Agent，用于查账和暂存草稿。
-- **域名到期、AI 额度与电费计算**
-  支持 Spaceship、Dynadot、Sav、Cloudflare 注册商 API 和零密钥 RDAP 到期追踪；汇总 OpenAI、OpenRouter、DeepSeek、硅基流动、Moonshot/Kimi 额度；内置单一、月度阶梯和年度累计阶梯电价，断线时保持上次读数或按静态功率估算。
+- **域名到期、AI 额度、电费预测与异常告警**
+  支持 Spaceship、Dynadot、Sav、Cloudflare 注册商 API 和零密钥 RDAP 到期追踪；汇总 OpenAI、OpenRouter、DeepSeek、硅基流动、Moonshot/Kimi 额度；内置单一、月度阶梯和年度累计阶梯电价与跨档预警，断线时保持上次读数或按静态功率估算。告警覆盖续费倒计时、VPS 流量、临期赠金、云与 AI 消耗增速异常以及电费跨档提醒。
 - **全网页配置，单二进制部署**
   Fluent UI 2 暗色/亮色响应式界面，支持 PWA 安装与移动端导航；账号、连接测试、通知与告警规则都在网页操作。敏感凭证 AES-256-GCM 加密存库，兼容 K8s `restricted` PSS，支持 ForwardAuth / OIDC SSO、用户管理、Personal API Token 与按日去重告警。
 
@@ -79,7 +82,8 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 | **VPS 面板** | **VirtFusion**、**Virtualizor**（实例月流量、配额、计费周期与可选实例同步） |
 | **域名注册商** | Spaceship、Dynadot、**Sav**、Cloudflare Registrar、零密钥通用 RDAP |
 | **模型厂商** | **OpenAI**（按量或预付）、OpenRouter、DeepSeek、硅基流动（SiliconFlow）、Moonshot / Kimi，以及自定义余额与已用接口 |
-| **电费、流量与通知** | 外部只读 Prometheus（电费、VPS 流量、节点资源与规格）、Telegram Bot（告警、摘要与 AI 对话）、通用 Webhook、**MCP Server** |
+| **账单收件箱** | 多邮箱 IMAP 与入站邮件 Webhook，自动归并 `Notice → Paid → Confirmed` 账单状态 |
+| **电费、流量与通知** | 外部只读 Prometheus（电费、VPS 流量、节点资源与规格）、Telegram Bot（告警、摘要、好价转发与 AI 对话）、通用 Webhook、**MCP Server** |
 
 ## 🚀 部署方式
 

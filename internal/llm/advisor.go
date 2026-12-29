@@ -211,6 +211,10 @@ type InsightPowerSummary struct {
 	YTDPaidDisplay         float64                 `json:"ytd_paid_display,omitempty"`
 	PrevYearUsageKWh       float64                 `json:"prev_year_usage_kwh,omitempty"`
 	PrevYearPaidDisplay    float64                 `json:"prev_year_paid_display,omitempty"`
+	EstimatedJumpDate      string                  `json:"estimated_jump_date,omitempty"`
+	DaysUntilJump          int                     `json:"days_until_jump,omitempty"`
+	WillJumpThisYear       bool                    `json:"will_jump_this_year,omitempty"`
+	DeltaPer100WMonthly    float64                 `json:"delta_per_100w_monthly,omitempty"`
 	RecentBills            []InsightPowerBill      `json:"recent_bills,omitempty"`
 }
 
@@ -243,6 +247,9 @@ type InsightsSnapshot struct {
 	MoMPct                float64               `json:"mom_pct,omitempty"`
 	MonthActualPaid       float64               `json:"month_actual_paid,omitempty"`
 	MonthPendingEstimate  float64               `json:"month_pending_estimate,omitempty"`
+	SinkingFundMonthly    float64               `json:"sinking_fund_monthly,omitempty"`
+	ForecastPeakMonth     string                `json:"forecast_peak_month,omitempty"`
+	ForecastPeakAmount    float64               `json:"forecast_peak_amount,omitempty"`
 	TrafficSourceMode     string                `json:"traffic_source_mode,omitempty"`
 	CategoryShare         []InsightNameValue    `json:"category_share,omitempty"`
 	TopVendors            []InsightNameValue    `json:"top_vendors,omitempty"`

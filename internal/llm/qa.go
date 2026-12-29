@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -137,12 +138,103 @@ type LedgerQAContext struct {
 	Electricity           *InsightPowerSummary  `json:"electricity,omitempty"`
 }
 
+// QAVisualPoint represents one numeric data point inside an inline chart visual.
+type QAVisualPoint struct {
+	Label  string   `json:"label"`
+	Value  float64  `json:"value"`
+	Value2 *float64 `json:"value2,omitempty"`
+}
+
+// QAVisual represents an optional structured mini-chart or table rendered inside an assistant reply.
+type QAVisual struct {
+	Type        string          `json:"type"` // bar | line | pie | table
+	Title       string          `json:"title,omitempty"`
+	Unit        string          `json:"unit,omitempty"`
+	SeriesName  string          `json:"series_name,omitempty"`
+	Series2Name string          `json:"series2_name,omitempty"`
+	Columns     []string        `json:"columns,omitempty"`
+	Rows        [][]string      `json:"rows,omitempty"`
+	Data        []QAVisualPoint `json:"data,omitempty"`
+}
+
+func normalizeQAVisual(v *QAVisual) *QAVisual {
+	if v == nil {
+		return nil
+	}
+	typ := strings.ToLower(strings.TrimSpace(v.Type))
+	switch typ {
+	case "bar", "line", "pie":
+		out := make([]QAVisualPoint, 0, min(len(v.Data), 12))
+		for _, pt := range v.Data {
+			lbl := strings.TrimSpace(pt.Label)
+			if lbl == "" || math.IsNaN(pt.Value) || math.IsInf(pt.Value, 0) {
+				continue
+			}
+			var v2 *float64
+			if pt.Value2 != nil && !math.IsNaN(*pt.Value2) && !math.IsInf(*pt.Value2, 0) {
+				val := round2(*pt.Value2)
+				v2 = &val
+			}
+			out = append(out, QAVisualPoint{
+				Label:  lbl,
+				Value:  round2(pt.Value),
+				Value2: v2,
+			})
+			if len(out) >= 12 {
+				break
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return &QAVisual{
+			Type:        typ,
+			Title:       strings.TrimSpace(v.Title),
+			Unit:        strings.TrimSpace(v.Unit),
+			SeriesName:  strings.TrimSpace(v.SeriesName),
+			Series2Name: strings.TrimSpace(v.Series2Name),
+			Data:        out,
+		}
+	case "table":
+		cols := capStrings(v.Columns, 5)
+		if len(cols) == 0 {
+			return nil
+		}
+		rows := make([][]string, 0, min(len(v.Rows), 12))
+		for _, r := range v.Rows {
+			if len(r) == 0 {
+				continue
+			}
+			row := make([]string, len(cols))
+			for i := 0; i < len(cols) && i < len(r); i++ {
+				row[i] = strings.TrimSpace(r[i])
+			}
+			rows = append(rows, row)
+			if len(rows) >= 12 {
+				break
+			}
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		return &QAVisual{
+			Type:    "table",
+			Title:   strings.TrimSpace(v.Title),
+			Columns: cols,
+			Rows:    rows,
+		}
+	default:
+		return nil
+	}
+}
+
 // LedgerQAResult is the structured answer returned by AI Ledger Q&A.
 type LedgerQAResult struct {
 	Answer       string          `json:"answer"`
 	KeyMetrics   []QAMetric      `json:"key_metrics,omitempty"`
 	MatchedItems []QAMatchedItem `json:"matched_items,omitempty"`
 	SuggestedNav *QANavHint      `json:"suggested_nav,omitempty"`
+	Visual       *QAVisual       `json:"visual,omitempty"`
 	Model        string          `json:"model"`
 	GeneratedAt  string          `json:"generated_at"`
 }
@@ -193,9 +285,10 @@ func AnswerLedgerQuestion(ctx context.Context, client *http.Client, cfg Config, 
 		"- When vps_traffic has traffic_collected=false, never interpret used_gb=0 as zero traffic.\n" +
 		"- Populate suggested_nav only when helpful using page in [dashboard, subscriptions, calendar, infra, settings] and valid sub_tab (subscriptions: plans|bills; infra: cloud|ai|vps|power|domains; settings: billing|sources|alerts|llm|auth).\n" +
 		"- Keep key_metrics to at most 4 items and matched_items to at most 8 items.\n" +
+		"- Optionally include \"visual\" (type: bar|line|pie|table, max 12 data points or rows) ONLY when comparing vendors/nodes/categories or showing a trend makes the answer much clearer.\n" +
 		"- " + langDirective + "\n" +
 		"- Wrap your final answer in a single " + jsonFence + "json ... " + jsonFence + " block matching:\n" +
-		`{"answer":"...","key_metrics":[{"label":"...","value":"..."}],"matched_items":[{"name":"...","detail":"...","amount":"..."}],"suggested_nav":{"page":"subscriptions","sub_tab":"bills","category":"domain","query":"","label":"..."}}`
+		`{"answer":"...","key_metrics":[{"label":"...","value":"..."}],"matched_items":[{"name":"...","detail":"...","amount":"..."}],"suggested_nav":{"page":"subscriptions","sub_tab":"bills","category":"domain","query":"","label":"..."},"visual":{"type":"bar","title":"...","unit":"CNY","series_name":"...","data":[{"label":"VendorA","value":120}]}}`
 
 	ctxJSON, err := json.Marshal(qCtx)
 	if err != nil {
@@ -216,6 +309,7 @@ func AnswerLedgerQuestion(ctx context.Context, client *http.Client, cfg Config, 
 		KeyMetrics   []QAMetric      `json:"key_metrics"`
 		MatchedItems []QAMatchedItem `json:"matched_items"`
 		SuggestedNav *QANavHint      `json:"suggested_nav"`
+		Visual       *QAVisual       `json:"visual"`
 	}
 	if err := json.Unmarshal(payload, &parsed); err != nil {
 		return nil, fmt.Errorf("decode QA response: %w", err)
@@ -283,6 +377,7 @@ func AnswerLedgerQuestion(ctx context.Context, client *http.Client, cfg Config, 
 		KeyMetrics:   metrics,
 		MatchedItems: matched,
 		SuggestedNav: nav,
+		Visual:       normalizeQAVisual(parsed.Visual),
 		Model:        effectiveModelName(cfg),
 		GeneratedAt:  now.UTC().Format(time.RFC3339),
 	}, nil

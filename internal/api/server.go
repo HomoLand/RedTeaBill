@@ -77,6 +77,7 @@ type Server struct {
 
 	syncMu             sync.Mutex
 	running            map[string]bool
+	emailRunning       map[string]bool
 	promRunning        map[string]bool
 	nodeResRunning     map[string]bool
 	evalRunning        map[string]bool
@@ -98,6 +99,8 @@ type Server struct {
 
 	elecMu    sync.RWMutex
 	elecState map[string]*userElecState
+
+	emailParser emailParseFunc
 }
 
 func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSvc *auth.Service, reg *collector.Registry, rdap *registrar.RDAP, baseCur string) *Server {
@@ -112,6 +115,7 @@ func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSv
 		BaseCurDefault:     baseCur,
 		StartedAt:          time.Now().UTC(),
 		running:            map[string]bool{},
+		emailRunning:       map[string]bool{},
 		promRunning:        map[string]bool{},
 		nodeResRunning:     map[string]bool{},
 		evalRunning:        map[string]bool{},
@@ -135,6 +139,25 @@ func NewServer(store *db.DB, cipher *crypto.Cipher, fx *currency.Service, authSv
 		Budget:             s.GetMonthlyBudget,
 		TotalSpend:         s.ComputeCurrentMonthlyTotal,
 		AttributeAlert:     s.attributeAlertForNotify,
+		PowerTierForecast: func(ctx context.Context, userID string) *notify.PowerTierAlertInfo {
+			tariff := s.GetElectricityTariff(ctx, userID)
+			est := s.ResolveElectricityEstimate(ctx, userID)
+			f := promcol.PredictAnnualTierJump(est.KWh, est.PriorYTDKWh, tariff, time.Now().UTC())
+			if f == nil {
+				return nil
+			}
+			return &notify.PowerTierAlertInfo{
+				CurrentTier:         f.CurrentTier,
+				YTDKWh:              f.YTDKWh,
+				RemainingKWh:        f.RemainingKWh,
+				DaysUntilJump:       f.DaysUntilJump,
+				EstimatedJumpDate:   f.EstimatedJumpDate,
+				WillJumpThisYear:    f.WillJumpThisYear,
+				AlreadyMaxTier:      f.AlreadyMaxTier,
+				DeltaPer100WMonthly: f.DeltaPer100WMonthly,
+				Currency:            f.Currency,
+			}
+		},
 	}
 	return s
 }
@@ -1699,6 +1722,55 @@ func (s *Server) StartScheduler(ctx context.Context, tickSeconds int) <-chan str
 					}
 
 					llmCfg := s.GetLLMConfig(ctx, uid)
+
+					// Poll enabled IMAP billing inboxes when due (skip in demo mode or without LLM ready)
+					if !s.DemoMode && llmCfg.IsReady() {
+						if inboxes, err := s.Store.ListEmailInboxes(ctx, uid); err == nil {
+							for _, in := range inboxes {
+								if !in.Enabled {
+									continue
+								}
+								due := in.LastSyncAt == ""
+								if !due {
+									if last, err := time.Parse(time.RFC3339, in.LastSyncAt); err == nil {
+										interval := time.Duration(in.SyncIntervalMinutes) * time.Minute
+										if interval < 5*time.Minute {
+											interval = 5 * time.Minute
+										}
+										due = utc.Sub(last) >= interval
+									} else {
+										due = true
+									}
+								}
+								if !due {
+									continue
+								}
+								inID := in.ID
+								s.syncMu.Lock()
+								inBusy := s.emailRunning[inID]
+								if !inBusy {
+									s.emailRunning[inID] = true
+								}
+								s.syncMu.Unlock()
+								if !inBusy {
+									wg.Add(1)
+									go func() {
+										defer wg.Done()
+										defer func() {
+											s.syncMu.Lock()
+											delete(s.emailRunning, inID)
+											s.syncMu.Unlock()
+										}()
+										mCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+										defer cancel()
+										if _, err := s.SyncEmailInbox(mCtx, uid, inID); err != nil {
+											slog.Warn("email inbox sync failed", "user_id", uid, "inbox_id", inID, "err", err)
+										}
+									}()
+								}
+							}
+						}
+					}
 
 					// Refresh scheduled AI cost & utilization insights (daily/weekly/monthly, deduped per period)
 					if s.isInsightsDue(ctx, uid, llmCfg, utc) {

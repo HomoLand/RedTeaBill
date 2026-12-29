@@ -215,6 +215,40 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
               )}
             </div>
           )}
+          {elec?.tier_forecast && !elec.tier_forecast.already_max_tier && (
+            <div
+              className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg border text-xs tabular-nums ${
+                elec.tier_forecast.will_jump_this_year
+                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+                  : 'bg-[var(--surface-subtle)] border-[var(--border)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+              <span className="min-w-0">
+                {elec.tier_forecast.will_jump_this_year && elec.tier_forecast.estimated_jump_date
+                  ? t('infra.power.tierJumpThisYear', {
+                      date: elec.tier_forecast.estimated_jump_date,
+                      tier: Number(elec.tier_forecast.current_tier) + 1,
+                      kwh: Number.isFinite(Number(elec.tier_forecast.remaining_kwh))
+                        ? Number(elec.tier_forecast.remaining_kwh).toFixed(0)
+                        : '0',
+                      delta: fmtMoney(
+                        Number.isFinite(Number(elec.tier_forecast.delta_per_100w_monthly))
+                          ? Number(elec.tier_forecast.delta_per_100w_monthly)
+                          : 0,
+                        elec.tier_forecast.currency || tariffCur,
+                        lang
+                      ),
+                    })
+                  : t('infra.power.tierJumpNextYear', {
+                      tier: Number(elec.tier_forecast.current_tier) || 1,
+                      kwh: Number.isFinite(Number(elec.tier_forecast.remaining_kwh))
+                        ? Number(elec.tier_forecast.remaining_kwh).toFixed(0)
+                        : '0',
+                    })}
+              </span>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2.5 sm:gap-4 items-stretch">
             <div className="rounded-lg bg-[var(--surface-2)] border border-[var(--border)] p-3 sm:p-3.5 min-w-0 flex flex-col justify-between">
               <div className="text-[11px] sm:text-xs text-[var(--text-muted)] truncate">

@@ -245,6 +245,19 @@ func BuildNotifier(ch db.NotificationChannel, secrets map[string]string, client 
 	}
 }
 
+// PowerTierAlertInfo carries the subset of annual electricity tier-jump forecast needed by alert evaluation.
+type PowerTierAlertInfo struct {
+	CurrentTier         int
+	YTDKWh              float64
+	RemainingKWh        float64
+	DaysUntilJump       int
+	EstimatedJumpDate   string
+	WillJumpThisYear    bool
+	AlreadyMaxTier      bool
+	DeltaPer100WMonthly float64
+	Currency            string
+}
+
 // Evaluator evaluates all alert rules against DB state with per-day deduplication.
 type Evaluator struct {
 	Store              *db.DB
@@ -256,6 +269,7 @@ type Evaluator struct {
 	Budget             func(ctx context.Context, userID string) float64
 	TotalSpend         func(ctx context.Context, userID string) float64
 	AttributeAlert     func(ctx context.Context, userID string, alert AlertPayload) string
+	PowerTierForecast  func(ctx context.Context, userID string) *PowerTierAlertInfo
 }
 
 func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) (int, error) {
@@ -516,6 +530,125 @@ func (e *Evaluator) Evaluate(ctx context.Context, userID string, now time.Time) 
 					})
 				}
 			}
+		}
+	}
+
+	// 7. Spend velocity (burn rate) spike across cloud & AI snapshots
+	if r, ok := ruleMap["spend_velocity_spike"]; ok && r.Enabled {
+		mult := parseFloatField(r.ThresholdJSON, "multiplier", 3.0)
+		minDaily := parseFloatField(r.ThresholdJSON, "min_daily_amount", 5.0)
+		threshCur := strings.ToUpper(strings.TrimSpace(parseStringField(r.ThresholdJSON, "currency", "USD")))
+		if threshCur == "" || threshCur == "RTB" {
+			threshCur = "USD"
+		}
+		cutoff := now.UTC().Add(-14 * 24 * time.Hour).Format(time.RFC3339)
+
+		if cloudHist, err := e.Store.ListCloudSnapshotsSince(ctx, userID, cutoff); err == nil {
+			bySrc := map[string][]db.CloudSnapshot{}
+			for _, s := range cloudHist {
+				bySrc[s.SourceID] = append(bySrc[s.SourceID], s)
+			}
+			for srcID, list := range bySrc {
+				pts := make([]renewal.SpendPoint, 0, len(list))
+				for _, s := range list {
+					tParsed, err := time.Parse(time.RFC3339, s.SyncedAt)
+					if err != nil {
+						continue
+					}
+					pts = append(pts, renewal.SpendPoint{
+						Timestamp:        tParsed,
+						CumulativeSpend:  s.MTDSpend,
+						RemainingBalance: s.Balance,
+					})
+				}
+				last := list[len(list)-1]
+				minDailyNative := minDaily
+				if e.FX != nil && !strings.EqualFold(last.Currency, threshCur) {
+					minDailyNative = e.FX.Convert(minDaily, threshCur, last.Currency)
+				}
+				br := renewal.EvaluateBurnRate(pts, mult, minDailyNative, now)
+				if br.IsSpike {
+					acctName := last.AccountName
+					if nm := sourceNames[srcID]; nm != "" {
+						acctName = nm
+					}
+					runwayMsg := ""
+					if br.RunwayHours > 0 {
+						runwayMsg = fmt.Sprintf(", est. runway %.0fh", br.RunwayHours)
+					}
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "spend_velocity_spike",
+						EntityKey: "cloud:" + srcID,
+						Severity:  "critical",
+						Title:     fmt.Sprintf("Spend spike: %s (%.1fx)", acctName, br.SpikeRatio),
+						Message:   fmt.Sprintf("%s 24h burn rate %.2f %s/day vs %.2f %s/day baseline (%.1fx%s)", acctName, br.DailyRate24h, last.Currency, br.BaselineDailyRate, last.Currency, br.SpikeRatio, runwayMsg),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
+
+		if aiHist, err := e.Store.ListAICreditSnapshotsSince(ctx, userID, cutoff); err == nil {
+			bySrc := map[string][]db.AICreditSnapshot{}
+			for _, s := range aiHist {
+				bySrc[s.SourceID] = append(bySrc[s.SourceID], s)
+			}
+			for srcID, list := range bySrc {
+				pts := make([]renewal.SpendPoint, 0, len(list))
+				for _, s := range list {
+					tParsed, err := time.Parse(time.RFC3339, s.SyncedAt)
+					if err != nil {
+						continue
+					}
+					pts = append(pts, renewal.SpendPoint{
+						Timestamp:        tParsed,
+						CumulativeSpend:  s.TotalUsage,
+						RemainingBalance: s.RemainingBalance,
+					})
+				}
+				last := list[len(list)-1]
+				minDailyNative := minDaily
+				if e.FX != nil && !strings.EqualFold(last.Currency, threshCur) {
+					minDailyNative = e.FX.Convert(minDaily, threshCur, last.Currency)
+				}
+				br := renewal.EvaluateBurnRate(pts, mult, minDailyNative, now)
+				if br.IsSpike {
+					acctName := last.AccountName
+					if nm := sourceNames[srcID]; nm != "" {
+						acctName = nm
+					}
+					runwayMsg := ""
+					if br.RunwayHours > 0 {
+						runwayMsg = fmt.Sprintf(", est. runway %.0fh", br.RunwayHours)
+					}
+					alerts = append(alerts, AlertPayload{
+						RuleType:  "spend_velocity_spike",
+						EntityKey: "ai:" + srcID,
+						Severity:  "critical",
+						Title:     fmt.Sprintf("AI spend spike: %s (%.1fx)", acctName, br.SpikeRatio),
+						Message:   fmt.Sprintf("%s 24h burn rate %.2f %s/day vs %.2f %s/day baseline (%.1fx%s)", acctName, br.DailyRate24h, last.Currency, br.BaselineDailyRate, last.Currency, br.SpikeRatio, runwayMsg),
+						Timestamp: ts,
+					})
+				}
+			}
+		}
+	}
+
+	// 8. Annual tiered electricity jump-tier prediction
+	if r, ok := ruleMap["power_tier_jump"]; ok && r.Enabled && e.PowerTierForecast != nil {
+		daysBefore := int(parseFloatField(r.ThresholdJSON, "days_before", 14))
+		if daysBefore < 1 {
+			daysBefore = 14
+		}
+		if f := e.PowerTierForecast(ctx, userID); f != nil && !f.AlreadyMaxTier && f.WillJumpThisYear && f.DaysUntilJump <= daysBefore {
+			alerts = append(alerts, AlertPayload{
+				RuleType:  "power_tier_jump",
+				EntityKey: fmt.Sprintf("power:tier:%d", f.CurrentTier+1),
+				Severity:  "warning",
+				Title:     fmt.Sprintf("Power tier jump in %d day(s) → Tier %d", f.DaysUntilJump, f.CurrentTier+1),
+				Message:   fmt.Sprintf("YTD %.0f kWh, %.0f kWh remaining until %s (est. +%.2f %s/mo per 100W)", f.YTDKWh, f.RemainingKWh, f.EstimatedJumpDate, f.DeltaPer100WMonthly, f.Currency),
+				Timestamp: ts,
+			})
 		}
 	}
 

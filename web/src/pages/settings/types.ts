@@ -99,6 +99,7 @@ export interface LLMSettings {
   telegram_bot_enabled?: boolean
   telegram_channel_id?: string
   telegram_allowed_chat_ids?: string
+  offer_allowed_domains?: string
   source_id?: string
 }
 
@@ -161,4 +162,51 @@ export interface APITokenItem {
   token_prefix: string
   revoked_at?: string | null
   created_at?: string
+}
+
+export interface EmailInboxItem {
+  id: string
+  name: string
+  host: string
+  port: number
+  use_tls: boolean
+  starttls: boolean
+  username: string
+  masked_password?: string
+  folder: string
+  sender_filter: string
+  lookback_days: number
+  sync_interval_minutes: number
+  enabled: boolean
+  last_uid: number
+  last_sync_at: string
+  last_status: string
+  last_error: string
+  created_at: string
+  updated_at: string
+}
+
+export interface EmailMessageItem {
+  id: string
+  inbox_id: string
+  message_id: string
+  imap_uid: number
+  from_addr: string
+  subject: string
+  received_at: string
+  stage: 'notice' | 'paid' | 'confirmed' | 'irrelevant' | string
+  merge_status: string
+  invoice_key: string
+  invoice_number: string
+  vendor: string
+  amount: number
+  currency: string
+  due_date: string
+  paid_date: string
+  matched_subscription_id: string
+  draft_id: string
+  notice_notified: boolean
+  summary: string
+  raw_excerpt: string
+  created_at: string
 }

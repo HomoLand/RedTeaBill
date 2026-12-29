@@ -310,6 +310,7 @@ export const App: React.FC = () => {
         {page === 'calendar' && (
           <CalendarPage
             lang={lang}
+            aiEnabled={Boolean(auth.ai?.ready)}
             aiRenewalEnabled={Boolean(auth.ai?.renewal_advice)}
             refreshTick={refreshTick}
             onChanged={bumpRefresh}
@@ -322,6 +323,7 @@ export const App: React.FC = () => {
             refreshTick={refreshTick}
             activeTab={infraTab}
             onTabChange={setInfraTab}
+            aiEnabled={Boolean(auth.ai?.ready)}
             onChanged={bumpRefresh}
             onNavigate={handleNavigate}
             onQuickAddBill={handleQuickAddBill}

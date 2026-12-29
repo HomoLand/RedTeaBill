@@ -106,6 +106,43 @@ type Config struct {
 	TelegramBotEnabled      bool            `json:"telegram_bot_enabled"`
 	TelegramChannelID       string          `json:"telegram_channel_id,omitempty"`
 	TelegramAllowedChatIDs  string          `json:"telegram_allowed_chat_ids,omitempty"`
+	OfferAllowedDomains     string          `json:"offer_allowed_domains,omitempty"`
+}
+
+var defaultOfferAllowedDomains = []string{
+	"lowendtalk.com",
+	"lowendspirit.com",
+	"nodeseek.com",
+	"hostloc.com",
+	"lowendbox.com",
+}
+
+// EffectiveOfferAllowedDomains returns normalized allowlisted hostnames for offer URL fetching.
+func (c Config) EffectiveOfferAllowedDomains() []string {
+	raw := strings.TrimSpace(c.OfferAllowedDomains)
+	if raw == "" {
+		out := make([]string, len(defaultOfferAllowedDomains))
+		copy(out, defaultOfferAllowedDomains)
+		return out
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		h := strings.ToLower(strings.TrimSpace(part))
+		h = strings.TrimPrefix(h, ".")
+		if h == "" || strings.ContainsAny(h, "/:@?# ") {
+			continue
+		}
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	if len(out) == 0 {
+		out = make([]string, len(defaultOfferAllowedDomains))
+		copy(out, defaultOfferAllowedDomains)
+	}
+	return out
 }
 
 func (c Config) IsReady() bool {

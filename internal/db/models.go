@@ -283,3 +283,56 @@ type EntryDraft struct {
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
 }
+
+// EmailInbox stores an IMAP mailbox configuration for automated billing email ingestion.
+type EmailInbox struct {
+	ID                  string `json:"id"`
+	UserID              string `json:"-"`
+	Name                string `json:"name"`
+	Host                string `json:"host"`
+	Port                int    `json:"port"`
+	UseTLS              bool   `json:"use_tls"`
+	StartTLS            bool   `json:"starttls"`
+	Username            string `json:"username"`
+	SecretsEnc          string `json:"-"`
+	MaskedPassword      string `json:"masked_password,omitempty"`
+	Folder              string `json:"folder"`
+	SenderFilter        string `json:"sender_filter"`
+	LookbackDays        int    `json:"lookback_days"`
+	SyncIntervalMinutes int    `json:"sync_interval_minutes"`
+	Enabled             bool   `json:"enabled"`
+	LastUID             uint32 `json:"last_uid"`
+	LastSyncAt          string `json:"last_sync_at"`
+	LastStatus          string `json:"last_status"`
+	LastError           string `json:"last_error"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
+}
+
+// EmailMessage stores a parsed billing email and its Notice -> Paid -> Confirmed merge state.
+type EmailMessage struct {
+	ID                    string  `json:"id"`
+	UserID                string  `json:"-"`
+	InboxID               string  `json:"inbox_id"`
+	MessageID             string  `json:"message_id"`
+	IMAPUID               uint32  `json:"imap_uid"`
+	FromAddr              string  `json:"from_addr"`
+	Subject               string  `json:"subject"`
+	ReceivedAt            string  `json:"received_at"`
+	Stage                 string  `json:"stage"`        // notice | paid | confirmed | irrelevant
+	MergeStatus           string  `json:"merge_status"` // awaiting_payment | merged_into_paid | merged_from_notice | draft_created | merged_duplicate | enriched_existing | filtered | ignored
+	InvoiceKey            string  `json:"invoice_key"`
+	InvoiceNumber         string  `json:"invoice_number"`
+	Vendor                string  `json:"vendor"`
+	Amount                float64 `json:"amount"`
+	Currency              string  `json:"currency"`
+	DueDate               string  `json:"due_date"`
+	PaidDate              string  `json:"paid_date"`
+	MatchedSubscriptionID string  `json:"matched_subscription_id"`
+	DraftID               string  `json:"draft_id"`
+	NoticeNotified        bool    `json:"notice_notified"`
+	Summary               string  `json:"summary"`
+	RawExcerpt            string  `json:"raw_excerpt"`
+	CreatedAt             string  `json:"created_at"`
+	UpdatedAt             string  `json:"updated_at"`
+}

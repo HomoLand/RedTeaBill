@@ -16,6 +16,7 @@ export const InfrastructurePage: React.FC<{
   refreshTick: number
   activeTab?: InfraSection
   onTabChange?: (tab: InfraSection) => void
+  aiEnabled?: boolean
   onChanged: () => void
   onNavigate: (p: PageKey, subTab?: SettingsSection | InfraSection) => void
   onQuickAddBill?: (category: string) => void
@@ -25,6 +26,7 @@ export const InfrastructurePage: React.FC<{
   refreshTick,
   activeTab,
   onTabChange,
+  aiEnabled = false,
   onChanged,
   onNavigate,
   onQuickAddBill,
@@ -210,6 +212,7 @@ export const InfrastructurePage: React.FC<{
               lang={lang}
               cloudAccounts={cloudAccounts}
               providerMap={providerMap}
+              burnRates={data?.burn_rates || {}}
               busy={busy}
               onSync={() => syncScope('cloud')}
               onNavigate={onNavigate}
@@ -224,6 +227,7 @@ export const InfrastructurePage: React.FC<{
               rates={rates}
               lowBalanceEnabled={lowRule.enabled}
               lowBalanceThreshold={lowRule.threshold}
+              burnRates={data?.burn_rates || {}}
               busy={busy}
               onSync={() => syncScope('ai')}
               onNavigate={onNavigate}
@@ -234,9 +238,13 @@ export const InfrastructurePage: React.FC<{
               lang={lang}
               vpsList={vpsList}
               providerMap={providerMap}
+              vpsEfficiency={data?.vps_efficiency}
+              baseCurrency={cur}
+              aiEnabled={aiEnabled}
               busy={busy}
               onSync={() => syncScope('vps')}
               onNavigate={onNavigate}
+              onToast={onToast}
             />
           )}
           {tab === 'power' && (

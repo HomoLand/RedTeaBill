@@ -229,7 +229,7 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 		UserID: uid, SourceID: aliCNID, Provider: "aliyun", AccountName: "阿里云 · 国内主账号",
 		Balance: 520.00, CashBalance: 220.00, CreditBalance: 300.00, CreditsApplied: 48.50, MTDSpend: 109.50, Currency: "CNY",
 		ServicesJSON: string(aliCNSvcs), TrafficRemainingGB: 142.5, TrafficTotalGB: 200,
-		ExtraJSON: `{"site":"cn"}`, SyncedAt: nowStr,
+		ExtraJSON: `{"site":"cn","credit_expires_at":"` + day(45) + `"}`, SyncedAt: nowStr,
 	})
 
 	aliIntlSvcs, _ := json.Marshal([]db.CloudServiceCost{
@@ -564,6 +564,82 @@ func (s *Server) SeedDemoData(ctx context.Context) error {
 	}
 	if repBytes, err := json.Marshal(demoReport); err == nil {
 		_ = s.Store.SetUserSetting(ctx, uid, costInsightsSettingKey, string(repBytes), false)
+	}
+
+	// 12. Seed disabled demo IMAP inbox + realistic Notice -> Paid -> Confirmed email timeline
+	demoInboxEnc, _ := s.Cipher.EncryptMap(map[string]string{"password": "demo-app-password"})
+	demoInbox := &db.EmailInbox{
+		UserID:              uid,
+		Name:                "账单邮箱 (Demo)",
+		Host:                "imap.example.com",
+		Port:                993,
+		UseTLS:              true,
+		Username:            "billing@example.com",
+		SecretsEnc:          demoInboxEnc,
+		Folder:              "INBOX",
+		LookbackDays:        7,
+		SyncIntervalMinutes: 30,
+		Enabled:             false,
+		LastSyncAt:          nowStr,
+		LastStatus:          "ok",
+	}
+	_ = s.Store.CreateEmailInbox(ctx, demoInbox)
+
+	demoEmailDraft := &db.EntryDraft{
+		UserID:      uid,
+		Source:      "email",
+		Status:      "pending",
+		Title:       "Hetzner Falkenstein",
+		Action:      "add_bill",
+		PayloadJSON: `{"action":"add_bill","name":"Hetzner Falkenstein","vendor":"hetzner","category":"vps","currency":"EUR","amount":4.51,"paid_amount":4.51,"paid_date":"` + day(-1) + `","period_end":"` + day(29) + `"}`,
+		Note:        "#INV-2026-1288 · Confirmed through " + day(29),
+	}
+	_ = s.Store.CreateEntryDraft(ctx, demoEmailDraft)
+
+	demoEmailMsgs := []*db.EmailMessage{
+		{
+			UserID: uid, InboxID: demoInbox.ID, MessageID: "<demo-hz-notice@hetzner.com>",
+			FromAddr: "billing@hetzner.com", Subject: "Invoice #INV-2026-1288 due soon",
+			ReceivedAt: now.AddDate(0, 0, -3).Format(time.RFC3339),
+			Stage: "notice", MergeStatus: "merged_into_paid",
+			InvoiceKey: "hetzner:inv-2026-1288", InvoiceNumber: "INV-2026-1288",
+			Vendor: "hetzner", Amount: 4.51, Currency: "EUR", DueDate: day(2),
+			DraftID: demoEmailDraft.ID, NoticeNotified: true,
+			Summary: "Hetzner 月度续费待付款通知（已自动合并）",
+		},
+		{
+			UserID: uid, InboxID: demoInbox.ID, MessageID: "<demo-hz-paid@hetzner.com>",
+			FromAddr: "billing@hetzner.com", Subject: "Payment received for #INV-2026-1288",
+			ReceivedAt: now.AddDate(0, 0, -1).Format(time.RFC3339),
+			Stage: "paid", MergeStatus: "merged_from_notice",
+			InvoiceKey: "hetzner:inv-2026-1288", InvoiceNumber: "INV-2026-1288",
+			Vendor: "hetzner", Amount: 4.51, Currency: "EUR", PaidDate: day(-1),
+			DraftID: demoEmailDraft.ID,
+			Summary: "已收款 €4.51，已与通知合并生成草稿",
+		},
+		{
+			UserID: uid, InboxID: demoInbox.ID, MessageID: "<demo-hz-conf@hetzner.com>",
+			FromAddr: "billing@hetzner.com", Subject: "Service renewed through " + day(29),
+			ReceivedAt: now.Add(-6 * time.Hour).Format(time.RFC3339),
+			Stage: "confirmed", MergeStatus: "enriched_existing",
+			InvoiceKey: "hetzner:inv-2026-1288", InvoiceNumber: "INV-2026-1288",
+			Vendor: "hetzner", Amount: 4.51, Currency: "EUR", PaidDate: day(-1),
+			DraftID: demoEmailDraft.ID,
+			Summary: "续费确认函已补充有效期，未重复建单",
+		},
+		{
+			UserID: uid, InboxID: demoInbox.ID, MessageID: "<demo-gc-notice@greencloudvps.com>",
+			FromAddr: "billing@greencloudvps.com", Subject: "Upcoming Renewal Notice #GC-90421",
+			ReceivedAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+			Stage: "notice", MergeStatus: "awaiting_payment",
+			InvoiceKey: "greencloudvps:gc-90421", InvoiceNumber: "GC-90421",
+			Vendor: "greencloudvps", Amount: 25.00, Currency: "USD", DueDate: day(4),
+			NoticeNotified: true,
+			Summary: "东京节点即将到期，已推送续费提醒",
+		},
+	}
+	for _, em := range demoEmailMsgs {
+		_ = s.Store.InsertEmailMessage(ctx, em)
 	}
 
 	slog.Info("demo data seeded successfully", "admin_user", "admin", "subscriptions", len(subs), "domains", len(domains))

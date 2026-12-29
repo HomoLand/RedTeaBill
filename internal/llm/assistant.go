@@ -88,6 +88,7 @@ type AssistantTurnResult struct {
 	KeyMetrics      []QAMetric       `json:"key_metrics,omitempty"`
 	MatchedItems    []QAMatchedItem  `json:"matched_items,omitempty"`
 	SuggestedNav    *QANavHint       `json:"suggested_nav,omitempty"`
+	Visual          *QAVisual        `json:"visual,omitempty"`
 	WhatIf          *WhatIfReport    `json:"what_if,omitempty"`
 	ProposedActions []ProposedAction `json:"proposed_actions,omitempty"`
 	Model           string           `json:"model"`
@@ -172,11 +173,13 @@ func RunAssistantTurn(
 		"- You NEVER execute mutations directly. Whenever you emit proposed_actions, briefly explain what will change and tell the user to confirm or save to drafts.\n" +
 		"- ONLY cite exact numbers, names, and IDs from the provided JSON context. Never invent IDs or omitted metrics.\n" +
 		"- When traffic_collected=false, never interpret used_gb=0 as zero traffic. When usage_only=true or balance_supported=false, never interpret 0 balance as low balance.\n" +
-		"- Allowed alert rule_type values: expiry_reminder, cloud_low_balance, ai_low_balance, monthly_budget_exceeded, sync_failure, vps_traffic_high.\n" +
+		"- Allowed alert rule_type values: expiry_reminder, cloud_low_balance, ai_low_balance, monthly_budget_exceeded, sync_failure, vps_traffic_high, spend_velocity_spike, power_tier_jump.\n" +
+		"- Optionally include \"visual\" (type: bar|line|pie|table, max 12 points/rows) ONLY when comparing vendors/nodes/categories or trends helps clarity.\n" +
+		"- For what_if, assign deal_grade (gem|good|meh|pass), peer_comparisons (max 4), and trade_in_plan when retiring an idle node makes sense.\n" +
 		"- Allowed suggested_nav pages: dashboard, subscriptions (sub_tab: plans|bills|drafts), calendar, infra (sub_tab: cloud|ai|vps|power|domains), settings (sub_tab: billing|sources|alerts|llm|auth).\n" +
 		"- " + langDirective + "\n" +
 		"- Wrap your final answer in a single " + jsonFence + "json ... " + jsonFence + " block matching:\n" +
-		`{"intent":"qa|what_if|entry|mutate","answer":"...","key_metrics":[{"label":"...","value":"..."}],"matched_items":[{"name":"...","detail":"...","amount":"..."}],"suggested_nav":{"page":"subscriptions","sub_tab":"plans","category":"","query":"","label":"..."},"what_if":{"verdict":"buy|caution|skip|replace","headline":"...","summary":"...","candidate":{"name":"...","category":"vps","vendor":"...","amount":25,"currency":"USD","billing_cycle":"annual","custom_cycle_months":12},"overlapping_assets":[{"name":"...","reason":"..."}],"replaceable_candidates":[{"name":"...","reason":"..."}],"pros":["..."],"cons":["..."],"suggested_action":"..."},"proposed_actions":[{"type":"update_subscription","summary":"...","target_id":"<exact existing id>","target_name":"...","update_sub":{"status":"paused","auto_renew":false,"add_tags":["tag"]}},{"type":"create_subscription","summary":"...","entry":{"action":"create_subscription","name":"...","category":"vps","vendor":"...","currency":"USD","amount":25,"billing_cycle":"annual","next_renewal_date":"2027-01-15","auto_renew":false,"traffic_quota_gb":1000,"traffic_reset_day":1,"traffic_mode":"both"}},{"type":"renew_subscription","summary":"...","target_id":"<exact existing id>","target_name":"...","renew_sub":{"paid_amount":20,"list_amount":25,"discount_amount":5,"paid_date":"2026-12-29","promo_note":""}},{"type":"update_budget","summary":"...","update_budget":{"monthly_budget":1000,"monthly_budget_currency":"CNY"}},{"type":"update_alert_rule","summary":"...","update_alert_rule":{"rule_type":"vps_traffic_high","enabled":true,"threshold_json":"{\"percent\":80}"}}]}`
+		`{"intent":"qa|what_if|entry|mutate","answer":"...","key_metrics":[{"label":"...","value":"..."}],"matched_items":[{"name":"...","detail":"...","amount":"..."}],"suggested_nav":{"page":"subscriptions","sub_tab":"plans","category":"","query":"","label":"..."},"visual":{"type":"bar","title":"...","unit":"CNY","series_name":"...","data":[{"label":"VendorA","value":120}]},"what_if":{"verdict":"buy|caution|skip|replace","deal_grade":"gem|good|meh|pass","headline":"...","summary":"...","candidate":{"name":"...","category":"vps","vendor":"...","amount":25,"currency":"USD","billing_cycle":"annual","custom_cycle_months":12},"overlapping_assets":[{"name":"...","reason":"..."}],"replaceable_candidates":[{"name":"...","reason":"..."}],"peer_comparisons":[{"name":"...","vendor":"...","specs":"2C2G 1T","monthly_cost":0,"util_pct":35,"note":"..."}],"trade_in_plan":{"replace_targets":["..."],"net_monthly_delta":-10,"net_annual_rtb":-30,"latest_cancel_date":"YYYY-MM-DD","summary":"..."},"pros":["..."],"cons":["..."],"suggested_action":"..."},"proposed_actions":[{"type":"update_subscription","summary":"...","target_id":"<exact existing id>","target_name":"...","update_sub":{"status":"paused","auto_renew":false,"add_tags":["tag"]}},{"type":"create_subscription","summary":"...","entry":{"action":"create_subscription","name":"...","category":"vps","vendor":"...","currency":"USD","amount":25,"billing_cycle":"annual","next_renewal_date":"2027-01-15","auto_renew":false,"traffic_quota_gb":1000,"traffic_reset_day":1,"traffic_mode":"both"}},{"type":"renew_subscription","summary":"...","target_id":"<exact existing id>","target_name":"...","renew_sub":{"paid_amount":20,"list_amount":25,"discount_amount":5,"paid_date":"2026-12-29","promo_note":""}},{"type":"update_budget","summary":"...","update_budget":{"monthly_budget":1000,"monthly_budget_currency":"CNY"}},{"type":"update_alert_rule","summary":"...","update_alert_rule":{"rule_type":"vps_traffic_high","enabled":true,"threshold_json":"{\"percent\":80}"}}]}`
 
 	cappedSubs := existing
 	if len(cappedSubs) > 100 {
@@ -247,6 +250,7 @@ func RunAssistantTurn(
 		KeyMetrics      []QAMetric       `json:"key_metrics"`
 		MatchedItems    []QAMatchedItem  `json:"matched_items"`
 		SuggestedNav    *QANavHint       `json:"suggested_nav"`
+		Visual          *QAVisual        `json:"visual"`
 		WhatIf          *WhatIfReport    `json:"what_if"`
 		ProposedActions []ProposedAction `json:"proposed_actions"`
 	}
@@ -383,6 +387,7 @@ func RunAssistantTurn(
 		KeyMetrics:      metrics,
 		MatchedItems:    matched,
 		SuggestedNav:    nav,
+		Visual:          normalizeQAVisual(parsed.Visual),
 		WhatIf:          whatIf,
 		ProposedActions: actions,
 		Model:           modelName,

@@ -8,6 +8,7 @@ import { GeneralTab } from './settings/GeneralTab'
 import { FXTab } from './settings/FXTab'
 import { ElectricityTariffCard } from './settings/ElectricityTariffCard'
 import { SourcesTab } from './settings/SourcesTab'
+import { EmailInboxesCard } from './settings/EmailInboxesCard'
 import { PrometheusTab } from './settings/PrometheusTab'
 import { PowerSourceCard } from './settings/PowerSourceCard'
 import { TrafficSourceCard } from './settings/TrafficSourceCard'
@@ -306,6 +307,13 @@ export const SettingsPage: React.FC<{
                 onChanged={onChanged}
                 onToast={onToast}
                 onSourcesLoaded={setSources}
+              />
+              <EmailInboxesCard
+                lang={lang}
+                aiReady={Boolean(llmCfg.enabled && hasLLMKey)}
+                refreshTick={refreshTick}
+                onChanged={onChanged}
+                notify={notify}
               />
               <PrometheusTab
                 lang={lang}

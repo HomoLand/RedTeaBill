@@ -5,9 +5,13 @@ import { formatVendor } from '../lib/providers'
 import { Lang, createTranslator } from '../i18n'
 import { Modal } from '../components/Modal'
 import { FluentInfoBar, FluentBadge, type ToastFn } from '../components/FluentUI'
+import { SegmentedControl } from '../components/PagePrimitives'
+import { ForecastView } from './calendar/ForecastView'
+import { WrappedModal } from '../components/WrappedModal'
 
 interface CalendarPageProps {
   lang: Lang
+  aiEnabled?: boolean
   aiRenewalEnabled?: boolean
   refreshTick: number
   onChanged: () => void
@@ -16,6 +20,7 @@ interface CalendarPageProps {
 
 export const CalendarPage: React.FC<CalendarPageProps> = ({
   lang,
+  aiEnabled,
   aiRenewalEnabled,
   refreshTick,
   onChanged,
@@ -28,6 +33,8 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
   const [data, setData] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [selectedDay, setSelectedDay] = useState<{ date: string; events: any[] } | null>(null)
+  const [viewMode, setViewMode] = useState<'calendar' | 'forecast'>('calendar')
+  const [wrappedOpen, setWrappedOpen] = useState(false)
   const [renewingId, setRenewingId] = useState<string | null>(null)
   const [adviceMap, setAdviceMap] = useState<Record<string, any>>({})
   const [adviceLoadingIds, setAdviceLoadingIds] = useState<Record<string, boolean>>({})
@@ -225,6 +232,40 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
 
   return (
     <div className="space-y-3.5 sm:space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <SegmentedControl
+          size="md"
+          value={viewMode}
+          onChange={setViewMode}
+          items={[
+            { value: 'calendar' as const, label: t('forecast.tabCalendar') },
+            { value: 'forecast' as const, label: t('forecast.tabForecast') },
+          ]}
+        />
+        <button
+          type="button"
+          onClick={() => setWrappedOpen(true)}
+          className="btn-secondary !h-8 !min-h-0 !py-0 !px-2.5 text-xs shrink-0 whitespace-nowrap"
+        >
+          <Coffee className="w-3.5 h-3.5 text-[var(--accent)]" />
+          <span>{t('wrapped.triggerBtn')}</span>
+        </button>
+      </div>
+
+      <WrappedModal
+        lang={lang}
+        open={wrappedOpen}
+        aiEnabled={aiEnabled}
+        initialYear={year}
+        initialMonth={month}
+        onClose={() => setWrappedOpen(false)}
+        onToast={onToast}
+      />
+
+      {viewMode === 'forecast' ? (
+        <ForecastView lang={lang} refreshTick={refreshTick} onToast={onToast} />
+      ) : (
+        <>
       <div className="card p-3.5 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
           {/* Bilaterally anchored month nav on mobile, inline cluster on desktop */}
@@ -721,6 +762,8 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
           })}
         </div>
       </Modal>
+        </>
+      )}
     </div>
   )
 }

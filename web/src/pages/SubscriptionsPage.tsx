@@ -73,6 +73,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
   const [draftsLoading, setDraftsLoading] = useState(false)
   const [draftBusy, setDraftBusy] = useState(false)
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null)
+  const [batchDeleteDraftIds, setBatchDeleteDraftIds] = useState<string[] | null>(null)
   const [plansCat, setPlansCat] = useState<string>('all')
   const [plansQuery, setPlansQuery] = useState('')
   const [billsCat, setBillsCat] = useState<string>('all')
@@ -399,7 +400,28 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
       onToast?.(t('subs.draft.deletedToast'), 'success')
       await loadDrafts()
     } catch (e: any) {
-      onToast?.(e.message || t('subs.draft.applyFailed'), 'error')
+      onToast?.(e.message || t('subs.draft.deleteFailed'), 'error')
+    } finally {
+      setDraftBusy(false)
+    }
+  }
+
+  const confirmDeleteDraftBatch = async () => {
+    if (!batchDeleteDraftIds || batchDeleteDraftIds.length === 0) return
+    setDraftBusy(true)
+    try {
+      const res = await api<{ deleted: number; failed: number }>('/api/v1/drafts/delete-batch', {
+        method: 'POST',
+        body: JSON.stringify({ ids: batchDeleteDraftIds }),
+      })
+      onToast?.(
+        t('subs.draft.batchDeletedToast', { count: res.deleted || 0 }),
+        res.failed > 0 ? 'warning' : 'success'
+      )
+      setBatchDeleteDraftIds(null)
+      await loadDrafts()
+    } catch (e: any) {
+      onToast?.(e.message || t('subs.draft.deleteFailed'), 'error')
     } finally {
       setDraftBusy(false)
     }
@@ -746,6 +768,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
           busy={draftBusy}
           onApplyOne={applyDraftOne}
           onApplyBatch={applyDraftBatch}
+          onDeleteBatch={(ids) => ids.length > 0 && setBatchDeleteDraftIds(ids)}
           onEdit={editDraftFull}
           onDelete={deleteDraftOne}
         />
@@ -919,6 +942,18 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({
         busy={deletingBill}
         onConfirm={confirmDeleteBill}
         onCancel={() => !deletingBill && setDeleteBillTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(batchDeleteDraftIds && batchDeleteDraftIds.length > 0)}
+        title={t('subs.draft.batchDeleteTitle')}
+        message={t('subs.draft.batchDeleteMsg', { count: batchDeleteDraftIds?.length || 0 })}
+        confirmLabel={t('delete')}
+        cancelLabel={t('cancel')}
+        danger
+        busy={draftBusy}
+        onConfirm={confirmDeleteDraftBatch}
+        onCancel={() => !draftBusy && setBatchDeleteDraftIds(null)}
       />
     </div>
   )

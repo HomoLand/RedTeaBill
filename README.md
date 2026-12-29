@@ -28,21 +28,24 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 
 ## ✨ Features
 
-- **Separate subscriptions and paid bills, with RedTea (`RTB`) display**
-  Recurring plans and actual payments live separately, so promos and annual discounts record cleanly. Paid bills lock their settlement FX rate while upcoming renewals use live FX; display currency can also be set to RedTea (`RTB`).
-- **Multi-cloud balances, credits, and asset sync**
-  Covers 12 cloud and edge providers, tracking cash balances, vouchers/credits, monthly spend, cloud domains, and prepaid instance billing cycles.
-- **VPS traffic and node usage**
-  Connects to VirtFusion and Virtualizor panels natively and pulls VPS cycle traffic, utilization, and hardware specs from read-only Prometheus for cross-node cost comparisons. Supports both, outbound, inbound, and max-side billing modes, unlimited-traffic plans, and inline PromQL testing with live sample previews.
+- **Separate subscriptions, paid bills, and 12-month cashflow forecasting**
+  Recurring plans and actual payments live separately, so promos and annual discounts record cleanly. Paid bills lock their settlement FX rate while upcoming renewals use live FX; display currency can also be set to RedTea (`RTB`). Includes a 12-month cashflow peak forecast with non-monthly sinking fund reserve planning and monthly or annual **RedTea Wrapped** reports with sanitized high-DPI PNG share cards.
+- **Multi-cloud balances, expiring credits, and asset sync**
+  Covers 12 cloud and edge providers, tracking cash balances, vouchers and credits with expiry tracking, monthly spend, cloud domains, and prepaid instance billing cycles.
+- **VPS traffic, cost-efficiency ladder, and node usage**
+  Connects to VirtFusion and Virtualizor panels natively and pulls VPS cycle traffic, utilization, and hardware specs from read-only Prometheus. Compares nodes on a cross-node cost-efficiency ladder with an AI consolidation advisor. Supports both, outbound, inbound, and max-side billing modes, unlimited-traffic plans, and inline PromQL testing with live sample previews.
+- **Multi-IMAP billing inbox & inbound webhook**
+  Connects multiple IMAP mailboxes or inbound email webhooks to capture billing emails automatically, merging `Notice → Paid → Confirmed` updates into one lifecycle with renewal reminders and draft staging.
 - **AI assistant**
-  - **Smart Entry, bulk import & Drafts**: Parse text, `Ctrl+V` receipts, or bulk CSV/Markdown statements at once, and stage entries from AI, manual forms, Telegram, or MCP into the Drafts inbox for batch review.
-  - **Multi-turn AI console & What-If**: Natural-language ledger Q&A, buy-before-purchase simulations, and guided edits with diff confirmation before saving.
+  - **Smart Entry, bulk import & Drafts**: Parse text, `Ctrl+V` receipts, or bulk CSV/Markdown statements at once, and stage entries from AI, manual forms, billing emails, Telegram, or MCP into Drafts for batch review, apply, and delete.
+  - **Multi-turn AI console with inline visuals**: Natural-language ledger Q&A with inline mini-charts and comparison tables, plus guided edits with diff confirmation before saving.
+  - **Upgraded What-If deal evaluator**: Scores prospective purchases with deal grading, peer comparisons, and trade-in plans across your current fleet, and parses forwarded offers or allowlisted deal links directly in Telegram.
   - **Cost insights, renewal advisor & alert attribution**: On-demand or scheduled optimization audits across traffic, node usage, and electricity; pre-renewal verdicts; concise root-cause notes on triggered alerts.
-  - **Periodic digest & Telegram Bot**: Scheduled weekly/monthly summaries plus bidirectional Telegram chat for Q&A, purchase checks, and screenshot billing with button confirmation.
+  - **Periodic digest & Telegram Bot**: Scheduled weekly or monthly summaries plus bidirectional Telegram chat for Q&A, deal evaluation, and screenshot billing with button confirmation.
   - **PromQL & custom API assist**: Generate and test PromQL from plain language, and auto-map custom AI balance or usage APIs from sample JSON or OpenAPI specs.
   - **Built-in MCP Server**: Connect external AI clients and agents to query your ledger or stage drafts.
-- **Domains, AI credits, and electricity**
-  Registrar APIs (Spaceship, Dynadot, Sav, Cloudflare) plus zero-key RDAP expiry checks; OpenAI, OpenRouter, DeepSeek, SiliconFlow, and Moonshot/Kimi balances; flat, monthly tiered, and annual cumulative tiered electricity tariffs with last-known-good hold and static wattage fallback.
+- **Domains, AI credits, electricity, and anomaly alerts**
+  Registrar APIs (Spaceship, Dynadot, Sav, Cloudflare) plus zero-key RDAP expiry checks; OpenAI, OpenRouter, DeepSeek, SiliconFlow, and Moonshot/Kimi balances; flat, monthly tiered, and annual cumulative tiered electricity tariffs with jump-tier prediction, last-known-good hold, and static wattage fallback. Alerts cover renewal countdowns, VPS traffic, expiring credits, cloud/AI spend-velocity spikes, and electricity tier jumps.
 - **Web-configured, single Go binary**
   Responsive Fluent UI 2 Dark/Light interface with installable PWA support and mobile-friendly navigation. Accounts, connection tests, notifications, and alert rules are all managed in the browser. Credentials are encrypted with AES-256-GCM; supports K8s `restricted` PSS, ForwardAuth/OIDC SSO, user management, Personal API Tokens, and daily-dedup alerts.
 
@@ -79,7 +82,8 @@ docker run --rm -e DEMO_MODE=true -p 8080:8080 ghcr.io/homoland/redteabill:lates
 | **VPS Panels** | **VirtFusion**, **Virtualizor** (monthly traffic, quotas, billing periods & optional instance sync) |
 | **Registrars & RDAP** | Spaceship, Dynadot, **Sav**, Cloudflare Registrar, zero-key universal RDAP |
 | **Model Providers** | **OpenAI** (usage-only or prepaid), OpenRouter, DeepSeek, SiliconFlow, Moonshot / Kimi, plus custom balance and usage endpoints |
-| **Power, Traffic & Alerts** | Read-only Prometheus (electricity, VPS traffic, node resources & specs), Telegram Bot (alerts, digests & AI chat), Webhook, **MCP Server** |
+| **Billing Inbox** | Multi-account IMAP & inbound email webhook with automatic `Notice → Paid → Confirmed` merging |
+| **Power, Traffic & Alerts** | Read-only Prometheus (electricity, VPS traffic, node resources & specs), Telegram Bot (alerts, digests, forwarded offers & AI chat), Webhook, **MCP Server** |
 
 ## 🚀 Deployment
 

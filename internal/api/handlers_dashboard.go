@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sort"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/HomoLand/RedTeaBill/internal/auth"
 	"github.com/HomoLand/RedTeaBill/internal/collector"
+	promcol "github.com/HomoLand/RedTeaBill/internal/collector/prometheus"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
@@ -351,4 +353,56 @@ func (s *Server) handleDashboardCalendar(w http.ResponseWriter, r *http.Request)
 		"events":        events,
 		"paid_events":   paidEvents,
 	})
+}
+
+func (s *Server) buildCashflowForecast(ctx context.Context, uid, displayCur string, now time.Time) renewal.CashflowForecast {
+	subs, _ := s.Store.ListSubscriptions(ctx, uid)
+	doms, _ := s.Store.ListDomainRecords(ctx, uid)
+	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
+	sourceNames := s.sourceNameMap(ctx, uid)
+	for i := range cloudSnaps {
+		if nm := sourceNames[cloudSnaps[i].SourceID]; nm != "" {
+			cloudSnaps[i].AccountName = nm
+		}
+	}
+	allBills, _ := s.Store.ListBills(ctx, uid, "")
+	activeBills := renewal.ResolveActiveBillsBySub(subs, allBills, now)
+	syncedBySource := s.syncedCloudMonthlyBySource(ctx, subs, activeBills, displayCur)
+	var cloudBaseline float64
+	for _, cs := range cloudSnaps {
+		mBase := s.FX.Convert(cs.MTDSpend, cs.Currency, displayCur)
+		cloudBaseline += s.effectiveCloudSnapshotMTD(cs, mBase, syncedBySource)
+	}
+	tariff := s.GetElectricityTariff(ctx, uid)
+	est := s.ResolveElectricityEstimateIn(ctx, uid, tariff.Currency)
+	isAnnualTiered := strings.EqualFold(tariff.Mode, "tiered") && strings.EqualFold(tariff.TierCycle, "annual") && len(tariff.Tiers) > 0
+	calcPower := func(kwh, prior float64) float64 {
+		cost, _ := promcol.CalculateElectricityCostWithOffset(kwh, prior, tariff)
+		return cost
+	}
+	budget := s.GetMonthlyBudgetIn(ctx, uid, displayCur)
+	return renewal.BuildCashflowForecast(
+		subs,
+		doms,
+		cloudSnaps,
+		est.Cost,
+		tariff.Currency,
+		isAnnualTiered,
+		calcPower,
+		est.PriorYTDKWh,
+		est.KWh,
+		cloudBaseline,
+		budget,
+		displayCur,
+		s.FX.Convert,
+		now,
+	)
+}
+
+func (s *Server) handleDashboardForecast(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	displayCur := s.GetDisplayCurrency(ctx, uid)
+	fc := s.buildCashflowForecast(ctx, uid, displayCur, time.Now().UTC())
+	writeJSON(w, http.StatusOK, fc)
 }

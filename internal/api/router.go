@@ -124,6 +124,9 @@ func (s *Server) NewRouter() http.Handler {
 		// Dashboard & Calendar
 		pr.Get("/api/v1/dashboard/overview", s.handleDashboardOverview)
 		pr.Get("/api/v1/dashboard/calendar", s.handleDashboardCalendar)
+		pr.Get("/api/v1/dashboard/forecast", s.handleDashboardForecast)
+		pr.Get("/api/v1/reports/wrapped", s.handleGetWrappedReport)
+		pr.Post("/api/v1/reports/wrapped/commentary", s.handleGenerateWrappedCommentary)
 
 		// Usage & Quotas (Domains/RDAP, AI Credits, Electricity, VPS Traffic)
 		pr.Get("/api/v1/infrastructure/overview", s.handleInfrastructureOverview)
@@ -164,9 +167,22 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Get("/api/v1/drafts", s.handleListDrafts)
 		pr.Post("/api/v1/drafts", s.handleCreateDrafts)
 		pr.Post("/api/v1/drafts/apply-batch", s.handleApplyDraftBatch)
+		pr.Post("/api/v1/drafts/delete-batch", s.handleDeleteDraftBatch)
 		pr.Put("/api/v1/drafts/{id}", s.handleUpdateDraft)
 		pr.Delete("/api/v1/drafts/{id}", s.handleDeleteDraft)
 		pr.Post("/api/v1/drafts/{id}/apply", s.handleApplyDraft)
+
+		// Email Billing Inboxes (Multi-IMAP + Inbound Webhook + Notice -> Paid -> Confirmed)
+		pr.Get("/api/v1/email/inboxes", s.handleListEmailInboxes)
+		pr.Post("/api/v1/email/inboxes", s.handleCreateEmailInbox)
+		pr.Post("/api/v1/email/inboxes/test", s.handleTestEmailInboxAdHoc)
+		pr.Put("/api/v1/email/inboxes/{id}", s.handleUpdateEmailInbox)
+		pr.Delete("/api/v1/email/inboxes/{id}", s.handleDeleteEmailInbox)
+		pr.Post("/api/v1/email/inboxes/{id}/test", s.handleTestEmailInboxByID)
+		pr.Post("/api/v1/email/inboxes/{id}/sync", s.handleSyncEmailInbox)
+		pr.Get("/api/v1/email/messages", s.handleListEmailMessages)
+		pr.Post("/api/v1/email/messages/{id}/stage-draft", s.handleStageEmailMessageDraft)
+		pr.Post("/api/v1/email/inbound", s.handleEmailInboundWebhook)
 
 		// LLM Smart Entry, Cost Insights, AI Helpers, Multi-Turn Console & Full Backup
 		pr.Post("/api/v1/llm/parse-subscription", s.handleLLMParseSubscription)
@@ -174,6 +190,7 @@ func (s *Server) NewRouter() http.Handler {
 		pr.Post("/api/v1/llm/adapt-api", s.handleLLMAdaptAPI)
 		pr.Get("/api/v1/llm/insights", s.handleGetCostInsights)
 		pr.Post("/api/v1/llm/insights", s.handleGenerateCostInsights)
+		pr.Post("/api/v1/llm/consolidate", s.handleLLMConsolidate)
 		pr.Post("/api/v1/llm/digest/send", s.handleSendAIDigest)
 		pr.Post("/api/v1/llm/promql-assist", s.handleLLMPromQLAssist)
 		pr.Post("/api/v1/llm/renewal-advice", s.handleLLMRenewalAdvice)

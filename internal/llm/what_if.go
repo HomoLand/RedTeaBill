@@ -45,21 +45,43 @@ type WhatIfAssetRef struct {
 	Reason          string  `json:"reason"`
 }
 
+// WhatIfPeerComparison compares a prospective offer against an existing node/subscription in the same region or category.
+type WhatIfPeerComparison struct {
+	Name        string   `json:"name"`
+	Vendor      string   `json:"vendor,omitempty"`
+	Specs       string   `json:"specs,omitempty"`
+	MonthlyCost float64  `json:"monthly_cost,omitempty"`
+	UtilPct     *float64 `json:"util_pct,omitempty"`
+	Note        string   `json:"note,omitempty"`
+}
+
+// WhatIfTradeInPlan recommends retiring idle overlapping assets in exchange for the new offer.
+type WhatIfTradeInPlan struct {
+	ReplaceTargets   []string `json:"replace_targets"`
+	NetMonthlyDelta  float64  `json:"net_monthly_delta"`
+	NetAnnualRTB     float64  `json:"net_annual_rtb,omitempty"`
+	LatestCancelDate string   `json:"latest_cancel_date,omitempty"`
+	Summary          string   `json:"summary"`
+}
+
 // WhatIfReport is a structured buy-before-purchase decision report.
 type WhatIfReport struct {
-	Verdict               string             `json:"verdict"` // buy | caution | skip | replace
-	Headline              string             `json:"headline"`
-	Summary               string             `json:"summary"`
-	Candidate             WhatIfCandidate    `json:"candidate"`
-	BudgetImpact          WhatIfBudgetImpact `json:"budget_impact"`
-	OverlappingAssets     []WhatIfAssetRef   `json:"overlapping_assets,omitempty"`
-	ReplaceableCandidates []WhatIfAssetRef   `json:"replaceable_candidates,omitempty"`
-	Pros                  []string           `json:"pros,omitempty"`
-	Cons                  []string           `json:"cons,omitempty"`
-	SuggestedAction       string             `json:"suggested_action,omitempty"`
-	Currency              string             `json:"currency"`
-	Model                 string             `json:"model"`
-	GeneratedAt           string             `json:"generated_at"`
+	Verdict               string                 `json:"verdict"` // buy | caution | skip | replace
+	DealGrade             string                 `json:"deal_grade,omitempty"` // gem | good | meh | pass
+	Headline              string                 `json:"headline"`
+	Summary               string                 `json:"summary"`
+	Candidate             WhatIfCandidate        `json:"candidate"`
+	BudgetImpact          WhatIfBudgetImpact     `json:"budget_impact"`
+	OverlappingAssets     []WhatIfAssetRef       `json:"overlapping_assets,omitempty"`
+	ReplaceableCandidates []WhatIfAssetRef       `json:"replaceable_candidates,omitempty"`
+	PeerComparisons       []WhatIfPeerComparison `json:"peer_comparisons,omitempty"`
+	TradeInPlan           *WhatIfTradeInPlan     `json:"trade_in_plan,omitempty"`
+	Pros                  []string               `json:"pros,omitempty"`
+	Cons                  []string               `json:"cons,omitempty"`
+	SuggestedAction       string                 `json:"suggested_action,omitempty"`
+	Currency              string                 `json:"currency"`
+	Model                 string                 `json:"model"`
+	GeneratedAt           string                 `json:"generated_at"`
 }
 
 var whatIfSchemaKeys = []string{"verdict", "candidate", "headline"}
@@ -69,6 +91,13 @@ var validWhatIfVerdicts = map[string]bool{
 	"caution": true,
 	"skip":    true,
 	"replace": true,
+}
+
+var validDealGrades = map[string]bool{
+	"gem":  true,
+	"good": true,
+	"meh":  true,
+	"pass": true,
 }
 
 // EvaluateWhatIf simulates buying a prospective VPS, domain, or subscription against the caller's ledger.
@@ -109,10 +138,12 @@ func EvaluateWhatIf(ctx context.Context, client *http.Client, cfg Config, qCtx L
 		"- Note: the backend will recompute exact monthly_display, annual_display, annual_rtb (black tea bottles), and budget_impact deterministically.\n" +
 		"- Identify overlapping existing assets (same category/vendor/region/purpose) and replaceable low-utilization candidates (NEVER flag traffic_collected=false as idle).\n" +
 		"- Choose verdict from: buy (clear value & fits budget), caution (marginal overlap or tight budget), skip (clearly redundant or poor value), replace (buy only if retiring an existing asset).\n" +
+		"- Also assign deal_grade from: gem (rare heirloom bargain), good (solid value), meh (backup/average), pass (skip/duplicate idle).\n" +
+		"- Include peer_comparisons (max 4) comparing against existing same-region/category assets when present, and trade_in_plan when retiring an idle node makes net cost lower or cleaner.\n" +
 		"- Keep pros, cons, overlapping_assets, and replaceable_candidates to at most 4 concise items each.\n" +
 		"- " + langDirective + "\n" +
 		"- Wrap your final answer in a single " + jsonFence + "json ... " + jsonFence + " block matching:\n" +
-		`{"verdict":"buy|caution|skip|replace","headline":"...","summary":"...","candidate":{"name":"...","category":"vps","vendor":"...","amount":25,"currency":"USD","billing_cycle":"annual","custom_cycle_months":12},"overlapping_assets":[{"name":"...","category":"vps","vendor":"...","monthly_display":0,"reason":"..."}],"replaceable_candidates":[{"name":"...","category":"vps","vendor":"...","monthly_display":0,"reason":"..."}],"pros":["..."],"cons":["..."],"suggested_action":"..."}`
+		`{"verdict":"buy|caution|skip|replace","deal_grade":"gem|good|meh|pass","headline":"...","summary":"...","candidate":{"name":"...","category":"vps","vendor":"...","amount":25,"currency":"USD","billing_cycle":"annual","custom_cycle_months":12},"overlapping_assets":[{"name":"...","category":"vps","vendor":"...","monthly_display":0,"reason":"..."}],"replaceable_candidates":[{"name":"...","category":"vps","vendor":"...","monthly_display":0,"reason":"..."}],"peer_comparisons":[{"name":"...","vendor":"...","specs":"2C2G 1T","monthly_cost":0,"util_pct":35,"note":"..."}],"trade_in_plan":{"replace_targets":["..."],"net_monthly_delta":-10,"net_annual_rtb":-30,"latest_cancel_date":"YYYY-MM-DD","summary":"..."},"pros":["..."],"cons":["..."],"suggested_action":"..."}`
 
 	ctxJSON, _ := json.Marshal(qCtx)
 	if trimmed == "" {
@@ -143,6 +174,17 @@ func normalizeWhatIfReport(r *WhatIfReport, displayCur, model string, now time.T
 	if !validWhatIfVerdicts[r.Verdict] {
 		r.Verdict = "caution"
 	}
+	r.DealGrade = strings.ToLower(strings.TrimSpace(r.DealGrade))
+	if !validDealGrades[r.DealGrade] {
+		switch r.Verdict {
+		case "buy":
+			r.DealGrade = "good"
+		case "skip":
+			r.DealGrade = "pass"
+		default:
+			r.DealGrade = "meh"
+		}
+	}
 	r.Headline = strings.TrimSpace(r.Headline)
 	r.Summary = strings.TrimSpace(r.Summary)
 	r.SuggestedAction = strings.TrimSpace(r.SuggestedAction)
@@ -162,6 +204,57 @@ func normalizeWhatIfReport(r *WhatIfReport, displayCur, model string, now time.T
 	}
 	r.OverlappingAssets = capAssetRefs(r.OverlappingAssets, 4)
 	r.ReplaceableCandidates = capAssetRefs(r.ReplaceableCandidates, 4)
+	if len(r.PeerComparisons) > 0 {
+		out := make([]WhatIfPeerComparison, 0, min(len(r.PeerComparisons), 4))
+		for _, pc := range r.PeerComparisons {
+			nm := strings.TrimSpace(pc.Name)
+			if nm == "" {
+				continue
+			}
+			var utilPtr *float64
+			if pc.UtilPct != nil && !math.IsNaN(*pc.UtilPct) && !math.IsInf(*pc.UtilPct, 0) {
+				v := math.Round(*pc.UtilPct*10) / 10
+				utilPtr = &v
+			}
+			mc := pc.MonthlyCost
+			if math.IsNaN(mc) || math.IsInf(mc, 0) || mc < 0 {
+				mc = 0
+			}
+			out = append(out, WhatIfPeerComparison{
+				Name:        nm,
+				Vendor:      strings.TrimSpace(pc.Vendor),
+				Specs:       strings.TrimSpace(pc.Specs),
+				MonthlyCost: round2(mc),
+				UtilPct:     utilPtr,
+				Note:        strings.TrimSpace(pc.Note),
+			})
+			if len(out) >= 4 {
+				break
+			}
+		}
+		r.PeerComparisons = out
+	}
+	if r.TradeInPlan != nil {
+		targets := capStrings(r.TradeInPlan.ReplaceTargets, 4)
+		sum := strings.TrimSpace(r.TradeInPlan.Summary)
+		if len(targets) == 0 && sum == "" {
+			r.TradeInPlan = nil
+		} else {
+			r.TradeInPlan.ReplaceTargets = targets
+			r.TradeInPlan.Summary = sum
+			r.TradeInPlan.LatestCancelDate = cleanISODate(r.TradeInPlan.LatestCancelDate)
+			if math.IsNaN(r.TradeInPlan.NetMonthlyDelta) || math.IsInf(r.TradeInPlan.NetMonthlyDelta, 0) {
+				r.TradeInPlan.NetMonthlyDelta = 0
+			} else {
+				r.TradeInPlan.NetMonthlyDelta = round2(r.TradeInPlan.NetMonthlyDelta)
+			}
+			if math.IsNaN(r.TradeInPlan.NetAnnualRTB) || math.IsInf(r.TradeInPlan.NetAnnualRTB, 0) {
+				r.TradeInPlan.NetAnnualRTB = 0
+			} else {
+				r.TradeInPlan.NetAnnualRTB = math.Round(r.TradeInPlan.NetAnnualRTB*10) / 10
+			}
+		}
+	}
 	r.Pros = capStrings(r.Pros, 4)
 	r.Cons = capStrings(r.Cons, 4)
 	r.Currency = displayCur
@@ -179,12 +272,20 @@ func capAssetRefs(in []WhatIfAssetRef, max int) []WhatIfAssetRef {
 		if nm == "" {
 			continue
 		}
+		md := it.MonthlyDisplay
+		if math.IsNaN(md) || math.IsInf(md, 0) {
+			md = 0
+		}
+		nmd := it.NetMonthlyDelta
+		if math.IsNaN(nmd) || math.IsInf(nmd, 0) {
+			nmd = 0
+		}
 		out = append(out, WhatIfAssetRef{
 			Name:            nm,
 			Category:        strings.TrimSpace(it.Category),
 			Vendor:          strings.TrimSpace(it.Vendor),
-			MonthlyDisplay:  round2(it.MonthlyDisplay),
-			NetMonthlyDelta: round2(it.NetMonthlyDelta),
+			MonthlyDisplay:  round2(md),
+			NetMonthlyDelta: round2(nmd),
 			Reason:          strings.TrimSpace(it.Reason),
 		})
 		if len(out) >= max {

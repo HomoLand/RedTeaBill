@@ -118,6 +118,73 @@ func TestBillingCycleWindowAndPromQuery(t *testing.T) {
 	}
 }
 
+func TestPredictAnnualTierJump(t *testing.T) {
+	now := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	tariff := ElectricityTariff{
+		Mode:      "tiered",
+		TierCycle: "annual",
+		Currency:  "CNY",
+		Tiers: []TariffTier{
+			{UpToKWh: 0, Rate: 0.90},
+			{UpToKWh: 5000, Rate: 0.65},
+			{UpToKWh: 2000, Rate: 0.60},
+		},
+	}
+
+	// Non-annual returns nil
+	monthly := tariff
+	monthly.TierCycle = "monthly"
+	if got := PredictAnnualTierJump(300, 1800, monthly, now); got != nil {
+		t.Fatalf("expected nil for monthly tariff, got %+v", got)
+	}
+
+	// Zero usage returns nil
+	if got := PredictAnnualTierJump(0, 1800, tariff, now); got != nil {
+		t.Fatalf("expected nil for zero kwh30d, got %+v", got)
+	}
+
+	// Prior 4400 + 300 = 4700 (Tier 2 @ 0.65), remaining 300 to Tier 3 (5000 @ 0.90), daily 10 -> 30 days -> 2026-10-01
+	f := PredictAnnualTierJump(300, 4400, tariff, now)
+	if f == nil {
+		t.Fatal("expected forecast, got nil")
+	}
+	if f.CurrentTier != 2 || f.TotalTiers != 3 || f.AlreadyMaxTier {
+		t.Fatalf("unexpected tier info: %+v", f)
+	}
+	if !f.WillJumpThisYear || f.DaysUntilJump != 30 || f.EstimatedJumpDate != "2026-10-01" {
+		t.Fatalf("unexpected jump timing: %+v", f)
+	}
+	if math.Abs(f.RemainingKWh-300) > 1e-6 || math.Abs(f.DeltaPer100WMonthly-18.0) > 1e-6 {
+		t.Fatalf("unexpected delta/remaining: %+v", f)
+	}
+
+	// Already past max tier
+	fMax := PredictAnnualTierJump(300, 5000, tariff, now)
+	if fMax == nil || !fMax.AlreadyMaxTier || fMax.CurrentTier != 3 {
+		t.Fatalf("expected max tier forecast, got %+v", fMax)
+	}
+
+	// Jump lands in next year
+	fNext := PredictAnnualTierJump(150, 1000, tariff, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	if fNext == nil || fNext.WillJumpThisYear {
+		t.Fatalf("expected WillJumpThisYear=false, got %+v", fNext)
+	}
+
+	// Non-finite UpToKWh / Rate are sanitized safely
+	badTariff := ElectricityTariff{
+		Mode:      "tiered",
+		TierCycle: "annual",
+		Currency:  "CNY",
+		Tiers: []TariffTier{
+			{UpToKWh: math.Inf(1), Rate: math.NaN()},
+		},
+	}
+	fBad := PredictAnnualTierJump(100, 0, badTariff, now)
+	if fBad == nil || !fBad.AlreadyMaxTier || math.IsNaN(fBad.CurrentRate) || fBad.CurrentRate != 0 {
+		t.Fatalf("expected sanitized non-finite tier forecast, got %+v", fBad)
+	}
+}
+
 func TestFallbackKWh30dAndQueryScalarOptional(t *testing.T) {
 	if got := FallbackKWh30d(150); math.Abs(got-108.0) > 1e-6 {
 		t.Fatalf("150W want 108.0 kWh, got %f", got)

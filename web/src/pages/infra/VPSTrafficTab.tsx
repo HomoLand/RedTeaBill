@@ -1,9 +1,9 @@
-import React from 'react'
-import { Server, RefreshCw, AlertTriangle, Settings2 } from 'lucide-react'
-import { FluentBadge, EmptyState } from '../../components/FluentUI'
-import { SectionCard } from '../../components/PagePrimitives'
+import React, { useState } from 'react'
+import { Server, RefreshCw, AlertTriangle, Settings2, Sparkles } from 'lucide-react'
+import { FluentBadge, EmptyState, type ToastFn } from '../../components/FluentUI'
+import { SectionCard, SegmentedControl } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
-import { fmtDateTime } from '../../lib/api'
+import { fmtDateTime, fmtMoney } from '../../lib/api'
 import {
   formatProviderBadge,
   formatVendor,
@@ -11,25 +11,52 @@ import {
   type ProviderMetaInfo,
 } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
+import { ConsolidationModal } from './ConsolidationModal'
 
 interface VPSTrafficTabProps {
   lang: Lang
   vpsList: any[]
   providerMap?: Record<string, ProviderMetaInfo>
+  vpsEfficiency?: any
+  baseCurrency?: string
+  aiEnabled?: boolean
   busy: boolean
   onSync: () => void
   onNavigate: (p: PageKey, subTab?: SettingsSection) => void
+  onToast?: ToastFn
 }
 
 export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
   lang,
   vpsList,
   providerMap,
+  vpsEfficiency,
+  baseCurrency = 'CNY',
+  aiEnabled = false,
   busy,
   onSync,
   onNavigate,
+  onToast,
 }) => {
   const { t } = createTranslator(lang)
+  const [viewMode, setViewMode] = useState<'cards' | 'ladder'>('cards')
+  const [consolidateOpen, setConsolidateOpen] = useState(false)
+  const effItems: any[] = Array.isArray(vpsEfficiency?.items) ? vpsEfficiency.items : []
+  const idleCount = Number(vpsEfficiency?.idle_count || 0)
+  const idleMonthlyCost = Number(vpsEfficiency?.idle_monthly_cost || 0)
+
+  const tierMeta = (tier: string): { color: 'success' | 'info' | 'warning' | 'neutral'; label: string } => {
+    switch (tier) {
+      case 'workhorse':
+        return { color: 'success', label: t('infra.vps.tierWorkhorse') }
+      case 'balanced':
+        return { color: 'info', label: t('infra.vps.tierBalanced') }
+      case 'idle':
+        return { color: 'warning', label: t('infra.vps.tierIdle') }
+      default:
+        return { color: 'neutral', label: t('infra.vps.tierUncollected') }
+    }
+  }
 
   const localizeTrafficDirection = (mode: string): string => {
     const m = String(mode || '').toLowerCase()
@@ -75,6 +102,143 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
           description={t('infra.vps.emptyDesc')}
         />
       ) : (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SegmentedControl
+              size="sm"
+              value={viewMode}
+              onChange={setViewMode}
+              items={[
+                { value: 'cards' as const, label: t('infra.vps.viewCards') },
+                { value: 'ladder' as const, label: t('infra.vps.viewLadder') },
+              ]}
+            />
+            <div className="flex flex-wrap items-center gap-2 min-w-0 ml-auto">
+              {idleCount > 0 && (
+                <FluentBadge color="warning" appearance="tint" className="!h-7 !py-0 !px-2 text-[11px] tabular-nums">
+                  {t('infra.vps.ladderSummary', {
+                    idle: idleCount,
+                    cost: fmtMoney(idleMonthlyCost, baseCurrency, lang),
+                  })}
+                </FluentBadge>
+              )}
+              {aiEnabled && vpsList.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setConsolidateOpen(true)}
+                  className="btn-secondary !h-7 !min-h-0 !py-0 px-2.5 text-xs whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-violet-500" />
+                  <span>{t('infra.vps.consolidateBtn')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {viewMode === 'ladder' ? (
+            <>
+              {/* Mobile ladder cards */}
+              <div className="md:hidden space-y-2">
+                {effItems.map((it: any) => {
+                  const tm = tierMeta(it.tier)
+                  const hasUtil = typeof it.effective_util_pct === 'number' && Number.isFinite(it.effective_util_pct)
+                  const hasMult = typeof it.effective_cost_multiplier === 'number' && Number.isFinite(it.effective_cost_multiplier)
+                  const vendorLabel = it.vendor ? formatVendor(it.vendor, lang) : ''
+                  return (
+                    <div
+                      key={it.subscription_id || it.name}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums w-5 shrink-0 pt-0.5">
+                            {it.rank > 0 ? `#${it.rank}` : '—'}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[var(--text)] truncate">{it.name}</div>
+                            {vendorLabel && (
+                              <div className="text-[10.5px] text-[var(--text-muted)] truncate">{vendorLabel}</div>
+                            )}
+                          </div>
+                        </div>
+                        <FluentBadge color={tm.color} appearance="tint" className="!text-[10px] shrink-0">
+                          {tm.label}
+                        </FluentBadge>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-[var(--border)]/50 text-[11px] tabular-nums">
+                        <div>
+                          <div className="text-[10px] text-[var(--text-muted)]">{t('infra.vps.colUtil')}</div>
+                          <div className="font-semibold">{hasUtil ? `${it.effective_util_pct.toFixed(1)}%` : '—'}</div>
+                        </div>
+                        <div className="text-center">
+                          <div className="text-[10px] text-[var(--text-muted)]">{t('infra.vps.colCost')}</div>
+                          <div className="font-semibold">{fmtMoney(it.monthly_cost || 0, it.currency || baseCurrency, lang)}</div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[10px] text-[var(--text-muted)]">{t('infra.vps.colMult')}</div>
+                          <div className="font-semibold">{hasMult ? `${it.effective_cost_multiplier.toFixed(1)}×` : '—'}</div>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {/* Desktop ladder table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border)] text-[var(--text-muted)] text-left">
+                      <th className="py-2 pr-3 font-medium w-10">{t('infra.vps.colRank')}</th>
+                      <th className="py-2 pr-3 font-medium">{t('infra.vps.colNode')}</th>
+                      <th className="py-2 pr-3 font-medium">{t('infra.vps.colTier')}</th>
+                      <th className="py-2 pr-3 font-medium text-right">{t('infra.vps.colUtil')}</th>
+                      <th className="py-2 pr-3 font-medium text-right">{t('infra.vps.colCost')}</th>
+                      <th className="py-2 font-medium text-right">{t('infra.vps.colMult')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {effItems.map((it: any) => {
+                      const tm = tierMeta(it.tier)
+                      const hasUtil = typeof it.effective_util_pct === 'number' && Number.isFinite(it.effective_util_pct)
+                      const hasMult = typeof it.effective_cost_multiplier === 'number' && Number.isFinite(it.effective_cost_multiplier)
+                      const vendorLabel = it.vendor ? formatVendor(it.vendor, lang) : ''
+                      return (
+                        <tr
+                          key={it.subscription_id || it.name}
+                          className="border-b border-[var(--border)]/50 last:border-0 hover:bg-[var(--surface-hover)]/40"
+                        >
+                          <td className="py-2.5 pr-3 font-mono tabular-nums text-[var(--text-muted)]">
+                            {it.rank > 0 ? `#${it.rank}` : '—'}
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <div className="font-medium text-[var(--text)]">{it.name}</div>
+                            {vendorLabel && (
+                              <div className="text-[10.5px] text-[var(--text-muted)]">{vendorLabel}</div>
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <FluentBadge color={tm.color} appearance="tint" className="!text-[10.5px]">
+                              {tm.label}
+                            </FluentBadge>
+                          </td>
+                          <td className="py-2.5 pr-3 text-right tabular-nums font-semibold">
+                            {hasUtil ? `${it.effective_util_pct.toFixed(1)}%` : '—'}
+                          </td>
+                          <td className="py-2.5 pr-3 text-right tabular-nums">
+                            {fmtMoney(it.monthly_cost || 0, it.currency || baseCurrency, lang)}
+                          </td>
+                          <td className="py-2.5 text-right tabular-nums font-semibold">
+                            {hasMult ? `${it.effective_cost_multiplier.toFixed(1)}×` : '—'}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 items-stretch">
           {vpsList.map((v: any) => {
             const unlimited = Number(v.quota_gb) <= 0
@@ -321,7 +485,15 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
             )
           })}
         </div>
+          )}
+        </div>
       )}
+      <ConsolidationModal
+        lang={lang}
+        open={consolidateOpen}
+        onClose={() => setConsolidateOpen(false)}
+        onToast={onToast}
+      />
     </SectionCard>
   )
 }

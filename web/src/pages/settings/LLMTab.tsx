@@ -161,6 +161,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
           telegram_bot_enabled: !!llmCfg.telegram_bot_enabled,
           telegram_channel_id: String(llmCfg.telegram_channel_id || '').trim(),
           telegram_allowed_chat_ids: String(llmCfg.telegram_allowed_chat_ids || '').trim(),
+          offer_allowed_domains: String(llmCfg.offer_allowed_domains || '').trim(),
         }),
       })
       setLlmCfg(res)
@@ -517,7 +518,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
               label={t('settings.llm.tgBotLabel')}
             />
             {!!llmCfg.telegram_bot_enabled && (
-              <div className="pt-1 sm:pl-[50px] space-y-2.5">
+              <div className="sm:ml-[50px] rounded-lg border border-[var(--border)]/70 bg-[var(--surface)]/50 p-3 space-y-2.5">
                 {telegramChannels.length === 0 ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-[11.5px] text-amber-700 dark:text-amber-300">
                     <span>{t('settings.llm.tgBotNoChannel')}</span>
@@ -535,7 +536,6 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <FormField label={t('settings.llm.tgBotChannel')}>
                       <FluentSelect
-                        size="sm"
                         value={llmCfg.telegram_channel_id || 'auto'}
                         onChange={(val) =>
                           setLlmCfg({
@@ -554,7 +554,7 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                     </FormField>
                     <FormField label={t('settings.llm.tgBotAllowedChats')}>
                       <input
-                        className="input !h-8 !min-h-0 font-mono text-[11px]"
+                        className="input !h-9 !min-h-0 font-mono text-xs"
                         placeholder={t('settings.llm.tgBotAllowedPh')}
                         value={llmCfg.telegram_allowed_chat_ids || ''}
                         onChange={(e) =>
@@ -621,6 +621,29 @@ export const LLMTab: React.FC<LLMTabProps> = ({
                 </button>
               )
             })}
+          </div>
+        </div>
+      )}
+
+      {(llmCfg.qa_enabled !== false || !!llmCfg.telegram_bot_enabled) && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+              {t('settings.llm.offerDomainsLabel')}
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {t('settings.llm.offerDomainsHint')}
+            </span>
+          </div>
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-2.5 sm:p-3">
+            <input
+              className="input !h-9 !min-h-0 font-mono text-xs"
+              placeholder="lowendtalk.com, lowendspirit.com, nodeseek.com, hostloc.com, lowendbox.com"
+              value={llmCfg.offer_allowed_domains || ''}
+              onChange={(e) =>
+                setLlmCfg({ ...llmCfg, offer_allowed_domains: e.target.value })
+              }
+            />
           </div>
         </div>
       )}

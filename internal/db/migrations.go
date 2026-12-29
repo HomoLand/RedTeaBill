@@ -398,6 +398,76 @@ var migrations = []migration{
 			`CREATE INDEX IF NOT EXISTS idx_entry_drafts_user ON entry_drafts(user_id, status, created_at DESC)`,
 		},
 	},
+	{
+		version: 7,
+		statements: []string{
+			`INSERT INTO alert_rules (id, user_id, rule_type, enabled, threshold_json, updated_at)
+			SELECT 'rule-' || id || '-burn-spike', id, 'spend_velocity_spike', 1, '{"multiplier":3,"min_daily_amount":5,"currency":"USD"}', created_at
+			FROM users WHERE 1=1
+			ON CONFLICT (user_id, rule_type) DO NOTHING`,
+			`INSERT INTO alert_rules (id, user_id, rule_type, enabled, threshold_json, updated_at)
+			SELECT 'rule-' || id || '-power-tier', id, 'power_tier_jump', 1, '{"days_before":14}', created_at
+			FROM users WHERE 1=1
+			ON CONFLICT (user_id, rule_type) DO NOTHING`,
+		},
+	},
+	{
+		version: 8,
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS email_inboxes (
+				id TEXT PRIMARY KEY,
+				user_id TEXT NOT NULL DEFAULT '',
+				name TEXT NOT NULL DEFAULT '',
+				host TEXT NOT NULL DEFAULT '',
+				port INTEGER NOT NULL DEFAULT 993,
+				use_tls INTEGER NOT NULL DEFAULT 1,
+				starttls INTEGER NOT NULL DEFAULT 0,
+				username TEXT NOT NULL DEFAULT '',
+				secrets_enc TEXT NOT NULL DEFAULT '',
+				folder TEXT NOT NULL DEFAULT 'INBOX',
+				sender_filter TEXT NOT NULL DEFAULT '',
+				lookback_days INTEGER NOT NULL DEFAULT 7,
+				sync_interval_minutes INTEGER NOT NULL DEFAULT 30,
+				enabled INTEGER NOT NULL DEFAULT 1,
+				last_uid INTEGER NOT NULL DEFAULT 0,
+				last_sync_at TEXT NOT NULL DEFAULT '',
+				last_status TEXT NOT NULL DEFAULT 'pending',
+				last_error TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_email_inboxes_user ON email_inboxes(user_id, created_at DESC)`,
+			`CREATE TABLE IF NOT EXISTS email_messages (
+				id TEXT PRIMARY KEY,
+				user_id TEXT NOT NULL DEFAULT '',
+				inbox_id TEXT NOT NULL DEFAULT '',
+				message_id TEXT NOT NULL DEFAULT '',
+				imap_uid INTEGER NOT NULL DEFAULT 0,
+				from_addr TEXT NOT NULL DEFAULT '',
+				subject TEXT NOT NULL DEFAULT '',
+				received_at TEXT NOT NULL DEFAULT '',
+				stage TEXT NOT NULL DEFAULT 'irrelevant',
+				merge_status TEXT NOT NULL DEFAULT 'ignored',
+				invoice_key TEXT NOT NULL DEFAULT '',
+				invoice_number TEXT NOT NULL DEFAULT '',
+				vendor TEXT NOT NULL DEFAULT '',
+				amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+				currency TEXT NOT NULL DEFAULT '',
+				due_date TEXT NOT NULL DEFAULT '',
+				paid_date TEXT NOT NULL DEFAULT '',
+				matched_subscription_id TEXT NOT NULL DEFAULT '',
+				draft_id TEXT NOT NULL DEFAULT '',
+				notice_notified INTEGER NOT NULL DEFAULT 0,
+				summary TEXT NOT NULL DEFAULT '',
+				raw_excerpt TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_email_messages_dedup ON email_messages(user_id, inbox_id, message_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_email_messages_thread ON email_messages(user_id, invoice_key, created_at DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_email_messages_recent ON email_messages(user_id, created_at DESC)`,
+		},
+	},
 }
 
 // Migrate applies all pending schema migrations and seeds default alert rules.
@@ -561,6 +631,8 @@ func (d *DB) ensureUserAlertRulesExec(ctx context.Context, exec sqlExecutor, use
 		{"budget", "monthly_budget_exceeded", `{"percent":100}`},
 		{"sync-fail", "sync_failure", `{"consecutive_failures":3}`},
 		{"vps-traffic", "vps_traffic_high", `{"percent":85}`},
+		{"burn-spike", "spend_velocity_spike", `{"multiplier":3,"min_daily_amount":5,"currency":"USD"}`},
+		{"power-tier", "power_tier_jump", `{"days_before":14}`},
 	}
 	for _, r := range defaults {
 		id := fmt.Sprintf("rule-%s-%s", userID, r.suffix)

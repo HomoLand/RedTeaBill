@@ -41,6 +41,7 @@ interface AICreditsTabProps {
   rates?: FXRateLite[]
   lowBalanceEnabled?: boolean
   lowBalanceThreshold?: number
+  burnRates?: Record<string, any>
   busy: boolean
   onSync: () => void
   onNavigate: (p: PageKey, subTab?: SettingsSection) => void
@@ -54,6 +55,7 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
   rates = [],
   lowBalanceEnabled = true,
   lowBalanceThreshold = 30,
+  burnRates = {},
   busy,
   onSync,
   onNavigate,
@@ -138,6 +140,28 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
                     {formatProviderBadge(a.provider, lang, providerMap)}
                   </FluentBadge>
                 </div>
+                {(() => {
+                  const br = burnRates?.[`ai:${a.source_id}`]
+                  const ratio = Number(br?.spike_ratio)
+                  const runway = Number(br?.runway_hours)
+                  const hasSpike = Boolean(br?.is_spike && Number.isFinite(ratio))
+                  const hasRunway = Number.isFinite(runway) && runway > 0 && runway < 72
+                  if (!hasSpike && !hasRunway) return null
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {hasSpike && (
+                        <FluentBadge appearance="tint" color="danger" className="!text-[10px] tabular-nums">
+                          {t('infra.burn.spikeBadge', { ratio: ratio.toFixed(1) })}
+                        </FluentBadge>
+                      )}
+                      {hasRunway && (
+                        <FluentBadge appearance="tint" color="danger" className="!text-[10px] tabular-nums">
+                          {t('infra.burn.runwayShort', { hours: Math.round(runway) })}
+                        </FluentBadge>
+                      )}
+                    </div>
+                  )
+                })()}
                 {usageOnly ? (
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-1.5">

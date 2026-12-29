@@ -24,6 +24,7 @@ var validDraftSources = map[string]bool{
 	"ai_console":  true,
 	"telegram":    true,
 	"mcp":         true,
+	"email":       true,
 }
 
 var validDraftActions = map[string]bool{
@@ -546,6 +547,42 @@ func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeleteDraftBatch(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeJSONDecodeError(w, err)
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ids is required"})
+		return
+	}
+	if len(req.IDs) > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at most 100 drafts per batch"})
+		return
+	}
+	deleted := 0
+	failed := 0
+	for _, id := range req.IDs {
+		ok, err := s.Store.DeleteEntryDraft(ctx, uid, id)
+		if err != nil || !ok {
+			failed++
+			continue
+		}
+		deleted++
+	}
+	pendingCount, _ := s.Store.CountPendingEntryDrafts(ctx, uid)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":       deleted,
+		"failed":        failed,
+		"pending_count": pendingCount,
+	})
 }
 
 func (s *Server) applyOneDraft(ctx context.Context, uid string, dr *db.EntryDraft) (map[string]any, error) {

@@ -962,6 +962,18 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 		}
 	}
 
+	fc := s.buildCashflowForecast(ctx, uid, displayCur, now)
+	if elecSummary != nil {
+		tariff := s.GetElectricityTariff(ctx, uid)
+		est := s.ResolveElectricityEstimateIn(ctx, uid, displayCur)
+		if tf := promcol.PredictAnnualTierJump(est.KWh, est.PriorYTDKWh, tariff, now); tf != nil && !tf.AlreadyMaxTier {
+			elecSummary.EstimatedJumpDate = tf.EstimatedJumpDate
+			elecSummary.DaysUntilJump = tf.DaysUntilJump
+			elecSummary.WillJumpThisYear = tf.WillJumpThisYear
+			elecSummary.DeltaPer100WMonthly = tf.DeltaPer100WMonthly
+		}
+	}
+
 	return llm.InsightsSnapshot{
 		AsOfDate:              now.Format("2006-01-02"),
 		DisplayCurrency:       displayCur,
@@ -978,6 +990,9 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 		MoMPct:                momPct,
 		MonthActualPaid:       monthActualPaid,
 		MonthPendingEstimate:  monthPendingEst,
+		SinkingFundMonthly:    fc.SinkingFundMonthly,
+		ForecastPeakMonth:     fc.PeakMonth,
+		ForecastPeakAmount:    fc.PeakAmount,
 		TrafficSourceMode:     trafficSourceMode,
 		CategoryShare:         catList,
 		TopVendors:            vendorList,
@@ -994,4 +1009,42 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 		Electricity:           elecSummary,
 		RecentDiscountSaved:   round2(recentSaved),
 	}
+}
+
+func (s *Server) handleLLMConsolidate(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid := auth.UserFromContext(ctx).ID
+	var req struct {
+		Lang string `json:"lang"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := readJSON(w, r, &req); err != nil {
+			writeJSONDecodeError(w, err)
+			return
+		}
+	}
+	lang := strings.ToLower(strings.TrimSpace(req.Lang))
+	if !strings.HasPrefix(lang, "zh") {
+		lang = "en"
+	}
+	cfg := s.GetLLMConfig(ctx, uid)
+	if !cfg.IsReady() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "AI assistant is not configured. Enable it in Settings -> AI Assistant."})
+		return
+	}
+	displayCur := s.GetDisplayCurrency(ctx, uid)
+	now := time.Now().UTC()
+	vpsList, _ := s.buildVPSTrafficViews(ctx, uid, now)
+	summary := s.buildVPSEfficiencySummary(ctx, uid, displayCur, vpsList, now)
+	if len(summary.Items) < 2 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at least 2 VPS nodes are required for consolidation analysis"})
+		return
+	}
+	rtbUnitPrice := s.FX.Convert(1, "RTB", displayCur)
+	plan, err := llm.AnalyzeConsolidation(ctx, nil, cfg, summary, displayCur, rtbUnitPrice, lang)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
 }

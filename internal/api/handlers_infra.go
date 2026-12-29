@@ -351,6 +351,7 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 
 	tariff := s.GetElectricityTariff(ctx, uid)
 	est := s.ResolveElectricityEstimateIn(ctx, uid, baseCur)
+	tierForecast := promcol.PredictAnnualTierJump(est.KWh, est.PriorYTDKWh, tariff, now)
 	costNative := est.Cost
 	if !strings.EqualFold(tariff.Currency, baseCur) && est.Source != "bill" && est.KWh > 0 {
 		costNative, _ = promcol.CalculateElectricityCostWithOffset(est.KWh, est.PriorYTDKWh, tariff)
@@ -372,7 +373,11 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 		"tariff_currency":  tariff.Currency,
 		"tariff":           tariff,
 		"power_source":     powerCfg,
+		"tier_forecast":    tierForecast,
 	}
+
+	vpsEff := s.buildVPSEfficiencySummary(ctx, uid, baseCur, vpsList, now)
+	burnRates := s.buildBurnRates(ctx, uid, now)
 
 	if cloudSnaps == nil {
 		cloudSnaps = []db.CloudSnapshot{}
@@ -389,9 +394,161 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 		"electricity":        elecInfo,
 		"electricity_bills":  elecBills,
 		"vps_traffic":        vpsList,
+		"vps_efficiency":     vpsEff,
+		"burn_rates":         burnRates,
 		"traffic_source":     trafficCfg,
 		"prometheus_enabled": promCfg.Enabled && promCfg.URL != "",
 	})
+}
+
+func (s *Server) buildVPSEfficiencySummary(ctx context.Context, uid, displayCur string, vpsList []vpsTrafficView, now time.Time) renewal.VPSEfficiencySummary {
+	subs, _ := s.Store.ListSubscriptions(ctx, uid)
+	allBills, _ := s.Store.ListBills(ctx, uid, "")
+	activeBills := renewal.ResolveActiveBillsBySub(subs, allBills, now)
+	subByID := make(map[string]db.Subscription, len(subs))
+	for _, sub := range subs {
+		subByID[sub.ID] = sub
+	}
+	panelSnapsByID := map[string]db.PanelTrafficSnapshot{}
+	if pts, err := s.Store.ListPanelTrafficSnapshots(ctx, uid); err == nil {
+		for _, pt := range pts {
+			panelSnapsByID["panel:"+pt.ID] = pt
+		}
+	}
+	rtbUnitPrice := s.FX.Convert(1, "RTB", displayCur)
+	inputs := make([]renewal.VPSEfficiencyInput, 0, len(vpsList))
+	for _, v := range vpsList {
+		if strings.HasPrefix(v.SubscriptionID, "cloud:") {
+			continue
+		}
+		var matched *db.Subscription
+		if sub, ok := subByID[v.SubscriptionID]; ok {
+			cp := sub
+			matched = &cp
+		} else if pt, ok := panelSnapsByID[v.SubscriptionID]; ok {
+			matched = db.MatchPanelSubscription(pt, subs)
+		}
+		mCost := 0.0
+		autoRenew := false
+		var daysPtr *int
+		if matched != nil {
+			baseAmt, _ := s.effectiveSubBaseAmount(ctx, *matched, activeBills, displayCur)
+			mCost = renewal.MonthlyAmortized(baseAmt, matched.BillingCycle, matched.CustomCycleMonths)
+			autoRenew = matched.AutoRenew
+			if d, ok := renewal.DaysUntil(matched.NextRenewalDate, now); ok {
+				dd := d
+				daysPtr = &dd
+			}
+		}
+		inputs = append(inputs, renewal.VPSEfficiencyInput{
+			SubscriptionID:   v.SubscriptionID,
+			Name:             v.Name,
+			Vendor:           v.Vendor,
+			MonthlyCost:      mCost,
+			Currency:         displayCur,
+			CPUCores:         v.CPUCores,
+			MemTotalGB:       v.MemTotalGB,
+			DiskTotalGB:      v.DiskTotalGB,
+			QuotaGB:          v.QuotaGB,
+			TrafficCollected: v.TrafficCollected,
+			PercentUsed:      v.PercentUsed,
+			CPUAvg7dPct:      v.CPUAvg7dPct,
+			MemAvg7dPct:      v.MemAvg7dPct,
+			DiskUsedPct:      v.DiskUsedPct,
+			DaysUntilRenewal: daysPtr,
+			AutoRenew:        autoRenew,
+		})
+	}
+	return renewal.ComputeVPSEfficiency(inputs, rtbUnitPrice)
+}
+
+func (s *Server) buildBurnRates(ctx context.Context, uid string, now time.Time) map[string]renewal.BurnRateResult {
+	out := map[string]renewal.BurnRateResult{}
+	cutoff := now.UTC().Add(-14 * 24 * time.Hour).Format(time.RFC3339)
+
+	mult := 3.0
+	minDaily := 5.0
+	threshCur := "USD"
+	if rules, err := s.Store.ListAlertRules(ctx, uid); err == nil {
+		for _, r := range rules {
+			if r.RuleType == "spend_velocity_spike" && strings.TrimSpace(r.ThresholdJSON) != "" {
+				var obj map[string]any
+				if json.Unmarshal([]byte(r.ThresholdJSON), &obj) == nil {
+					if m, ok := obj["multiplier"].(float64); ok && m > 0 {
+						mult = m
+					}
+					if md, ok := obj["min_daily_amount"].(float64); ok && md >= 0 {
+						minDaily = md
+					}
+					if c, ok := obj["currency"].(string); ok && strings.TrimSpace(c) != "" && !strings.EqualFold(c, "RTB") {
+						threshCur = strings.ToUpper(strings.TrimSpace(c))
+					}
+				}
+			}
+		}
+	}
+
+	if cloudHist, err := s.Store.ListCloudSnapshotsSince(ctx, uid, cutoff); err == nil {
+		bySrc := map[string][]db.CloudSnapshot{}
+		for _, cs := range cloudHist {
+			bySrc[cs.SourceID] = append(bySrc[cs.SourceID], cs)
+		}
+		for srcID, list := range bySrc {
+			if len(list) < 2 {
+				continue
+			}
+			pts := make([]renewal.SpendPoint, 0, len(list))
+			for _, cs := range list {
+				tParsed, err := time.Parse(time.RFC3339, cs.SyncedAt)
+				if err != nil {
+					continue
+				}
+				pts = append(pts, renewal.SpendPoint{
+					Timestamp:        tParsed,
+					CumulativeSpend:  cs.MTDSpend,
+					RemainingBalance: cs.Balance,
+				})
+			}
+			cur := list[len(list)-1].Currency
+			br := renewal.EvaluateBurnRate(pts, mult, s.FX.Convert(minDaily, threshCur, cur), now)
+			br.Currency = cur
+			if br.DailyRate24h > 0 || br.IsSpike {
+				out["cloud:"+srcID] = br
+			}
+		}
+	}
+
+	if aiHist, err := s.Store.ListAICreditSnapshotsSince(ctx, uid, cutoff); err == nil {
+		bySrc := map[string][]db.AICreditSnapshot{}
+		for _, as := range aiHist {
+			bySrc[as.SourceID] = append(bySrc[as.SourceID], as)
+		}
+		for srcID, list := range bySrc {
+			if len(list) < 2 {
+				continue
+			}
+			pts := make([]renewal.SpendPoint, 0, len(list))
+			for _, as := range list {
+				tParsed, err := time.Parse(time.RFC3339, as.SyncedAt)
+				if err != nil {
+					continue
+				}
+				pts = append(pts, renewal.SpendPoint{
+					Timestamp:        tParsed,
+					CumulativeSpend:  as.TotalUsage,
+					RemainingBalance: as.RemainingBalance,
+				})
+			}
+			cur := list[len(list)-1].Currency
+			br := renewal.EvaluateBurnRate(pts, mult, s.FX.Convert(minDaily, threshCur, cur), now)
+			br.Currency = cur
+			if br.DailyRate24h > 0 || br.IsSpike {
+				out["ai:"+srcID] = br
+			}
+		}
+	}
+
+	return out
 }
 
 func (s *Server) handleRDAPSync(w http.ResponseWriter, r *http.Request) {

@@ -104,7 +104,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
           <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
           <span className="font-medium text-[var(--text)] whitespace-nowrap">{t('tabPower')}</span>
           <span className="text-[var(--text-muted)] tabular-nums truncate">
-            · {Number(electricityKWh || 0).toFixed(0)} kWh
+            {Number(electricityKWh || 0).toFixed(0)} kWh
           </span>
         </span>
         <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">

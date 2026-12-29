@@ -30,11 +30,33 @@ type tgUpdate struct {
 }
 
 type tgMessage struct {
-	MessageID int64       `json:"message_id"`
-	Chat      tgChat      `json:"chat"`
-	Text      string      `json:"text"`
-	Caption   string      `json:"caption"`
-	Photo     []tgPhotoSz `json:"photo,omitempty"`
+	MessageID       int64             `json:"message_id"`
+	Chat            tgChat            `json:"chat"`
+	Text            string            `json:"text"`
+	Caption         string            `json:"caption"`
+	Photo           []tgPhotoSz       `json:"photo,omitempty"`
+	Entities        []tgMessageEntity `json:"entities,omitempty"`
+	CaptionEntities []tgMessageEntity `json:"caption_entities,omitempty"`
+	ForwardOrigin   *tgForwardOrigin  `json:"forward_origin,omitempty"`
+	ForwardFromChat *tgChatInfo       `json:"forward_from_chat,omitempty"`
+}
+
+type tgMessageEntity struct {
+	Type   string `json:"type"`
+	URL    string `json:"url,omitempty"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+}
+
+type tgChatInfo struct {
+	Title    string `json:"title,omitempty"`
+	Username string `json:"username,omitempty"`
+}
+
+type tgForwardOrigin struct {
+	Type           string      `json:"type"`
+	SenderUserName string      `json:"sender_user_name,omitempty"`
+	Chat           *tgChatInfo `json:"chat,omitempty"`
 }
 
 type tgChat struct {
@@ -493,7 +515,44 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, userID string, cli *h
 		return
 	}
 
-	turn, err := s.runAssistantTurn(ctx, userID, sessionKey, "telegram", text, images, "auto", lang, false)
+	// Extract forwarded origin and safely fetch allowlisted offer URLs (e.g. LowEndTalk / NodeSeek)
+	var forwardOrigin string
+	if msg.ForwardOrigin != nil {
+		if msg.ForwardOrigin.Chat != nil && strings.TrimSpace(msg.ForwardOrigin.Chat.Title) != "" {
+			forwardOrigin = msg.ForwardOrigin.Chat.Title
+		} else if strings.TrimSpace(msg.ForwardOrigin.SenderUserName) != "" {
+			forwardOrigin = msg.ForwardOrigin.SenderUserName
+		}
+	} else if msg.ForwardFromChat != nil && strings.TrimSpace(msg.ForwardFromChat.Title) != "" {
+		forwardOrigin = msg.ForwardFromChat.Title
+	}
+	var entityURLs []string
+	for _, ent := range msg.Entities {
+		if ent.Type == "text_link" && strings.TrimSpace(ent.URL) != "" {
+			entityURLs = append(entityURLs, ent.URL)
+		}
+	}
+	for _, ent := range msg.CaptionEntities {
+		if ent.Type == "text_link" && strings.TrimSpace(ent.URL) != "" {
+			entityURLs = append(entityURLs, ent.URL)
+		}
+	}
+	modeHint := "auto"
+	llmCfg := s.GetLLMConfig(ctx, userID)
+	allowedDomains := llmCfg.EffectiveOfferAllowedDomains()
+	offerURLs := llm.ExtractAllowlistedURLs(text, entityURLs, allowedDomains)
+	var offerPages []llm.FetchedOfferPage
+	if len(offerURLs) > 0 {
+		offerPages = llm.FetchOfferPages(ctx, nil, offerURLs, allowedDomains)
+	}
+	if ctxBlock := llm.FormatOfferPagesContext(forwardOrigin, offerPages); ctxBlock != "" {
+		text = strings.TrimSpace(text + "\n\n" + ctxBlock)
+		if forwardOrigin != "" || len(offerPages) > 0 {
+			modeHint = "what_if"
+		}
+	}
+
+	turn, err := s.runAssistantTurn(ctx, userID, sessionKey, "telegram", text, images, modeHint, lang, false)
 	if err != nil {
 		tgAPICall(ctx, cli, apiBase, botToken, "sendMessage", map[string]any{
 			"chat_id": msg.Chat.ID,
@@ -505,7 +564,11 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, userID string, cli *h
 	var sb strings.Builder
 	sb.WriteString(turn.Answer)
 	if turn.WhatIf != nil {
-		sb.WriteString(fmt.Sprintf("\n\n[%s] %s\n", strings.ToUpper(turn.WhatIf.Verdict), turn.WhatIf.Headline))
+		gradeTag := ""
+		if turn.WhatIf.DealGrade != "" {
+			gradeTag = " · " + strings.ToUpper(turn.WhatIf.DealGrade)
+		}
+		sb.WriteString(fmt.Sprintf("\n\n[%s%s] %s\n", strings.ToUpper(turn.WhatIf.Verdict), gradeTag, turn.WhatIf.Headline))
 		bi := turn.WhatIf.BudgetImpact
 		if bi.MonthlyBudget > 0 {
 			sb.WriteString(fmt.Sprintf("Budget: %.2f -> %.2f / %.2f %s (%.1f%% -> %.1f%%)",
@@ -513,6 +576,13 @@ func (s *Server) handleTelegramUpdate(ctx context.Context, userID string, cli *h
 		}
 		if turn.WhatIf.Candidate.AnnualRTB > 0 {
 			sb.WriteString(fmt.Sprintf("\n≈ %.1f RTB / yr", turn.WhatIf.Candidate.AnnualRTB))
+		}
+		if ti := turn.WhatIf.TradeInPlan; ti != nil && (len(ti.ReplaceTargets) > 0 || ti.Summary != "") {
+			sb.WriteString("\n🔄 ")
+			if len(ti.ReplaceTargets) > 0 {
+				sb.WriteString(strings.Join(ti.ReplaceTargets, ", ") + ": ")
+			}
+			sb.WriteString(ti.Summary)
 		}
 	}
 	payload := map[string]any{

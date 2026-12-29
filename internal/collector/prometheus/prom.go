@@ -189,6 +189,114 @@ func DefaultTariff() ElectricityTariff {
 	}
 }
 
+// PowerTierForecast predicts when cumulative annual electricity usage crosses into the next tier.
+type PowerTierForecast struct {
+	CurrentTier         int     `json:"current_tier"`
+	TotalTiers          int     `json:"total_tiers"`
+	CurrentRate         float64 `json:"current_rate"`
+	NextTierThresholdKWh float64 `json:"next_tier_threshold_kwh,omitempty"`
+	NextTierRate        float64 `json:"next_tier_rate,omitempty"`
+	YTDKWh              float64 `json:"ytd_kwh"`
+	DailyKWh            float64 `json:"daily_kwh"`
+	RemainingKWh        float64 `json:"remaining_kwh,omitempty"`
+	DaysUntilJump       int     `json:"days_until_jump,omitempty"`
+	EstimatedJumpDate   string  `json:"estimated_jump_date,omitempty"`
+	WillJumpThisYear    bool    `json:"will_jump_this_year"`
+	AlreadyMaxTier      bool    `json:"already_max_tier"`
+	DeltaPer100WMonthly float64 `json:"delta_per_100w_monthly,omitempty"`
+	Currency            string  `json:"currency"`
+}
+
+// PredictAnnualTierJump forecasts the date when annual cumulative tiered usage crosses into the next tier.
+// Returns nil unless tariff is annual tiered with at least one tier and positive kwh30d.
+func PredictAnnualTierJump(kwh30d, priorYTDKWh float64, t ElectricityTariff, now time.Time) *PowerTierForecast {
+	if strings.ToLower(t.Mode) != "tiered" || !strings.EqualFold(t.TierCycle, "annual") || len(t.Tiers) == 0 {
+		return nil
+	}
+	if kwh30d <= 0 || math.IsNaN(kwh30d) || math.IsInf(kwh30d, 0) {
+		return nil
+	}
+	var bounded, unbounded []TariffTier
+	for _, tier := range t.Tiers {
+		if tier.UpToKWh > 0 && !math.IsInf(tier.UpToKWh, 0) {
+			bounded = append(bounded, tier)
+		} else {
+			unbounded = append(unbounded, tier)
+		}
+	}
+	sort.SliceStable(bounded, func(i, j int) bool {
+		return bounded[i].UpToKWh < bounded[j].UpToKWh
+	})
+	var ordered []TariffTier
+	prevCap := 0.0
+	for _, tier := range bounded {
+		if tier.UpToKWh <= prevCap {
+			continue
+		}
+		prevCap = tier.UpToKWh
+		ordered = append(ordered, tier)
+	}
+	if len(unbounded) > 0 {
+		ordered = append(ordered, unbounded[0])
+	}
+	if len(ordered) == 0 {
+		return nil
+	}
+
+	prior := priorYTDKWh
+	if prior < 0 || math.IsNaN(prior) || math.IsInf(prior, 0) {
+		prior = 0
+	}
+	ytd := prior + kwh30d
+	daily := kwh30d / 30.0
+	curIdx := len(ordered) - 1
+	for i, tier := range ordered {
+		if tier.UpToKWh <= 0 || ytd < tier.UpToKWh {
+			curIdx = i
+			break
+		}
+	}
+	curRate := ordered[curIdx].Rate
+	if math.IsNaN(curRate) || math.IsInf(curRate, 0) || curRate < 0 {
+		curRate = 0
+	}
+	cur := strings.ToUpper(strings.TrimSpace(t.Currency))
+	if cur == "" {
+		cur = "CNY"
+	}
+	f := &PowerTierForecast{
+		CurrentTier: curIdx + 1,
+		TotalTiers:  len(ordered),
+		CurrentRate: curRate,
+		YTDKWh:      math.Round(ytd*100) / 100,
+		DailyKWh:    math.Round(daily*100) / 100,
+		Currency:    cur,
+	}
+	if curIdx >= len(ordered)-1 || ordered[curIdx].UpToKWh <= 0 {
+		f.AlreadyMaxTier = true
+		return f
+	}
+	nextThreshold := ordered[curIdx].UpToKWh
+	nextRate := ordered[curIdx+1].Rate
+	if math.IsNaN(nextRate) || math.IsInf(nextRate, 0) || nextRate < 0 {
+		nextRate = 0
+	}
+	remaining := nextThreshold - ytd
+	if remaining < 0 {
+		remaining = 0
+	}
+	days := int(math.Ceil(remaining / daily))
+	jumpDate := now.UTC().AddDate(0, 0, days)
+	f.NextTierThresholdKWh = nextThreshold
+	f.NextTierRate = nextRate
+	f.RemainingKWh = math.Round(remaining*100) / 100
+	f.DaysUntilJump = days
+	f.EstimatedJumpDate = jumpDate.Format("2006-01-02")
+	f.WillJumpThisYear = jumpDate.Year() == now.UTC().Year()
+	f.DeltaPer100WMonthly = math.Round(72.0*(nextRate-curRate)*100) / 100
+	return f
+}
+
 // CalculateElectricityCost computes flat or progressive tiered electricity cost (starting from 0 prior usage).
 func CalculateElectricityCost(kwh float64, t ElectricityTariff) (float64, []TierUsage) {
 	return CalculateElectricityCostWithOffset(kwh, 0, t)
@@ -212,7 +320,7 @@ func CalculateElectricityCostWithOffset(kwh, priorKWh float64, t ElectricityTari
 
 	var bounded, unbounded []TariffTier
 	for _, tier := range t.Tiers {
-		if tier.UpToKWh > 0 {
+		if tier.UpToKWh > 0 && !math.IsInf(tier.UpToKWh, 0) {
 			bounded = append(bounded, tier)
 		} else {
 			unbounded = append(unbounded, tier)

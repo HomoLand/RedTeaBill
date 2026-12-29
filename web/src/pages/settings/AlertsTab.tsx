@@ -34,6 +34,8 @@ const RULE_META_KEYS: Record<string, I18nKey> = {
   monthly_budget_exceeded: 'settings.alerts.ruleBudgetTitle',
   sync_failure: 'settings.alerts.ruleSyncFailTitle',
   vps_traffic_high: 'settings.alerts.ruleVpsHighTitle',
+  spend_velocity_spike: 'settings.alerts.ruleBurnSpikeTitle',
+  power_tier_jump: 'settings.alerts.rulePowerTierTitle',
 }
 
 function parseDaysText(raw: string): number[] {
@@ -352,6 +354,32 @@ export const AlertsTab: React.FC<{
             threshold_json: JSON.stringify({ ...current, days: days.length ? days : [30, 7, 1] }),
           }
         }
+        if (r.rule_type === 'spend_velocity_spike') {
+          const current = safeJsonParse<Record<string, any>>(r.threshold_json, {})
+          const rawCur = String(current.currency || 'USD').toUpperCase()
+          const mult = Number(current.multiplier)
+          const minDaily = Number(current.min_daily_amount)
+          return {
+            ...r,
+            threshold_json: JSON.stringify({
+              ...current,
+              multiplier: Number.isFinite(mult) && mult >= 1.5 ? mult : 3,
+              min_daily_amount: Number.isFinite(minDaily) && minDaily >= 0 ? minDaily : 5,
+              currency: rawCur === 'RTB' ? 'USD' : rawCur,
+            }),
+          }
+        }
+        if (r.rule_type === 'power_tier_jump') {
+          const current = safeJsonParse<Record<string, any>>(r.threshold_json, {})
+          const db = Number(current.days_before)
+          return {
+            ...r,
+            threshold_json: JSON.stringify({
+              ...current,
+              days_before: Number.isFinite(db) && db >= 1 ? Math.floor(db) : 14,
+            }),
+          }
+        }
         return r
       })
       await api('/api/v1/alerts/rules', {
@@ -471,6 +499,90 @@ export const AlertsTab: React.FC<{
             />
             <span className="w-11 text-left text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
               %
+            </span>
+          </>
+        )
+      case 'spend_velocity_spike': {
+        const rawCur = String(parsed.currency || 'USD').toUpperCase()
+        const threshCur = rawCur === 'RTB' ? 'USD' : rawCur
+        return (
+          <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-x-2 gap-y-1.5 w-full sm:w-auto">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
+                {t('settings.alerts.multiplier')}
+              </span>
+              <input
+                className="input !w-16 !h-8 !min-h-0 !py-0 px-2 text-xs tabular-nums text-right"
+                type="number"
+                step="0.5"
+                min="1.5"
+                value={parsed.multiplier ?? 3}
+                onChange={(e) =>
+                  updateRuleThreshold(idx, {
+                    ...parsed,
+                    multiplier: Number(e.target.value),
+                    currency: threshCur,
+                  })
+                }
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
+                {t('settings.alerts.minDaily')}
+              </span>
+              <input
+                className="input !w-16 !h-8 !min-h-0 !py-0 px-2 text-xs tabular-nums text-right"
+                type="number"
+                step="any"
+                min="0"
+                value={parsed.min_daily_amount ?? 5}
+                onChange={(e) =>
+                  updateRuleThreshold(idx, {
+                    ...parsed,
+                    min_daily_amount: Number(e.target.value),
+                    currency: threshCur,
+                  })
+                }
+              />
+              <FluentSelect
+                size="sm"
+                className="!w-20 shrink-0"
+                value={threshCur}
+                onChange={(val) =>
+                  updateRuleThreshold(idx, {
+                    ...parsed,
+                    currency: val,
+                  })
+                }
+                options={getCurrencyOptions(lang, false, threshCur).map((o) => ({
+                  value: o.value,
+                  label: o.value,
+                }))}
+              />
+            </div>
+          </div>
+        )
+      }
+      case 'power_tier_jump':
+        return (
+          <>
+            <span className="text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
+              {t('settings.alerts.daysBefore')}
+            </span>
+            <input
+              className="input !w-28 !h-8 !min-h-0 !py-0 px-2.5 text-xs tabular-nums text-right"
+              type="number"
+              step="1"
+              min="1"
+              value={parsed.days_before ?? 14}
+              onChange={(e) =>
+                updateRuleThreshold(idx, {
+                  days_before: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                })
+              }
+            />
+            <span className="w-11 text-left text-[11px] text-[var(--text-muted)] shrink-0 whitespace-nowrap">
+              {t('settings.alerts.unitDays')}
             </span>
           </>
         )
@@ -745,7 +857,7 @@ export const AlertsTab: React.FC<{
                     label={title}
                   />
                 </div>
-                <div className="w-full sm:w-auto sm:min-w-[240px] flex flex-nowrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2 shrink-0 sm:ml-auto">
+                <div className="w-full sm:w-auto sm:min-w-[240px] flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2 shrink-0 sm:ml-auto">
                   {renderThresholdControl(r, idx)}
                 </div>
               </div>

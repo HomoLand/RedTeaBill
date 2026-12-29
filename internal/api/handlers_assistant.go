@@ -477,7 +477,19 @@ func (s *Server) runAssistantTurn(ctx context.Context, uid, sessionKey, source, 
 		}
 	}
 
-	res, err := llm.RunAssistantTurn(ctx, nil, cfg, qCtx, rtbPrice, existing, ruleFacts, history, message, images, modeHint, lang, now)
+	enrichedMsg := message
+	if source != "telegram" && strings.TrimSpace(message) != "" {
+		allowedDomains := cfg.EffectiveOfferAllowedDomains()
+		if offerURLs := llm.ExtractAllowlistedURLs(message, nil, allowedDomains); len(offerURLs) > 0 {
+			if pages := llm.FetchOfferPages(ctx, nil, offerURLs, allowedDomains); len(pages) > 0 {
+				if block := llm.FormatOfferPagesContext("", pages); block != "" {
+					enrichedMsg = strings.TrimSpace(message + "\n\n" + block)
+				}
+			}
+		}
+	}
+
+	res, err := llm.RunAssistantTurn(ctx, nil, cfg, qCtx, rtbPrice, existing, ruleFacts, history, enrichedMsg, images, modeHint, lang, now)
 	if err != nil {
 		return nil, err
 	}

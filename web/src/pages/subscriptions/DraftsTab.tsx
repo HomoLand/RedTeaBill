@@ -25,6 +25,7 @@ interface DraftsTabProps {
   busy: boolean
   onApplyOne: (draft: EntryDraftItem) => void
   onApplyBatch: (ids: string[]) => void
+  onDeleteBatch: (ids: string[]) => void
   onEdit: (draft: EntryDraftItem) => void
   onDelete: (draft: EntryDraftItem) => void
 }
@@ -36,6 +37,7 @@ const SOURCE_COLOR: Record<string, 'neutral' | 'brand' | 'info' | 'violet' | 'su
   ai_console: 'brand',
   telegram: 'info',
   mcp: 'success',
+  email: 'info',
 }
 
 const ACTION_COLOR: Record<string, 'violet' | 'success' | 'info' | 'warning'> = {
@@ -53,6 +55,7 @@ export const DraftsTab: React.FC<DraftsTabProps> = ({
   busy,
   onApplyOne,
   onApplyBatch,
+  onDeleteBatch,
   onEdit,
   onDelete,
 }) => {
@@ -118,12 +121,12 @@ export const DraftsTab: React.FC<DraftsTabProps> = ({
   return (
     <div className="space-y-3.5 sm:space-y-4">
       {/* Toolbar */}
-      <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 py-2">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 py-2">
         <button
           type="button"
           onClick={toggleAll}
           disabled={busy}
-          className="inline-flex items-center gap-1.5 h-8 px-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer whitespace-nowrap rounded-md"
+          className="inline-flex items-center gap-1.5 h-8 px-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer whitespace-nowrap rounded-md self-start sm:self-auto"
         >
           {allSelected ? (
             <CheckSquare className="w-4 h-4 text-[var(--accent)]" />
@@ -136,18 +139,27 @@ export const DraftsTab: React.FC<DraftsTabProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          disabled={busy || selectedIds.length === 0}
-          onClick={() => {
-            onApplyBatch(selectedIds)
-            setSelected({})
-          }}
-          className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs whitespace-nowrap shrink-0"
-        >
-          <Check className="w-3.5 h-3.5" />
-          <span>{t('subs.draft.batchApply', { count: selectedIds.length })}</span>
-        </button>
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 sm:gap-2 w-full sm:w-auto shrink-0">
+          <button
+            type="button"
+            disabled={busy || selectedIds.length === 0}
+            onClick={() => onDeleteBatch(selectedIds)}
+            className="btn-secondary !h-8 !min-h-0 !py-0 px-2.5 sm:px-3 text-xs justify-center whitespace-nowrap shrink-0 text-red-600 dark:text-red-400 hover:!bg-red-500/10 disabled:opacity-45"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{t('subs.draft.batchDelete', { count: selectedIds.length })}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy || selectedIds.length === 0}
+            onClick={() => onApplyBatch(selectedIds)}
+            className="btn-primary !h-8 !min-h-0 !py-0 px-3 text-xs justify-center whitespace-nowrap shrink-0"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>{t('subs.draft.batchApply', { count: selectedIds.length })}</span>
+          </button>
+        </div>
       </div>
 
       {/* Draft list */}
@@ -232,7 +244,7 @@ export const DraftsTab: React.FC<DraftsTabProps> = ({
                   onClick={() => onApplyOne(d)}
                   className="btn-primary !h-7 !min-h-0 !py-0 !px-2.5 text-[11px] whitespace-nowrap"
                 >
-                  <Check className="w-3 h-3" />
+                  <Check className="w-3.5 h-3.5" />
                   <span>{t('subs.draft.applyOne')}</span>
                 </button>
                 <button

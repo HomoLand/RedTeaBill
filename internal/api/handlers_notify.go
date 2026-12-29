@@ -265,6 +265,8 @@ var validAlertRuleTypes = map[string]bool{
 	"monthly_budget_exceeded": true,
 	"sync_failure":            true,
 	"vps_traffic_high":        true,
+	"spend_velocity_spike":    true,
+	"power_tier_jump":         true,
 }
 
 func validateAlertThresholdJSON(ruleType, raw string) error {
@@ -311,7 +313,7 @@ func validateAlertThresholdJSON(ruleType, raw string) error {
 			return fmt.Errorf("consecutive_failures must be a finite number >= 1")
 		}
 	}
-	if ruleType == "cloud_low_balance" || ruleType == "ai_low_balance" {
+	if ruleType == "cloud_low_balance" || ruleType == "ai_low_balance" || ruleType == "spend_velocity_spike" {
 		if rawCur, ok := obj["currency"]; ok && rawCur != nil {
 			curStr, ok := rawCur.(string)
 			if !ok {
@@ -323,6 +325,25 @@ func validateAlertThresholdJSON(ruleType, raw string) error {
 			}
 			if cur != "" && !isValidCurrencyCode(cur) {
 				return fmt.Errorf("invalid alert threshold currency: %s", cur)
+			}
+		}
+	}
+	if ruleType == "spend_velocity_spike" {
+		if rawMult, ok := obj["multiplier"]; ok && rawMult != nil {
+			f, ok := rawMult.(float64)
+			if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 1.5 {
+				return fmt.Errorf("multiplier must be a finite number >= 1.5")
+			}
+		}
+		if err := checkNonNegNum("min_daily_amount"); err != nil {
+			return err
+		}
+	}
+	if ruleType == "power_tier_jump" {
+		if rawDays, ok := obj["days_before"]; ok && rawDays != nil {
+			f, ok := rawDays.(float64)
+			if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 1 {
+				return fmt.Errorf("days_before must be a finite number >= 1")
 			}
 		}
 	}
