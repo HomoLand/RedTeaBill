@@ -229,7 +229,7 @@ export function fmtFXRate(rate: number | undefined | null): string {
   const n = Number(rate)
   if (!Number.isFinite(n) || n <= 0) return ''
   if (n >= 1) return n.toFixed(2)
-  if (n >= 0.01) return n.toFixed(4)
+  if (n >= 0.01) return n.toFixed(4).replace(/(\.\d{2,}?)0+$/, '$1')
   if (n >= 0.0001) return n.toFixed(6).replace(/0+$/, '')
   return n.toFixed(8).replace(/0+$/, '')
 }

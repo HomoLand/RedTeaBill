@@ -1154,6 +1154,36 @@ func (s *Server) billBaseAmounts(_ context.Context, b db.Bill, targetBaseCur str
 	return paidBase, discBase
 }
 
+// billDisplayFXRate returns the effective FX rate from b.Currency to targetBaseCur
+// consistent with billBaseAmounts(ctx, b, targetBaseCur). Returns 0 when currencies match.
+func (s *Server) billDisplayFXRate(b db.Bill, targetBaseCur string, paidBase float64) float64 {
+	cur := strings.ToUpper(strings.TrimSpace(b.Currency))
+	target := strings.ToUpper(strings.TrimSpace(targetBaseCur))
+	if cur == "" || target == "" || cur == target {
+		return 0
+	}
+	if strings.EqualFold(b.BaseCurrency, target) {
+		if b.FXRate > 0 {
+			return roundRate(b.FXRate)
+		}
+		if b.PaidAmount > 0 && paidBase > 0 {
+			return roundRate(paidBase / b.PaidAmount)
+		}
+		return roundRate(s.FX.Convert(1, cur, target))
+	}
+	acctCur := strings.ToUpper(strings.TrimSpace(b.BaseCurrency))
+	if acctCur != "" && b.FXRate > 0 {
+		acctToTarget := s.FX.Convert(1, acctCur, target)
+		if acctToTarget > 0 {
+			return roundRate(b.FXRate * acctToTarget)
+		}
+	}
+	if b.PaidAmount > 0 && paidBase > 0 {
+		return roundRate(paidBase / b.PaidAmount)
+	}
+	return roundRate(s.FX.Convert(1, cur, target))
+}
+
 // activeBillsBySub returns the most recent bill representing the active billing cycle per subscription.
 func (s *Server) activeBillsBySub(ctx context.Context, userID string, subs []db.Subscription, now time.Time) map[string]db.Bill {
 	if subs == nil {

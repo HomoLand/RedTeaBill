@@ -55,7 +55,7 @@ export const BillModal: React.FC<BillModalProps> = ({
   )
 
   const syncBaseFromPaid = (paidVal: number, cur = form.currency, rateStr = fxRate) => {
-    if (cur === baseCur) return
+    if (cur.toUpperCase() === baseCur.toUpperCase()) return
     const rate = Number(rateStr)
     if (Number.isFinite(paidVal) && paidVal >= 0 && Number.isFinite(rate) && rate > 0) {
       onFxChange(rateStr, String(round2(paidVal * rate)), false)
@@ -310,7 +310,7 @@ export const BillModal: React.FC<BillModalProps> = ({
           </FormField>
         </div>
 
-        {form.currency !== baseCur && (
+        {form.currency.toUpperCase() !== baseCur.toUpperCase() && (
           <div className="sm:col-span-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 p-2.5 sm:p-3 space-y-2">
             <div className="text-[11px] font-medium text-[var(--text-secondary)]">
               {t('bills.modal.fxTitle')}

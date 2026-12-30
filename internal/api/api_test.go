@@ -759,6 +759,122 @@ func TestBillFXLockingAndCalendarCashflow(t *testing.T) {
 	}
 }
 
+func TestCalendarPaidEventDisplayFXRate(t *testing.T) {
+	_, handler := newTestServer(t)
+	now := time.Now().UTC()
+	dueDate := now.Format("2006-01-02")
+
+	// Setup admin with CNY accounting currency
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	// Set CNY rate to 7.20 first, then redtea_unit_price_cny to 4.0 so RTB rate = 1.80 (1 CNY = 0.25 RTB)
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/currency/override", bytes.NewBufferString(`{"currency":"CNY","manual_override":7.20}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("override CNY fx failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"redtea_unit_price_cny":4.0}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("set redtea price failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Create foreign USD bill with manual base_amount=146.40 for paid_amount=20 (fx_rate=7.32, fx_source="manual")
+	usdBill := fmt.Sprintf(`{"title":"USD Manual FX","category":"vps","currency":"USD","paid_date":"%s","paid_amount":20,"base_amount":146.40}`, dueDate)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(usdBill))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create USD bill failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Create same-currency CNY bill (fx_rate=1.0, fx_source="auto")
+	cnyBill := fmt.Sprintf(`{"title":"CNY Local Bill","category":"other","currency":"CNY","paid_date":"%s","paid_amount":100}`, dueDate)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/bills", bytes.NewBufferString(cnyBill))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create CNY bill failed: %d %s", w.Code, w.Body.String())
+	}
+
+	type paidEv struct {
+		Title              string  `json:"title"`
+		Currency           string  `json:"currency"`
+		BaseAmount         float64 `json:"base_amount"`
+		BaseCurrency       string  `json:"base_currency"`
+		AccountingCurrency string  `json:"accounting_currency"`
+		FXRate             float64 `json:"fx_rate"`
+		FXSource           string  `json:"fx_source"`
+	}
+	fetchCalendar := func(displayCur string) map[string]paidEv {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(fmt.Sprintf(`{"display_currency":"%s"}`, displayCur)))
+		req.AddCookie(cookie)
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("set display_currency=%s failed: %d %s", displayCur, w.Code, w.Body.String())
+		}
+		calURL := fmt.Sprintf("/api/v1/dashboard/calendar?year=%d&month=%d", now.Year(), int(now.Month()))
+		w = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, calURL, nil)
+		req.AddCookie(cookie)
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("get calendar (%s) failed: %d %s", displayCur, w.Code, w.Body.String())
+		}
+		var resp struct {
+			PaidEvents []paidEv `json:"paid_events"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode calendar (%s) failed: %v", displayCur, err)
+		}
+		out := make(map[string]paidEv, len(resp.PaidEvents))
+		for _, ev := range resp.PaidEvents {
+			out[ev.Title] = ev
+		}
+		return out
+	}
+
+	// (1) display_currency = CNY
+	cnyView := fetchCalendar("CNY")
+	if ev := cnyView["USD Manual FX"]; ev.BaseCurrency != "CNY" || math.Abs(ev.BaseAmount-146.40) > 1e-6 || math.Abs(ev.FXRate-7.32) > 1e-4 || ev.FXSource != "manual" {
+		t.Fatalf("CNY view USD bill mismatch: %+v", ev)
+	}
+	if ev := cnyView["CNY Local Bill"]; ev.BaseCurrency != "CNY" || math.Abs(ev.BaseAmount-100.00) > 1e-6 || ev.FXRate != 0 || ev.FXSource != "" {
+		t.Fatalf("CNY view CNY bill mismatch: %+v", ev)
+	}
+
+	// (2) display_currency = RTB
+	rtbView := fetchCalendar("RTB")
+	if ev := rtbView["USD Manual FX"]; ev.BaseCurrency != "RTB" || math.Abs(ev.BaseAmount-36.60) > 1e-6 || math.Abs(ev.FXRate-1.83) > 1e-4 || ev.FXSource != "manual" {
+		t.Fatalf("RTB view USD bill mismatch: %+v", ev)
+	}
+	if ev := rtbView["CNY Local Bill"]; ev.BaseCurrency != "RTB" || math.Abs(ev.BaseAmount-25.00) > 1e-6 || math.Abs(ev.FXRate-0.25) > 1e-4 || ev.FXSource != "" {
+		t.Fatalf("RTB view CNY bill mismatch: %+v", ev)
+	}
+
+	// (3) display_currency = USD
+	usdView := fetchCalendar("USD")
+	if ev := usdView["USD Manual FX"]; ev.BaseCurrency != "USD" || ev.FXRate != 0 || ev.FXSource != "" {
+		t.Fatalf("USD view USD bill mismatch: %+v", ev)
+	}
+	if ev := usdView["CNY Local Bill"]; ev.BaseCurrency != "USD" || math.Abs(ev.FXRate-(1.0/7.20)) > 1e-4 || ev.FXSource != "" {
+		t.Fatalf("USD view CNY bill mismatch: %+v", ev)
+	}
+}
+
 func TestRTBCurrencySettingsAndBaseConversion(t *testing.T) {
 	srv, handler := newTestServer(t)
 	ctx := context.Background()

@@ -329,7 +329,8 @@ export const ElectricityTab: React.FC<ElectricityTabProps> = ({
           <div className="rounded-lg border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
             {bills.map((b: any) => {
               const billBaseCur = b.base_currency || cur
-              const showBase = b.currency && b.currency !== billBaseCur
+              const showBase =
+                Boolean(b.currency) && b.currency.toUpperCase() !== billBaseCur.toUpperCase()
               return (
                 <div
                   key={b.id}

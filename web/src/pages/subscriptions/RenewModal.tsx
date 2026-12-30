@@ -176,7 +176,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
   }
 
   const syncBaseFromPaid = (paidVal: number) => {
-    if (!target || target.currency === baseCur) return
+    if (!target || target.currency.toUpperCase() === baseCur.toUpperCase()) return
     const rate = Number(fxRate)
     if (Number.isFinite(paidVal) && paidVal >= 0 && Number.isFinite(rate) && rate > 0) {
       onFxChange(fxRate, String(round2(paidVal * rate)), false)
@@ -429,7 +429,7 @@ export const RenewModal: React.FC<RenewModalProps> = ({
             </FormField>
           </div>
 
-          {target.currency !== baseCur && (
+          {target.currency.toUpperCase() !== baseCur.toUpperCase() && (
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 p-2.5 sm:p-3 space-y-2">
               <div className="text-[11px] font-medium text-[var(--text-secondary)]">
                 {t('bills.modal.fxTitle')}

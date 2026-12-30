@@ -603,6 +603,14 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
         <div className="space-y-2">
           {(selectedDay?.events || []).map((ev) => {
             if (ev._paid) {
+              const evCur = String(ev.currency || '').toUpperCase()
+              const dispCur = String(baseCur || '').toUpperCase()
+              const showConversion = Boolean(
+                evCur && dispCur && evCur !== dispCur && Number(ev.base_amount) > 0
+              )
+              const showFxSource = Boolean(
+                showConversion && (ev.fx_source === 'manual' || ev.fx_source === 'auto')
+              )
               return (
                 <div
                   key={`paid-${ev.id}`}
@@ -620,19 +628,25 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                         </FluentBadge>
                       )}
                     </div>
-                    <div className="text-xs text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
-                      {ev.vendor && <span>{formatVendor(ev.vendor, lang)}</span>}
-                      {ev.vendor && <span>·</span>}
-                      <span>
-                        {ev.fx_source === 'manual' ? t('calendar.fxManual') : t('calendar.fxAuto')}
-                      </span>
-                    </div>
+                    {(ev.vendor || showFxSource) && (
+                      <div className="text-xs text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
+                        {ev.vendor && <span>{formatVendor(ev.vendor, lang)}</span>}
+                        {ev.vendor && showFxSource && <span>·</span>}
+                        {showFxSource && (
+                          <span>
+                            {ev.fx_source === 'manual'
+                              ? t('calendar.fxManual')
+                              : t('calendar.fxAuto')}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="text-right tabular-nums shrink-0 ml-auto">
                     <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
                       {fmtMoney(ev.paid_amount, ev.currency, lang)}
                     </div>
-                    {ev.currency && ev.currency !== baseCur && Number(ev.base_amount) > 0 && (
+                    {showConversion && (
                       <div className="text-[10px] text-[var(--text-muted)]">
                         ≈ {fmtMoney(ev.base_amount, baseCur, lang)}
                         {Number(ev.fx_rate) > 0 ? ` @${fmtFXRate(ev.fx_rate)}` : ''}
@@ -709,7 +723,9 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                     {ev.amount > 0 && (
                       <div className="text-right tabular-nums">
                         <div className="text-xs font-bold">{fmtMoney(ev.amount, ev.currency, lang)}</div>
-                        {ev.currency && ev.currency !== baseCur && ev.base_amount > 0 && (
+                        {ev.currency &&
+                          ev.currency.toUpperCase() !== baseCur.toUpperCase() &&
+                          ev.base_amount > 0 && (
                           <div className="text-[10px] text-[var(--text-muted)]">
                             ≈ {fmtMoney(ev.base_amount, baseCur, lang)}
                           </div>

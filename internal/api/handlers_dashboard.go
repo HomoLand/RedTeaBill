@@ -431,20 +431,21 @@ func (s *Server) handleDashboardCalendar(w http.ResponseWriter, r *http.Request)
 
 	ym := fmt.Sprintf("%04d-%02d", year, month)
 	type paidEvent struct {
-		ID             string  `json:"id"`
-		SubscriptionID string  `json:"subscription_id"`
-		Title          string  `json:"title"`
-		Vendor         string  `json:"vendor"`
-		Category       string  `json:"category"`
-		Date           string  `json:"date"`
-		PaidAmount     float64 `json:"paid_amount"`
-		Currency       string  `json:"currency"`
-		BaseAmount     float64 `json:"base_amount"`
-		BaseCurrency   string  `json:"base_currency"`
-		FXRate         float64 `json:"fx_rate"`
-		FXSource       string  `json:"fx_source"`
-		DiscountAmount float64 `json:"discount_amount"`
-		PromoNote      string  `json:"promo_note"`
+		ID                 string  `json:"id"`
+		SubscriptionID     string  `json:"subscription_id"`
+		Title              string  `json:"title"`
+		Vendor             string  `json:"vendor"`
+		Category           string  `json:"category"`
+		Date               string  `json:"date"`
+		PaidAmount         float64 `json:"paid_amount"`
+		Currency           string  `json:"currency"`
+		BaseAmount         float64 `json:"base_amount"`
+		BaseCurrency       string  `json:"base_currency"`
+		AccountingCurrency string  `json:"accounting_currency,omitempty"`
+		FXRate             float64 `json:"fx_rate"`
+		FXSource           string  `json:"fx_source"`
+		DiscountAmount     float64 `json:"discount_amount"`
+		PromoNote          string  `json:"promo_note"`
 	}
 	paidEvents := []paidEvent{}
 	paidTotal := 0.0
@@ -454,21 +455,30 @@ func (s *Server) handleDashboardCalendar(w http.ResponseWriter, r *http.Request)
 		}
 		paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
 		paidTotal += paidBase
+		displayFXRate := s.billDisplayFXRate(b, baseCur, paidBase)
+		fxSource := ""
+		if !strings.EqualFold(b.Currency, baseCur) && !strings.EqualFold(b.Currency, b.BaseCurrency) {
+			fxSource = b.FXSource
+			if fxSource == "" {
+				fxSource = "auto"
+			}
+		}
 		paidEvents = append(paidEvents, paidEvent{
-			ID:             b.ID,
-			SubscriptionID: b.SubscriptionID,
-			Title:          b.Title,
-			Vendor:         b.Vendor,
-			Category:       b.Category,
-			Date:           b.PaidDate,
-			PaidAmount:     b.PaidAmount,
-			Currency:       b.Currency,
-			BaseAmount:     paidBase,
-			BaseCurrency:   b.BaseCurrency,
-			FXRate:         b.FXRate,
-			FXSource:       b.FXSource,
-			DiscountAmount: b.DiscountAmount,
-			PromoNote:      b.PromoNote,
+			ID:                 b.ID,
+			SubscriptionID:     b.SubscriptionID,
+			Title:              b.Title,
+			Vendor:             b.Vendor,
+			Category:           b.Category,
+			Date:               b.PaidDate,
+			PaidAmount:         b.PaidAmount,
+			Currency:           b.Currency,
+			BaseAmount:         paidBase,
+			BaseCurrency:       baseCur,
+			AccountingCurrency: b.BaseCurrency,
+			FXRate:             displayFXRate,
+			FXSource:           fxSource,
+			DiscountAmount:     b.DiscountAmount,
+			PromoNote:          b.PromoNote,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
