@@ -4,7 +4,11 @@ import { FluentBadge, EmptyState } from '../../components/FluentUI'
 import { SectionCard } from '../../components/PagePrimitives'
 import type { PageKey, SettingsSection } from '../../components/Layout'
 import { fmtMoney, safeJsonParse } from '../../lib/api'
-import { formatProviderBadge, type ProviderMetaInfo } from '../../lib/providers'
+import {
+  formatProviderBadge,
+  isDuplicateProviderBadge,
+  type ProviderMetaInfo,
+} from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 
 interface FXRateLite {
@@ -121,6 +125,10 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
               !usageOnly &&
               balBase !== null &&
               balBase < lowBalanceThreshold
+            const providerBadge = formatProviderBadge(a.provider, lang, providerMap)
+            const showProviderBadge = Boolean(
+              providerBadge && !isDuplicateProviderBadge(a.account_name, providerBadge)
+            )
             return (
               <div
                 key={a.id}
@@ -132,13 +140,15 @@ export const AICreditsTab: React.FC<AICreditsTabProps> = ({
                   <span className="font-semibold text-sm truncate min-w-0">
                     {a.account_name}
                   </span>
-                  <FluentBadge
-                    appearance="tint"
-                    color="violet"
-                    className="text-[10px] shrink-0"
-                  >
-                    {formatProviderBadge(a.provider, lang, providerMap)}
-                  </FluentBadge>
+                  {showProviderBadge && (
+                    <FluentBadge
+                      appearance="tint"
+                      color="violet"
+                      className="text-[10px] shrink-0"
+                    >
+                      {providerBadge}
+                    </FluentBadge>
+                  )}
                 </div>
                 {(() => {
                   const br = burnRates?.[`ai:${a.source_id}`]

@@ -334,6 +334,15 @@ export function isSameVendor(a?: string | null, b?: string | null): boolean {
   return na !== '' && na.toLowerCase() === nb.toLowerCase()
 }
 
+export function isDuplicateProviderBadge(
+  displayName?: string | null,
+  badgeLabel?: string | null,
+): boolean {
+  const a = String(displayName || '').trim().toLowerCase()
+  const b = String(badgeLabel || '').trim().toLowerCase()
+  return a !== '' && b !== '' && a === b
+}
+
 export function getProviderCategoryBadgeColor(category?: string | null): BadgeColor {
   switch (String(category || '').toLowerCase()) {
     case 'cloud':

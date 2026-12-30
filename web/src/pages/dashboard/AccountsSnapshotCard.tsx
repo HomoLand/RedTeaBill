@@ -5,6 +5,7 @@ import {
   extractSourceSite,
   formatProviderBadge,
   formatVendor,
+  isDuplicateProviderBadge,
   isPostPaidCloud,
 } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
@@ -337,6 +338,15 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                     ),
                   )
                 : 0
+              const providerBadge = formatProviderBadge(
+                acc.provider,
+                lang,
+                undefined,
+                extractSourceSite(acc),
+              )
+              const showProviderBadge = Boolean(
+                providerBadge && !isDuplicateProviderBadge(acc.account_name, providerBadge),
+              )
               return (
                 <div
                   key={key}
@@ -353,9 +363,11 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                         </div>
                       )}
                     </div>
-                    <FluentBadge color="info" appearance="tint" className="shrink-0">
-                      {formatProviderBadge(acc.provider, lang, undefined, extractSourceSite(acc))}
-                    </FluentBadge>
+                    {showProviderBadge && (
+                      <FluentBadge color="info" appearance="tint" className="shrink-0">
+                        {providerBadge}
+                      </FluentBadge>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)]/70">
@@ -427,6 +439,10 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
             const extra = safeJsonParse<Record<string, any>>(acc.extra_json, {})
             const usageOnly = Boolean(extra?.usage_only)
             const lowCredit = !usageOnly && Number(acc.remaining_balance) < 30
+            const providerBadge = formatProviderBadge(acc.provider, lang)
+            const showProviderBadge = Boolean(
+              providerBadge && !isDuplicateProviderBadge(acc.account_name, providerBadge),
+            )
             return (
               <div
                 key={key}
@@ -443,20 +459,24 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {usageOnly ? (
-                      <FluentBadge color="info" appearance="tint" className="!text-[10px]">
-                        {t('dashboard.accounts.usageOnly')}
-                      </FluentBadge>
-                    ) : lowCredit ? (
-                      <FluentBadge color="warning" appearance="tint" className="!text-[10px]">
-                        {t('dashboard.accounts.lowBalance')}
-                      </FluentBadge>
-                    ) : null}
-                    <FluentBadge color="violet" appearance="tint">
-                      {formatProviderBadge(acc.provider, lang)}
-                    </FluentBadge>
-                  </div>
+                  {(usageOnly || lowCredit || showProviderBadge) && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {usageOnly ? (
+                        <FluentBadge color="info" appearance="tint" className="!text-[10px]">
+                          {t('dashboard.accounts.usageOnly')}
+                        </FluentBadge>
+                      ) : lowCredit ? (
+                        <FluentBadge color="warning" appearance="tint" className="!text-[10px]">
+                          {t('dashboard.accounts.lowBalance')}
+                        </FluentBadge>
+                      ) : null}
+                      {showProviderBadge && (
+                        <FluentBadge color="violet" appearance="tint">
+                          {providerBadge}
+                        </FluentBadge>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {usageOnly ? (

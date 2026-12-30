@@ -19,6 +19,7 @@ import {
   extractSourceSite,
   formatProviderBadge,
   getProviderCategoryBadgeColor,
+  isDuplicateProviderBadge,
   isMultiVendorPanel,
   type ProviderMetaInfo,
 } from '../../lib/providers'
@@ -626,6 +627,15 @@ export const SourcesTab: React.FC<{
                   : isOk
                     ? t('settings.sources.statusOk')
                     : t('settings.sources.statusPending')
+              const providerBadge = formatProviderBadge(
+                src.provider,
+                lang,
+                providerMap,
+                extractSourceSite(src)
+              )
+              const showProviderBadge = Boolean(
+                providerBadge && !isDuplicateProviderBadge(src.name, providerBadge)
+              )
 
               return (
                 <div
@@ -648,18 +658,15 @@ export const SourcesTab: React.FC<{
                           <span className="font-semibold text-sm truncate max-w-full" title={src.name}>
                             {src.name}
                           </span>
-                          <FluentBadge
-                            appearance="tint"
-                            color={providerBadgeColor(src.provider)}
-                            className="text-[10px] shrink-0"
-                          >
-                            {formatProviderBadge(
-                              src.provider,
-                              lang,
-                              providerMap,
-                              extractSourceSite(src)
-                            )}
-                          </FluentBadge>
+                          {showProviderBadge && (
+                            <FluentBadge
+                              appearance="tint"
+                              color={providerBadgeColor(src.provider)}
+                              className="text-[10px] shrink-0"
+                            >
+                              {providerBadge}
+                            </FluentBadge>
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
                           <span>

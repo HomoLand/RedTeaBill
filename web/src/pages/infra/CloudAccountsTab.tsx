@@ -7,6 +7,7 @@ import { fmtDateTime, fmtMoney, safeJsonParse } from '../../lib/api'
 import {
   extractSourceSite,
   formatProviderBadge,
+  isDuplicateProviderBadge,
   isPostPaidCloud,
   type ProviderMetaInfo,
 } from '../../lib/providers'
@@ -99,6 +100,15 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
             const hasTraffic = totalGB > 0
             const usedGB = Math.max(0, totalGB - remGB)
             const pctUsed = hasTraffic ? Math.min(100, (usedGB / totalGB) * 100) : 0
+            const providerBadge = formatProviderBadge(
+              acc.provider,
+              lang,
+              providerMap,
+              extractSourceSite(acc)
+            )
+            const showProviderBadge = Boolean(
+              providerBadge && !isDuplicateProviderBadge(acc.account_name, providerBadge)
+            )
 
             return (
               <div
@@ -117,13 +127,15 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                         : t('infra.cloud.pending')}
                     </div>
                   </div>
-                  <FluentBadge
-                    appearance="tint"
-                    color="info"
-                    className="text-[10px] shrink-0"
-                  >
-                    {formatProviderBadge(acc.provider, lang, providerMap, extractSourceSite(acc))}
-                  </FluentBadge>
+                  {showProviderBadge && (
+                    <FluentBadge
+                      appearance="tint"
+                      color="info"
+                      className="text-[10px] shrink-0"
+                    >
+                      {providerBadge}
+                    </FluentBadge>
+                  )}
                 </div>
 
                 {(() => {
