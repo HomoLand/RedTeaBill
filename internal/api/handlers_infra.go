@@ -400,7 +400,7 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 func (s *Server) buildVPSEfficiencySummary(ctx context.Context, uid, displayCur string, vpsList []vpsTrafficView, now time.Time) renewal.VPSEfficiencySummary {
 	subs, _ := s.Store.ListSubscriptions(ctx, uid)
 	allBills, _ := s.Store.ListBills(ctx, uid, "")
-	activeBills := renewal.ResolveActiveBillsBySub(subs, allBills, now)
+	activeBills := renewal.ResolveActiveBillsListBySub(subs, allBills, now)
 	subByID := make(map[string]db.Subscription, len(subs))
 	for _, sub := range subs {
 		subByID[sub.ID] = sub
@@ -428,8 +428,7 @@ func (s *Server) buildVPSEfficiencySummary(ctx context.Context, uid, displayCur 
 		autoRenew := false
 		var daysPtr *int
 		if matched != nil {
-			baseAmt, _ := s.effectiveSubBaseAmount(ctx, *matched, activeBills, displayCur)
-			mCost = renewal.MonthlyAmortized(baseAmt, matched.BillingCycle, matched.CustomCycleMonths)
+			mCost, _ = s.effectiveSubMonthlyAmount(ctx, *matched, activeBills, displayCur)
 			autoRenew = matched.AutoRenew
 			if d, ok := renewal.DaysUntil(matched.NextRenewalDate, now); ok {
 				dd := d

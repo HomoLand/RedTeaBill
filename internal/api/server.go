@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -229,6 +230,16 @@ func (s *Server) GetDisplayCurrency(ctx context.Context, userID string) string {
 		return strings.ToUpper(strings.TrimSpace(s.BaseCurDefault))
 	}
 	return "CNY"
+}
+
+// GetRedTeaUnitScale returns the user's preferred RTB unit scaling mode ("auto" or "bottle").
+func (s *Server) GetRedTeaUnitScale(ctx context.Context, userID string) string {
+	if st, ok, err := s.Store.GetUserSetting(ctx, userID, "redtea_unit_scale"); err == nil && ok {
+		if strings.EqualFold(strings.TrimSpace(st.ValueText), "bottle") {
+			return "bottle"
+		}
+	}
+	return "auto"
 }
 
 // GetAccountingCurrency returns the user's fiat settlement/accounting currency (never RTB).
@@ -790,6 +801,130 @@ func (s *Server) sumCurrentMonthElectricityBills(ctx context.Context, userID str
 	return mKWh, mCost, bd, priorYTD, priorSrc, true
 }
 
+func hasCurrentMonthElectricityBill(bills []db.Bill, curMonth string) bool {
+	for _, b := range bills {
+		if strings.EqualFold(strings.TrimSpace(b.Category), "electricity") && strings.HasPrefix(strings.TrimSpace(b.PaidDate), curMonth) {
+			return true
+		}
+	}
+	return false
+}
+
+// avgRecentElectricityBills averages up to the 3 most recent prior months of electricity bills
+// so manual/prometheus modes can project power spend even before the current month's bill arrives.
+func (s *Server) avgRecentElectricityBills(ctx context.Context, userID string, now time.Time, baseCur string, tariff promcol.ElectricityTariff) (float64, float64, []promcol.TierUsage, float64, string, bool) {
+	curMonth := now.Format("2006-01")
+	bills, err := s.Store.ListBills(ctx, userID, "")
+	if err != nil {
+		return 0, 0, nil, 0, "", false
+	}
+	type monthSum struct {
+		kwh  float64
+		cost float64
+	}
+	byMonth := map[string]*monthSum{}
+	for _, b := range bills {
+		if !strings.EqualFold(strings.TrimSpace(b.Category), "electricity") || len(strings.TrimSpace(b.PaidDate)) < 7 {
+			continue
+		}
+		ym := strings.TrimSpace(b.PaidDate)[:7]
+		if ym >= curMonth {
+			continue
+		}
+		paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
+		kwh := b.UsageKWh
+		if !isFiniteNonNeg(kwh) {
+			kwh = 0
+		}
+		if paidBase <= 0 && kwh <= 0 {
+			continue
+		}
+		ms := byMonth[ym]
+		if ms == nil {
+			ms = &monthSum{}
+			byMonth[ym] = ms
+		}
+		ms.kwh += kwh
+		ms.cost += paidBase
+	}
+	if len(byMonth) == 0 {
+		return 0, 0, nil, 0, "", false
+	}
+	months := make([]string, 0, len(byMonth))
+	for ym := range byMonth {
+		months = append(months, ym)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(months)))
+	if len(months) > 3 {
+		months = months[:3]
+	}
+	var sumKWh, sumCost float64
+	var kwhMonths, costMonths int
+	for _, ym := range months {
+		ms := byMonth[ym]
+		if ms.kwh > 0 {
+			sumKWh += ms.kwh
+			kwhMonths++
+		}
+		if ms.cost > 0 {
+			sumCost += ms.cost
+			costMonths++
+		}
+	}
+	if kwhMonths == 0 && costMonths == 0 {
+		return 0, 0, nil, 0, "", false
+	}
+	var avgKWh, avgCost float64
+	if kwhMonths > 0 {
+		avgKWh = round2(sumKWh / float64(kwhMonths))
+	}
+	if costMonths > 0 {
+		avgCost = round2(sumCost / float64(costMonths))
+	}
+	priorYTD, priorSrc := s.ResolvePriorYTDKWh(ctx, userID, avgKWh, tariff, now)
+	var bd []promcol.TierUsage
+	if avgKWh > 0 {
+		costNative, tierBD := promcol.CalculateElectricityCostWithOffset(avgKWh, priorYTD, tariff)
+		bd = tierBD
+		if costNative > 0 {
+			avgCost = s.FX.Convert(costNative, tariff.Currency, baseCur)
+		}
+	}
+	return avgKWh, avgCost, bd, priorYTD, priorSrc, true
+}
+
+// EstimateAnnualElectricityCostIn projects 12 months of electricity cost in targetCur.
+// For annual-tiered tariffs with known kWh usage, it evaluates a full calendar year from zero YTD
+// instead of naively multiplying a Tier-3 month by 12.
+func (s *Server) EstimateAnnualElectricityCostIn(ctx context.Context, userID string, est ElectricityEstimate, targetCur string) float64 {
+	kwh, cost := est.KWh, est.Cost
+	if !isFiniteNonNeg(kwh) {
+		kwh = 0
+	}
+	if !isFiniteNonNeg(cost) {
+		cost = 0
+	}
+	if kwh <= 0 && cost <= 0 {
+		return 0
+	}
+	baseCur := strings.ToUpper(strings.TrimSpace(targetCur))
+	if baseCur == "" {
+		baseCur = s.GetDisplayCurrency(ctx, userID)
+	}
+	tariff := s.GetElectricityTariff(ctx, userID)
+	if kwh > 0 && strings.EqualFold(tariff.Mode, "tiered") && strings.EqualFold(tariff.TierCycle, "annual") && len(tariff.Tiers) > 0 {
+		annualNative, _ := promcol.CalculateElectricityCostWithOffset(kwh*12, 0, tariff)
+		if conv := s.FX.Convert(annualNative, tariff.Currency, baseCur); isFiniteNonNeg(conv) {
+			return conv
+		}
+		return 0
+	}
+	if out := cost * 12; isFiniteNonNeg(out) {
+		return out
+	}
+	return 0
+}
+
 func (s *Server) ResolveElectricityEstimate(ctx context.Context, userID string) ElectricityEstimate {
 	return s.ResolveElectricityEstimateIn(ctx, userID, s.GetDisplayCurrency(ctx, userID))
 }
@@ -832,6 +967,16 @@ func (s *Server) ResolveElectricityEstimateIn(ctx context.Context, userID, targe
 				KWh:            mKWh,
 				Cost:           mCost,
 				Source:         "bill",
+				PriorYTDKWh:    priorYTD,
+				PriorYTDSource: priorSrc,
+				Breakdown:      bd,
+			}
+		}
+		if hKWh, hCost, bd, priorYTD, priorSrc, ok := s.avgRecentElectricityBills(ctx, userID, now, baseCur, tariff); ok {
+			return ElectricityEstimate{
+				KWh:            hKWh,
+				Cost:           hCost,
+				Source:         "bill_history",
 				PriorYTDKWh:    priorYTD,
 				PriorYTDSource: priorSrc,
 				Breakdown:      bd,
@@ -922,6 +1067,21 @@ func (s *Server) ResolveElectricityEstimateIn(ctx context.Context, userID, targe
 		}
 	}
 
+	// 5. Recent historical electricity bills average (when no live/cache/current-month bill/static fallback applies)
+	if hKWh, hCost, bd, priorYTD, priorSrc, ok := s.avgRecentElectricityBills(ctx, userID, now, baseCur, tariff); ok {
+		return ElectricityEstimate{
+			KWh:            hKWh,
+			Cost:           hCost,
+			Source:         "bill_history",
+			PriorYTDKWh:    priorYTD,
+			PriorYTDSource: priorSrc,
+			SyncedAt:       memAt,
+			LastError:      memErr,
+			StaleReason:    memStale,
+			Breakdown:      bd,
+		}
+	}
+
 	return ElectricityEstimate{
 		Source:      "none",
 		SyncedAt:    memAt,
@@ -940,27 +1100,36 @@ func (s *Server) GetElectricityStats(ctx context.Context, userID string) (float6
 }
 
 func (s *Server) ComputeCurrentMonthlyTotal(ctx context.Context, userID string) float64 {
-	fixed, cloud, elec := s.computeBreakdown(ctx, userID)
-	return fixed + cloud + elec
+	fixed, cloud, elec, oneOff := s.computeBreakdown(ctx, userID)
+	return fixed + cloud + elec + oneOff
 }
 
-func (s *Server) computeBreakdown(ctx context.Context, userID string) (fixed, cloud, elec float64) {
+func (s *Server) computeBreakdown(ctx context.Context, userID string) (fixed, cloud, elec, oneOff float64) {
 	return s.computeBreakdownIn(ctx, userID, s.GetDisplayCurrency(ctx, userID))
 }
 
-func (s *Server) computeBreakdownIn(ctx context.Context, userID, targetCur string) (fixed, cloud, elec float64) {
+func (s *Server) computeBreakdownIn(ctx context.Context, userID, targetCur string) (fixed, cloud, elec, oneOff float64) {
 	baseCur := strings.ToUpper(strings.TrimSpace(targetCur))
 	if baseCur == "" {
 		baseCur = s.GetDisplayCurrency(ctx, userID)
 	}
+	now := time.Now().UTC()
 	subs, _ := s.Store.ListSubscriptions(ctx, userID)
-	activeBills := s.activeBillsBySub(ctx, userID, subs, time.Now().UTC())
+	allBills, _ := s.Store.ListBills(ctx, userID, "")
+	activeBills := renewal.ResolveActiveBillsListBySub(subs, allBills, now)
+	subByID := make(map[string]db.Subscription, len(subs))
 	for _, sub := range subs {
+		subByID[sub.ID] = sub
 		if sub.Status != "active" {
 			continue
 		}
-		baseAmt, _ := s.effectiveSubBaseAmount(ctx, sub, activeBills, baseCur)
-		fixed += renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
+		mAmt, _ := s.effectiveSubMonthlyAmount(ctx, sub, activeBills, baseCur)
+		fixed += mAmt
+	}
+	for _, b := range allBills {
+		if isOneOffMonthlyBill(b, subByID, now) {
+			oneOff += s.oneOffBillMonthlyAmount(ctx, b, baseCur)
+		}
 	}
 	syncedBySource := s.syncedCloudMonthlyBySource(ctx, subs, activeBills, baseCur)
 	if snaps, err := s.Store.ListLatestCloudSnapshots(ctx, userID); err == nil {
@@ -970,10 +1139,10 @@ func (s *Server) computeBreakdownIn(ctx context.Context, userID, targetCur strin
 		}
 	}
 	elecEst := s.ResolveElectricityEstimateIn(ctx, userID, baseCur)
-	return fixed, cloud, elecEst.Cost
+	return fixed, cloud, elecEst.Cost, oneOff
 }
 
-func (s *Server) syncedCloudMonthlyBySource(ctx context.Context, subs []db.Subscription, activeBills map[string]db.Bill, baseCur string) map[string]float64 {
+func (s *Server) syncedCloudMonthlyBySource(ctx context.Context, subs []db.Subscription, activeBills map[string][]db.Bill, baseCur string) map[string]float64 {
 	out := map[string]float64{}
 	for _, sub := range subs {
 		if sub.Status != "active" {
@@ -987,8 +1156,8 @@ func (s *Server) syncedCloudMonthlyBySource(ctx context.Context, subs []db.Subsc
 		if len(parts) < 3 || parts[1] == "" {
 			continue
 		}
-		baseAmt, _ := s.effectiveSubBaseAmount(ctx, sub, activeBills, baseCur)
-		out[parts[1]] += renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
+		mAmt, _ := s.effectiveSubMonthlyAmount(ctx, sub, activeBills, baseCur)
+		out[parts[1]] += mAmt
 	}
 	return out
 }
@@ -1163,52 +1332,128 @@ func (s *Server) billDisplayFXRate(b db.Bill, targetBaseCur string, paidBase flo
 		return 0
 	}
 	if strings.EqualFold(b.BaseCurrency, target) {
-		if b.FXRate > 0 {
+		if isFiniteNonNeg(b.FXRate) && b.FXRate > 0 {
 			return roundRate(b.FXRate)
 		}
 		if b.PaidAmount > 0 && paidBase > 0 {
-			return roundRate(paidBase / b.PaidAmount)
+			if r := paidBase / b.PaidAmount; isFiniteNonNeg(r) && r > 0 {
+				return roundRate(r)
+			}
 		}
 		return roundRate(s.FX.Convert(1, cur, target))
 	}
 	acctCur := strings.ToUpper(strings.TrimSpace(b.BaseCurrency))
-	if acctCur != "" && b.FXRate > 0 {
+	if acctCur != "" && acctCur != "RTB" && isFiniteNonNeg(b.FXRate) && b.FXRate > 0 {
 		acctToTarget := s.FX.Convert(1, acctCur, target)
-		if acctToTarget > 0 {
-			return roundRate(b.FXRate * acctToTarget)
+		if isFiniteNonNeg(acctToTarget) && acctToTarget > 0 {
+			if r := b.FXRate * acctToTarget; isFiniteNonNeg(r) && r > 0 {
+				return roundRate(r)
+			}
 		}
 	}
 	if b.PaidAmount > 0 && paidBase > 0 {
-		return roundRate(paidBase / b.PaidAmount)
+		if r := paidBase / b.PaidAmount; isFiniteNonNeg(r) && r > 0 {
+			return roundRate(r)
+		}
 	}
 	return roundRate(s.FX.Convert(1, cur, target))
 }
 
-// activeBillsBySub returns the most recent bill representing the active billing cycle per subscription.
-func (s *Server) activeBillsBySub(ctx context.Context, userID string, subs []db.Subscription, now time.Time) map[string]db.Bill {
-	if subs == nil {
-		subs, _ = s.Store.ListSubscriptions(ctx, userID)
+func validateBillPeriodRange(start, end string) bool {
+	ps := strings.TrimSpace(start)
+	pe := strings.TrimSpace(end)
+	if len(ps) < 10 || len(pe) < 10 {
+		return true
 	}
-	bills, err := s.Store.ListBills(ctx, userID, "")
-	if err != nil {
-		return map[string]db.Bill{}
-	}
-	return renewal.ResolveActiveBillsBySub(subs, bills, now)
+	return ps[:10] <= pe[:10]
 }
 
-func (s *Server) effectiveSubBaseAmount(ctx context.Context, sub db.Subscription, activeBills map[string]db.Bill, baseCur string) (float64, bool) {
-	if b, ok := activeBills[sub.ID]; ok && (b.PaidAmount > 0 || b.DiscountAmount > 0 || b.ListAmount > 0 || b.BaseAmount > 0) {
-		paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
-		if paidBase >= 0 {
-			return paidBase, true
+// accumulateOneOffBills sums monthly-amortized active one-off/floating bills in targetCur
+// and optionally updates category and vendor totals.
+func (s *Server) accumulateOneOffBills(ctx context.Context, allBills []db.Bill, subByID map[string]db.Subscription, now time.Time, targetCur string, byCategory, byVendor map[string]float64) float64 {
+	var total float64
+	for _, b := range allBills {
+		if !isOneOffMonthlyBill(b, subByID, now) {
+			continue
+		}
+		mAmt := s.oneOffBillMonthlyAmount(ctx, b, targetCur)
+		total += mAmt
+		if mAmt > 0 && (byCategory != nil || byVendor != nil) {
+			if byCategory != nil {
+				cat := strings.TrimSpace(b.Category)
+				if cat == "" {
+					cat = "other"
+				}
+				byCategory[cat] += mAmt
+			}
+			if byVendor != nil {
+				vendor := collector.NormalizeVendor(b.Vendor)
+				if vendor == "" {
+					vendor = strings.TrimSpace(b.Title)
+				}
+				if vendor != "" {
+					byVendor[vendor] += mAmt
+				}
+			}
 		}
 	}
-	return s.FX.Convert(sub.Amount, sub.Currency, baseCur), false
+	return total
+}
+
+// effectiveSubMonthlyAmount returns the amortized monthly spend for a fixed subscription,
+// summing all bills covering the current cycle (e.g. initial charge + mid-cycle proration/upgrade).
+// Zero-amount floating subscriptions return 0 so their bills are counted cleanly in the one-off bucket.
+func (s *Server) effectiveSubMonthlyAmount(ctx context.Context, sub db.Subscription, activeBills map[string][]db.Bill, baseCur string) (float64, bool) {
+	if sub.Amount <= 0 {
+		return 0, false
+	}
+	if list := activeBills[sub.ID]; len(list) > 0 {
+		var total float64
+		matched := false
+		for _, b := range list {
+			if b.PaidAmount > 0 || b.DiscountAmount > 0 || b.ListAmount > 0 || b.BaseAmount > 0 {
+				paidBase, _ := s.billBaseAmounts(ctx, b, baseCur)
+				if paidBase >= 0 {
+					total += renewal.BillMonthlyAmortized(b, &sub, paidBase)
+					matched = true
+				}
+			}
+		}
+		if matched {
+			return total, true
+		}
+	}
+	return renewal.MonthlyAmortized(s.FX.Convert(sub.Amount, sub.Currency, baseCur), sub.BillingCycle, sub.CustomCycleMonths), false
+}
+
+// isOneOffMonthlyBill reports whether bill b belongs to now's monthly spend as an ad-hoc/floating expense:
+// non-electricity bills with no active fixed-amount subscription (standalone, missing/inactive, or amount <= 0).
+func isOneOffMonthlyBill(b db.Bill, subByID map[string]db.Subscription, now time.Time) bool {
+	if strings.EqualFold(strings.TrimSpace(b.Category), "electricity") {
+		return false
+	}
+	if !renewal.IsOneOffBillActiveForDate(b, now) {
+		return false
+	}
+	subID := strings.TrimSpace(b.SubscriptionID)
+	if subID == "" {
+		return true
+	}
+	sub, ok := subByID[subID]
+	if !ok || sub.Status != "active" || sub.Amount <= 0 {
+		return true
+	}
+	return false
+}
+
+func (s *Server) oneOffBillMonthlyAmount(ctx context.Context, b db.Bill, targetCur string) float64 {
+	paidBase, _ := s.billBaseAmounts(ctx, b, targetCur)
+	return renewal.BillMonthlyAmortized(b, nil, paidBase)
 }
 
 func (s *Server) RollupCurrentMonth(ctx context.Context, userID string) {
 	acctCur := s.GetAccountingCurrency(ctx, userID)
-	fixed, cloud, elec := s.computeBreakdownIn(ctx, userID, acctCur)
+	fixed, cloud, elec, oneOff := s.computeBreakdownIn(ctx, userID, acctCur)
 	month := time.Now().UTC().Format("2006-01")
 	_ = s.Store.UpsertMonthlySpend(ctx, &db.MonthlySpendHistory{
 		UserID:            userID,
@@ -1217,7 +1462,8 @@ func (s *Server) RollupCurrentMonth(ctx context.Context, userID string) {
 		FixedAmount:       round2(fixed),
 		CloudAmount:       round2(cloud),
 		ElectricityAmount: round2(elec),
-		TotalAmount:       round2(fixed + cloud + elec),
+		OneOffAmount:      round2(oneOff),
+		TotalAmount:       round2(fixed + cloud + elec + oneOff),
 	})
 }
 

@@ -13,7 +13,7 @@ import {
   ReferenceLine,
 } from 'recharts'
 import { TrendingUp, PieChart as PieChartIcon, Coffee } from 'lucide-react'
-import { fmtMoney, fmtCurrencyUnit } from '../../lib/api'
+import { fmtMoney, getRedTeaAxisScale } from '../../lib/api'
 import { formatVendor, normalizeVendorKey } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { EmptyState } from '../../components/FluentUI'
@@ -22,25 +22,42 @@ import { SegmentedControl } from '../../components/PagePrimitives'
 const FIXED_COLOR = '#E0534A'
 const CLOUD_COLOR = '#4F8BFF'
 const ELEC_COLOR = '#F0A83A'
+const ONEOFF_COLOR = '#9B7BFF'
 
 function formatAxisValue(v: number): string {
-  if (v >= 1000) {
-    const k = v / 1000
-    return `${k.toFixed(k % 1 === 0 ? 0 : 1)}k`
+  if (!Number.isFinite(v)) return '0'
+  const abs = Math.abs(v)
+  if (abs >= 1000) {
+    return `${Number((v / 1000).toFixed(1))}k`
   }
-  return String(Math.round(v * 10) / 10)
+  if (abs < 10 && Math.abs(v - Math.round(v)) > 1e-6) {
+    return String(Number(v.toFixed(2)))
+  }
+  return String(Number(v.toFixed(1)))
+}
+
+function computeNiceYMax(rawMax: number, divisor: number): number {
+  const d = divisor > 0 ? divisor : 1
+  const scaledTarget = (Math.max(rawMax, 0) / d) * 1.18
+  if (scaledTarget <= 0) return 100 * d
+  const rawStep = scaledTarget / 4
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)))
+  const norm = rawStep / mag
+  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10
+  return niceNorm * mag * 4 * d
 }
 
 interface BudgetRefLabelProps {
   viewBox?: { x?: number; y?: number; width?: number; height?: number }
   budget: number
+  divisor?: number
 }
 
-const BudgetRefLabel: React.FC<BudgetRefLabelProps> = ({ viewBox, budget }) => {
+const BudgetRefLabel: React.FC<BudgetRefLabelProps> = ({ viewBox, budget, divisor = 1 }) => {
   const x = Number(viewBox?.x) || 0
   const y = Number(viewBox?.y) || 0
   const width = Number(viewBox?.width) || 0
-  const valText = formatAxisValue(budget)
+  const valText = formatAxisValue(budget / divisor)
   const pillWidth = Math.max(36, valText.length * 6.8 + 12)
   const pillHeight = 18
   const pillX = Math.max(x + 4, x + width - pillWidth - 4)
@@ -88,6 +105,7 @@ interface TrendPoint {
   fixed_amount: number
   cloud_amount: number
   electricity_amount: number
+  one_off_amount: number
   total_amount: number
   prev_total: number | null
 }
@@ -114,6 +132,9 @@ const TrendTooltip: React.FC<TrendTooltipProps> = ({ active, payload, currency, 
     { label: t('dashboard.analytics.fixed'), color: FIXED_COLOR, value: pt.fixed_amount },
     { label: t('dashboard.analytics.cloud'), color: CLOUD_COLOR, value: pt.cloud_amount },
     { label: t('dashboard.analytics.power'), color: ELEC_COLOR, value: pt.electricity_amount },
+    ...(pt.one_off_amount > 0
+      ? [{ label: t('dashboard.analytics.oneOff'), color: ONEOFF_COLOR, value: pt.one_off_amount }]
+      : []),
   ]
 
   return (
@@ -199,24 +220,28 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       const fixed = Number(h.fixed_amount) || 0
       const cloud = Number(h.cloud_amount) || 0
       const elec = Number(h.electricity_amount) || 0
-      const total = Number(h.total_amount) || fixed + cloud + elec
+      const oneOff = Number(h.one_off_amount) || 0
+      const total = Number(h.total_amount) || fixed + cloud + elec + oneOff
       const prevRaw = idx > 0 ? history[idx - 1] : null
       const prevTotal = prevRaw
         ? Number(prevRaw.total_amount) ||
           (Number(prevRaw.fixed_amount) || 0) +
             (Number(prevRaw.cloud_amount) || 0) +
-            (Number(prevRaw.electricity_amount) || 0)
+            (Number(prevRaw.electricity_amount) || 0) +
+            (Number(prevRaw.one_off_amount) || 0)
         : null
       return {
         month: String(h.month || ''),
         fixed_amount: fixed,
         cloud_amount: cloud,
         electricity_amount: elec,
+        one_off_amount: oneOff,
         total_amount: total,
         prev_total: prevTotal,
       }
     })
   }, [history])
+  const hasOneOff = useMemo(() => trendData.some((pt) => pt.one_off_amount > 0), [trendData])
 
   const catData = useMemo(
     () =>
@@ -255,11 +280,14 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       Math.max(
         m,
         pt.total_amount,
-        pt.fixed_amount + pt.cloud_amount + pt.electricity_amount,
+        pt.fixed_amount + pt.cloud_amount + pt.electricity_amount + pt.one_off_amount,
       ),
     0,
   )
-  const yMax = Math.ceil((Math.max(maxTrendValue, budget || 0, 100) * 1.18) / 100) * 100
+  const rawMax = Math.max(maxTrendValue, budget > 0 ? budget : 0)
+  const axisScale = getRedTeaAxisScale(rawMax, currency, lang)
+  const yMax = computeNiceYMax(rawMax, axisScale.divisor)
+  const yTicks = [0, yMax * 0.25, yMax * 0.5, yMax * 0.75, yMax]
 
   const activeCat =
     activeCatIdx !== null && activeCatIdx >= 0 && activeCatIdx < catData.length
@@ -329,10 +357,19 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                       />
                       <span>{t('dashboard.analytics.power')}</span>
                     </span>
+                    {hasOneOff && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: ONEOFF_COLOR }}
+                        />
+                        <span>{t('dashboard.analytics.oneOff')}</span>
+                      </span>
+                    )}
                   </>
                 )}
               </div>
-              <span className="tabular-nums shrink-0">{fmtCurrencyUnit(currency, lang)}</span>
+              <span className="tabular-nums shrink-0">{axisScale.unit}</span>
             </div>
 
             <div className="flex-1 min-h-0">
@@ -340,7 +377,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 <AreaChart
                   key={trendMode}
                   data={trendData}
-                  margin={{ top: 12, right: 8, left: 2, bottom: 0 }}
+                  margin={{ top: 18, right: 8, left: 2, bottom: 0 }}
                 >
                   <defs>
                     <linearGradient id="rtb-total-grad" x1="0" y1="0" x2="0" y2="1">
@@ -358,6 +395,10 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     <linearGradient id="rtb-elec-grad" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor={ELEC_COLOR} stopOpacity={0.4} />
                       <stop offset="100%" stopColor={ELEC_COLOR} stopOpacity={0.05} />
+                    </linearGradient>
+                    <linearGradient id="rtb-oneoff-grad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={ONEOFF_COLOR} stopOpacity={0.4} />
+                      <stop offset="100%" stopColor={ONEOFF_COLOR} stopOpacity={0.05} />
                     </linearGradient>
                   </defs>
 
@@ -378,10 +419,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   <YAxis
                     width={46}
                     domain={[0, yMax]}
+                    ticks={yTicks}
                     axisLine={false}
                     tickLine={false}
                     tick={{ fontSize: 11, fill: 'var(--text-muted)' }}
-                    tickFormatter={formatAxisValue}
+                    tickFormatter={(v) => formatAxisValue(Number(v) / axisScale.divisor)}
                   />
                   <Tooltip
                     cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1, strokeDasharray: '3 3' }}
@@ -393,7 +435,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                       stroke="#E0534A"
                       strokeDasharray="4 4"
                       strokeOpacity={0.75}
-                      label={<BudgetRefLabel budget={budget} />}
+                      label={<BudgetRefLabel budget={budget} divisor={axisScale.divisor} />}
                     />
                   )}
 
@@ -459,6 +501,23 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                       activeDot={{
                         r: 4,
                         fill: ELEC_COLOR,
+                        stroke: 'var(--surface-solid)',
+                        strokeWidth: 2,
+                      }}
+                    />
+                  )}
+                  {trendMode === 'stacked' && hasOneOff && (
+                    <Area
+                      type="monotone"
+                      dataKey="one_off_amount"
+                      stackId="spend"
+                      stroke={ONEOFF_COLOR}
+                      strokeWidth={1.75}
+                      fill="url(#rtb-oneoff-grad)"
+                      dot={false}
+                      activeDot={{
+                        r: 4,
+                        fill: ONEOFF_COLOR,
                         stroke: 'var(--surface-solid)',
                         strokeWidth: 2,
                       }}

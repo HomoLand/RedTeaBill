@@ -1,6 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Loader2, Sparkles, ShieldCheck, Coffee, Zap, Award, Moon } from 'lucide-react'
-import { api, apiStream, fmtMoney, isAbortError } from '../lib/api'
+import {
+  api,
+  apiStream,
+  fmtMoney,
+  fmtRedTeaCompound,
+  getRedTeaUnitScale,
+  isAbortError,
+  resolveRedTeaUnit,
+} from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
 import { Modal } from './Modal'
 import { FluentBadge, FluentSelect, FluentToggle, type ToastFn } from './FluentUI'
@@ -176,10 +184,62 @@ function formatNodeName(
   return node.name || fallbackLabel
 }
 
-function formatPowerStat(rep: WrappedReport): string {
+const FIAT_SYMBOL_RE = /[¥$€£￥]\s*\d[\d,]*(?:\.\d+)?/g
+const FIAT_CODE_RE = /\b\d[\d,]*(?:\.\d+)?\s*(?:CNY|USD|EUR|GBP|JPY|HKD|TWD|SGD|AUD|CAD|KRW|VND|RMB)\b/gi
+const FIAT_ZH_UNIT_RE =
+  /\d[\d,]*(?:\.\d+)?\s*(?:\u5143|\u7f8e\u5143|\u7f8e\u91d1|\u6b27\u5143|\u82f1\u9551|\u65e5\u5143|\u6e2f\u5e01|\u4eba\u6c11\u5e01|\u5757\u94b1|\u5757)/g
+
+function scrubFiatFromText(text: string): string {
+  return text
+    .replace(FIAT_SYMBOL_RE, '•••')
+    .replace(FIAT_CODE_RE, '•••')
+    .replace(FIAT_ZH_UNIT_RE, '•••')
+}
+
+function buildWrappedHero(
+  rep: WrappedReport,
+  sanitized: boolean,
+  lang: Lang,
+  bottlesUnit: string,
+  casesUnit: string
+): { valueText: string; unitText: string; subText: string } {
+  const totalRtb = Number.isFinite(Number(rep.total_rtb)) ? Number(rep.total_rtb) : 0
+  const totalCases = Number.isFinite(Number(rep.total_cases)) ? Number(rep.total_cases) : 0
+  const totalPaid = Number.isFinite(Number(rep.total_paid)) ? Number(rep.total_paid) : 0
+  const isRtb = (rep.currency || '').toUpperCase() === 'RTB'
+  const rtbAuto = isRtb && getRedTeaUnitScale() === 'auto'
+  const promotes = rtbAuto && Math.round(Math.abs(totalRtb) * 10) / 10 >= 24
+  const scaled = promotes
+    ? resolveRedTeaUnit(Math.abs(totalRtb) < 24 ? (totalRtb < 0 ? -24 : 24) : totalRtb, lang, 'auto')
+    : null
+  const heroNum = scaled ? scaled.value : totalRtb
+  const roundedHero = Math.round(heroNum * 10) / 10
+  const valueText = Number.isInteger(roundedHero) ? String(roundedHero) : roundedHero.toFixed(1)
+  const unitText = scaled ? scaled.unit : bottlesUnit
+
+  let subText: string
+  if (promotes) {
+    subText = `${fmtRedTeaCompound(totalRtb, lang)} · ${Math.round(Math.abs(totalRtb))} ${bottlesUnit}`
+  } else {
+    const subParts = [`≈ ${totalCases.toFixed(1)} ${casesUnit}`]
+    if (!sanitized && !isRtb) {
+      subParts.push(fmtMoney(totalPaid, rep.currency, lang))
+    }
+    subText = subParts.join(' · ')
+  }
+  return { valueText, unitText, subText }
+}
+
+function formatPowerStat(rep: WrappedReport, lang: Lang): string {
   const kwh = Math.round(Number(rep.power_kwh) || 0)
-  const rtb = Math.round(Number(rep.power_rtb) || 0)
-  return rtb > 0 ? `${kwh} kWh · ${rtb} RTB` : `${kwh} kWh`
+  const rtb = Number.isFinite(Number(rep.power_rtb)) ? Number(rep.power_rtb) : 0
+  if (rtb <= 0) return `${kwh} kWh`
+  const promotes = getRedTeaUnitScale() === 'auto' && Math.round(Math.abs(rtb) * 10) / 10 >= 24
+  if (promotes) {
+    const scaled = resolveRedTeaUnit(Math.abs(rtb) < 24 ? 24 : rtb, lang, 'auto')
+    return `${kwh} kWh · ${scaled.value.toFixed(1)} ${scaled.shortUnit}`
+  }
+  return `${kwh} kWh · ${Math.round(rtb)} RTB`
 }
 
 function exportWrappedPNG(
@@ -380,29 +440,23 @@ function exportWrappedPNG(
   ctx.lineWidth = 1
   ctx.stroke()
 
-  const totalRtb = Number(rep.total_rtb) || 0
-  const totalCases = Number(rep.total_cases) || 0
   const totalPaid = Number(rep.total_paid) || 0
+  const hero = buildWrappedHero(rep, sanitized, lang, labels.bottlesUnit, labels.casesUnit)
   ctx.fillStyle = '#ff9a8b'
   ctx.font = `800 62px ${fontSans}`
-  const rtbStr = Number.isInteger(totalRtb) ? String(totalRtb) : totalRtb.toFixed(1)
-  ctx.fillText(rtbStr, padX + 32, heroY + 70)
-  const rtbW = ctx.measureText(rtbStr).width
+  ctx.fillText(hero.valueText, padX + 32, heroY + 70)
+  const rtbW = ctx.measureText(hero.valueText).width
   ctx.fillStyle = '#e6ddd9'
   ctx.font = `600 22px ${fontSans}`
   ctx.fillText(
-    fitCanvasText(ctx, labels.bottlesUnit, contentW - 64 - rtbW - 12),
+    fitCanvasText(ctx, hero.unitText, contentW - 64 - rtbW - 12),
     padX + 32 + rtbW + 12,
     heroY + 80
   )
 
   ctx.fillStyle = '#a89f9b'
   ctx.font = `500 17px ${fontSans}`
-  const subParts = [`≈ ${totalCases.toFixed(1)} ${labels.casesUnit}`]
-  if (!sanitized) {
-    subParts.push(fmtMoney(totalPaid, rep.currency, lang))
-  }
-  ctx.fillText(fitCanvasText(ctx, subParts.join('  ·  '), contentW - 64), padX + 32, heroY + 132)
+  ctx.fillText(fitCanvasText(ctx, hero.subText, contentW - 64), padX + 32, heroY + 132)
 
   // 2x2 stat grid
   const statW = (contentW - statGap) / 2
@@ -410,7 +464,7 @@ function exportWrappedPNG(
     { label: labels.subs, value: `${Number(rep.active_subs_count) || 0}` },
     { label: labels.domains, value: `${Number(rep.domains_count) || 0}` },
     { label: labels.saved, value: formatSavedStat(rep, sanitized, lang) },
-    { label: labels.power, value: formatPowerStat(rep) },
+    { label: labels.power, value: formatPowerStat(rep, lang) },
   ]
   stats.forEach((st, idx) => {
     const col = idx % 2
@@ -784,6 +838,48 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
     }
   }
 
+  const buildSanitizedHighlights = (rep: WrappedReport): string[] => {
+    const out: string[] = []
+    const totalRtb = Number.isFinite(Number(rep.total_rtb)) ? Number(rep.total_rtb) : 0
+    const totalCases = Number.isFinite(Number(rep.total_cases)) ? Number(rep.total_cases) : 0
+    const totalPaid = Number.isFinite(Number(rep.total_paid)) ? Number(rep.total_paid) : 0
+    const discountSaved = Number.isFinite(Number(rep.discount_saved)) ? Number(rep.discount_saved) : 0
+    if (totalCases >= 1) {
+      const rtbLabel =
+        getRedTeaUnitScale() === 'auto' && Math.round(Math.abs(totalRtb) * 10) / 10 >= 24
+          ? `${fmtRedTeaCompound(totalRtb, lang)} (${Math.round(Math.abs(totalRtb))} ${t('wrapped.bottlesUnit')})`
+          : `${Math.round(Math.abs(totalRtb))} ${t('wrapped.bottlesUnit')} (≈ ${totalCases.toFixed(1)} ${t('wrapped.casesUnit')})`
+      out.push(t('wrapped.highlightSpend', { rtb: rtbLabel }))
+    }
+    if (discountSaved > 0) {
+      const gross = totalPaid + discountSaved
+      const pct = gross > 0 ? Math.round((discountSaved / gross) * 100) : 0
+      out.push(t('wrapped.highlightSavedPct', { pct }))
+    }
+    if (rep.peak_month) {
+      const peakAmt = Number(rep.peak_month_amount) || 0
+      if (totalPaid > 0 && peakAmt > 0) {
+        const pct = Math.min(100, Math.round((peakAmt / totalPaid) * 100))
+        out.push(t('wrapped.highlightPeakShare', { month: rep.peak_month, pct }))
+      } else {
+        out.push(t('wrapped.highlightPeak', { month: rep.peak_month }))
+      }
+    }
+    return out
+  }
+
+  const resolveNotes = (
+    rep: WrappedReport | null,
+    roasts?: string[]
+  ): string[] => {
+    if (roasts && roasts.length > 0) {
+      return sanitized ? roasts.map(scrubFiatFromText) : roasts
+    }
+    if (!rep) return []
+    if (sanitized) return buildSanitizedHighlights(rep)
+    return rep.highlights || []
+  }
+
   const hasStreamCommentary = Boolean(
     aiBusy &&
       streamCommentary &&
@@ -791,22 +887,24 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
         streamCommentary.persona_tagline ||
         (streamCommentary.roasts && streamCommentary.roasts.length > 0))
   )
-  const personaTitle =
+  const rawPersonaTitle =
     (hasStreamCommentary && streamCommentary?.persona_title) ||
     commentary?.persona_title ||
     report?.persona_title ||
     ''
-  const personaTagline =
+  const rawPersonaTagline =
     (hasStreamCommentary && streamCommentary?.persona_tagline) ||
     commentary?.persona_tagline ||
     report?.persona_tagline ||
     ''
-  const displayNotes =
+  const personaTitle = sanitized ? scrubFiatFromText(rawPersonaTitle) : rawPersonaTitle
+  const personaTagline = sanitized ? scrubFiatFromText(rawPersonaTagline) : rawPersonaTagline
+  const displayNotes = resolveNotes(
+    report,
     hasStreamCommentary && streamCommentary?.roasts?.length
       ? streamCommentary.roasts
-      : commentary?.roasts?.length
-        ? commentary.roasts
-        : report?.highlights || []
+      : commentary?.roasts
+  )
 
   const catLabel = (cat: string) => {
     const key = `cat_${cat}`
@@ -816,9 +914,11 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
 
   const handleDownload = () => {
     if (!report || aiBusy) return
-    const committedTitle = commentary?.persona_title || report.persona_title || ''
-    const committedTagline = commentary?.persona_tagline || report.persona_tagline || ''
-    const committedNotes = commentary?.roasts?.length ? commentary.roasts : report.highlights || []
+    const rawCommittedTitle = commentary?.persona_title || report.persona_title || ''
+    const rawCommittedTagline = commentary?.persona_tagline || report.persona_tagline || ''
+    const committedTitle = sanitized ? scrubFiatFromText(rawCommittedTitle) : rawCommittedTitle
+    const committedTagline = sanitized ? scrubFiatFromText(rawCommittedTagline) : rawCommittedTagline
+    const committedNotes = resolveNotes(report, commentary?.roasts)
     try {
       exportWrappedPNG(report, committedTitle, committedTagline, committedNotes, sanitized, lang, {
         brand: t('wrapped.brand'),
@@ -975,18 +1075,24 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
             </div>
 
             <div className="rounded-lg border border-[#e05a47]/30 bg-white/[0.04] p-3 flex flex-wrap items-baseline justify-between gap-2">
-              <div className="flex items-baseline gap-1.5 tabular-nums">
-                <span className="text-3xl font-extrabold text-[#ff9a8b]">
-                  {Number.isInteger(Number(report.total_rtb) || 0)
-                    ? Number(report.total_rtb) || 0
-                    : (Number(report.total_rtb) || 0).toFixed(1)}
-                </span>
-                <span className="text-sm font-semibold text-[#e6ddd9]">{t('wrapped.bottlesUnit')}</span>
-              </div>
-              <div className="text-[11.5px] text-[#a89f9b] tabular-nums">
-                ≈ {(Number(report.total_cases) || 0).toFixed(1)} {t('wrapped.casesUnit')}
-                {!sanitized && ` · ${fmtMoney(report.total_paid, report.currency, lang)}`}
-              </div>
+              {(() => {
+                const hero = buildWrappedHero(
+                  report,
+                  sanitized,
+                  lang,
+                  t('wrapped.bottlesUnit'),
+                  t('wrapped.casesUnit')
+                )
+                return (
+                  <>
+                    <div className="flex items-baseline gap-1.5 tabular-nums">
+                      <span className="text-3xl font-extrabold text-[#ff9a8b]">{hero.valueText}</span>
+                      <span className="text-sm font-semibold text-[#e6ddd9]">{hero.unitText}</span>
+                    </div>
+                    <div className="text-[11.5px] text-[#a89f9b] tabular-nums">{hero.subText}</div>
+                  </>
+                )
+              })()}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
@@ -1010,7 +1116,7 @@ export const WrappedModal: React.FC<WrappedModalProps> = ({
                   <span className="truncate">{t('wrapped.statPower')}</span>
                 </div>
                 <div className="font-bold text-sm tabular-nums mt-0.5 truncate">
-                  {formatPowerStat(report)}
+                  {formatPowerStat(report, lang)}
                 </div>
               </div>
             </div>

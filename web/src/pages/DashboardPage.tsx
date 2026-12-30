@@ -8,7 +8,7 @@ import {
   TrendingDown,
   RefreshCw,
 } from 'lucide-react'
-import { api, fmtMoney, toRedTeaBottles } from '../lib/api'
+import { api, fmtMoney, fmtRedTeaCompound, getRedTeaUnitScale, toRedTeaBottles } from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
 import { PageKey, SettingsSection, InfraSection } from '../components/Layout'
 import { FluentBadge, type ToastFn } from '../components/FluentUI'
@@ -125,17 +125,33 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return { color: 'success' as const, label: t('dashboard.budgetChill') }
   })()
 
+  const rtbAuto = cur === 'RTB' && getRedTeaUnitScale() === 'auto'
+  const totalMonthlyNum = Number.isFinite(Number(k.total_monthly)) ? Number(k.total_monthly) : 0
+  const totalRtbPromotes = Math.round(Math.abs(totalMonthlyNum) * 10) / 10 >= 24
   const totalRedTeaHint =
     cur === 'RTB'
-      ? t('dashboard.redTeaCases', { cases: (Number(k.total_monthly || 0) / 24).toFixed(1) })
-      : t('dashboard.redTeaBottles', { count: toRedTeaBottles(k.total_monthly, redTeaPrice) })
+      ? rtbAuto && totalRtbPromotes
+        ? `${fmtRedTeaCompound(totalMonthlyNum, lang)} · ${t('dashboard.redTeaBottles', { count: Math.round(Math.abs(totalMonthlyNum)) })}`
+        : t('dashboard.redTeaCases', { cases: (Math.abs(totalMonthlyNum) / 24).toFixed(1) })
+      : t('dashboard.redTeaBottles', { count: toRedTeaBottles(totalMonthlyNum, redTeaPrice) })
 
+  const remainPromotes = Math.round(Math.abs(budgetRemaining) * 10) / 10 >= 24
   const budgetRemainText =
     cur === 'RTB'
-      ? budgetRemaining >= 0
+      ? rtbAuto && remainPromotes
+        ? budgetRemaining >= 0
+          ? t('dashboard.budgetLeftRtbAuto', {
+              amount: fmtMoney(budgetRemaining, cur, lang),
+              bottles: Math.round(Math.abs(budgetRemaining)),
+            })
+          : t('dashboard.budgetOverRtbAuto', {
+              amount: fmtMoney(Math.abs(budgetRemaining), cur, lang),
+              bottles: Math.round(Math.abs(budgetRemaining)),
+            })
+        : budgetRemaining >= 0
         ? t('dashboard.budgetLeftRtb', {
             amount: fmtMoney(budgetRemaining, cur, lang),
-            cases: (budgetRemaining / 24).toFixed(1),
+            cases: (Math.abs(budgetRemaining) / 24).toFixed(1),
           })
         : t('dashboard.budgetOverRtb', {
             amount: fmtMoney(Math.abs(budgetRemaining), cur, lang),
@@ -150,6 +166,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           amount: fmtMoney(Math.abs(budgetRemaining), cur, lang),
           count: toRedTeaBottles(budgetRemaining, redTeaPrice),
         })
+
+  const fixedPlusPowerMonthly =
+    typeof k.fixed_plus_power_monthly === 'number' && Number.isFinite(k.fixed_plus_power_monthly)
+      ? k.fixed_plus_power_monthly
+      : (Number(k.fixed_monthly) || 0) + (Number(k.electricity_30d_cost) || 0)
+  const fixedPlusPowerAnnual =
+    typeof k.fixed_plus_power_annual === 'number' && Number.isFinite(k.fixed_plus_power_annual)
+      ? k.fixed_plus_power_annual
+      : (Number(k.fixed_annual) || 0) + (Number(k.electricity_annual) || 0)
 
   return (
     <div className="space-y-3.5 sm:space-y-4">
@@ -229,7 +254,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           }
           onClick={() => onNavigate('calendar')}
           title={t('dashboard.kpiPaidTooltip', {
-            count: toRedTeaBottles(monthCashProjected, redTeaPrice),
+            count:
+              cur === 'RTB'
+                ? Math.round(Math.abs(monthCashProjected))
+                : toRedTeaBottles(monthCashProjected, redTeaPrice),
           })}
           sub={
             <span className="block line-clamp-2 sm:truncate">
@@ -243,7 +271,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
         <KpiCard
           label={t('dashboard.kpiFixedTitle')}
-          value={fmtMoney(k.fixed_monthly, cur, lang)}
+          value={fmtMoney(fixedPlusPowerMonthly, cur, lang)}
           icon={Layers}
           iconBgClass="bg-blue-500/12"
           iconClassName="text-blue-600 dark:text-blue-400"
@@ -257,9 +285,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           sub={
             <span className="block line-clamp-2 sm:truncate">
               {t('dashboard.kpiFixedSub', {
-                annual: fmtMoney(k.fixed_annual, cur, lang),
+                annual: fmtMoney(fixedPlusPowerAnnual, cur, lang),
                 power: fmtMoney(k.electricity_30d_cost, cur, lang),
-                kwh: (k.electricity_30d_kwh || 0).toFixed(0),
+                kwh: (Number(k.electricity_30d_kwh) || 0).toFixed(0),
               })}
             </span>
           }

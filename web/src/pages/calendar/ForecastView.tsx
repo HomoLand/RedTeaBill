@@ -11,7 +11,7 @@ import {
   Cell,
 } from 'recharts'
 import { TrendingUp, PiggyBank, Flame, TicketPercent, Coffee } from 'lucide-react'
-import { api, fmtMoney } from '../../lib/api'
+import { api, fmtMoney, getRedTeaAxisScale } from '../../lib/api'
 import { Lang, createTranslator } from '../../i18n'
 import { KpiCard } from '../../components/PagePrimitives'
 import { FluentBadge, EmptyState, type ToastFn } from '../../components/FluentUI'
@@ -64,11 +64,26 @@ interface CashflowForecast {
 }
 
 function fmtAxisTick(val: number): string {
-  if (val >= 1000) {
-    const k = val / 1000
-    return Number.isInteger(k) ? `${k}k` : `${k.toFixed(1)}k`
+  if (!Number.isFinite(val)) return '0'
+  const abs = Math.abs(val)
+  if (abs >= 1000) {
+    return `${Number((val / 1000).toFixed(1))}k`
   }
-  return String(Math.round(val))
+  if (abs < 10 && Math.abs(val - Math.round(val)) > 1e-6) {
+    return String(Number(val.toFixed(2)))
+  }
+  return String(Number(val.toFixed(1)))
+}
+
+function computeNiceYMax(rawMax: number, divisor: number): number {
+  const d = divisor > 0 ? divisor : 1
+  const scaledTarget = (Math.max(rawMax, 0) / d) * 1.18
+  if (scaledTarget <= 0) return 100 * d
+  const rawStep = scaledTarget / 4
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)))
+  const norm = rawStep / mag
+  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10
+  return niceNorm * mag * 4 * d
 }
 
 const BudgetRefLabel = (props: any) => {
@@ -157,7 +172,10 @@ export const ForecastView: React.FC<{
     shortLabel: m.month.slice(2),
   }))
   const maxBarTotal = chartData.reduce((mx, m) => Math.max(mx, Number(m.total) || 0), 0)
-  const yMax = Math.ceil((Math.max(maxBarTotal, Number(data.monthly_budget) || 0, 100) * 1.18) / 100) * 100
+  const rawMax = Math.max(maxBarTotal, Number(data.monthly_budget) > 0 ? Number(data.monthly_budget) : 0)
+  const axisScale = getRedTeaAxisScale(rawMax, cur, lang)
+  const yMax = computeNiceYMax(rawMax, axisScale.divisor)
+  const yTicks = [0, yMax * 0.25, yMax * 0.5, yMax * 0.75, yMax]
   const activeMonth = months.find((m) => m.month === selectedMonth) || months[0]
   const peakItems = (activeMonth?.items || []).filter((it) => it.amount > 0 || it.kind === 'domain')
   const expiringCredits = Array.isArray(data.expiring_credits) ? data.expiring_credits : []
@@ -204,7 +222,7 @@ export const ForecastView: React.FC<{
               {t('forecast.chartTitle')}
             </h3>
           </div>
-          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">{cur}</span>
+          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">{axisScale.unit}</span>
         </div>
 
         {chartData.length === 0 ? (
@@ -230,9 +248,10 @@ export const ForecastView: React.FC<{
                     tickLine={false}
                   />
                   <YAxis
-                    width={44}
+                    width={46}
                     domain={[0, yMax]}
-                    tickFormatter={fmtAxisTick}
+                    ticks={yTicks}
+                    tickFormatter={(v) => fmtAxisTick(Number(v) / axisScale.divisor)}
                     tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
@@ -256,7 +275,7 @@ export const ForecastView: React.FC<{
                       y={data.monthly_budget}
                       stroke="var(--accent)"
                       strokeDasharray="4 4"
-                      label={<BudgetRefLabel label={fmtAxisTick(data.monthly_budget)} />}
+                      label={<BudgetRefLabel label={fmtAxisTick(data.monthly_budget / axisScale.divisor)} />}
                     />
                   )}
                   <Bar dataKey="fixed_subs" name={t('forecast.seriesFixed')} stackId="a" fill="#c42b1c" radius={[0, 0, 0, 0]}>

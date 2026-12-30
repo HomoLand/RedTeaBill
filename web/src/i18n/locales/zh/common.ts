@@ -98,6 +98,13 @@ export const zhCommon = {
 
   // Currency
   'currency.rtbUnit': '瓶红茶',
+  'currency.rtbCaseUnit': '箱红茶',
+  'currency.rtbTruckUnit': '车红茶',
+  'currency.rtbContainerUnit': '柜红茶',
+  'currency.rtbBottleShort': '瓶',
+  'currency.rtbCaseShort': '箱',
+  'currency.rtbTruckShort': '车',
+  'currency.rtbContainerShort': '柜',
   'currency.rtbOption': 'RTB · 红茶',
 
   // Vendors

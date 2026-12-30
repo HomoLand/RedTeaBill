@@ -279,25 +279,56 @@ func emitUniqueMetric(ch chan<- prometheus.Metric, seen map[string]bool, desc *p
 	}
 }
 
-func (c *UserCollector) effectiveSubBaseAmount(sub db.Subscription, activeBills map[string]db.Bill, baseCur string) float64 {
-	if b, ok := activeBills[sub.ID]; ok && (b.PaidAmount > 0 || b.DiscountAmount > 0 || b.ListAmount > 0 || b.BaseAmount > 0) {
-		var paidBase float64
-		if strings.EqualFold(b.BaseCurrency, baseCur) {
-			paidBase = b.BaseAmount
-		} else if c.p.FX != nil {
-			paidBase = c.p.FX.Convert(b.BaseAmount, b.BaseCurrency, baseCur)
-		}
-		if paidBase >= 0 {
-			return paidBase
-		}
-	}
-	if strings.EqualFold(sub.Currency, baseCur) {
-		return sub.Amount
-	}
-	if c.p.FX == nil {
+func isFiniteMetric(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func (c *UserCollector) billBaseAmount(b db.Bill, baseCur string) float64 {
+	if !isFiniteMetric(b.BaseAmount) {
 		return 0
 	}
-	return c.p.FX.Convert(sub.Amount, sub.Currency, baseCur)
+	if strings.EqualFold(b.BaseCurrency, baseCur) {
+		return b.BaseAmount
+	}
+	if c.p.FX != nil {
+		v := c.p.FX.Convert(b.BaseAmount, b.BaseCurrency, baseCur)
+		if isFiniteMetric(v) {
+			return v
+		}
+	}
+	return 0
+}
+
+func (c *UserCollector) effectiveSubMonthlyAmount(sub db.Subscription, activeBills map[string][]db.Bill, baseCur string) float64 {
+	if !isFiniteMetric(sub.Amount) || sub.Amount <= 0 {
+		return 0
+	}
+	if list := activeBills[sub.ID]; len(list) > 0 {
+		var total float64
+		matched := false
+		for _, b := range list {
+			if b.PaidAmount > 0 || b.DiscountAmount > 0 || b.ListAmount > 0 || b.BaseAmount > 0 {
+				paidBase := c.billBaseAmount(b, baseCur)
+				if paidBase >= 0 {
+					total += renewal.BillMonthlyAmortized(b, &sub, paidBase)
+					matched = true
+				}
+			}
+		}
+		if matched {
+			return total
+		}
+	}
+	var subBase float64
+	if strings.EqualFold(sub.Currency, baseCur) {
+		subBase = sub.Amount
+	} else if c.p.FX != nil {
+		subBase = c.p.FX.Convert(sub.Amount, sub.Currency, baseCur)
+	}
+	if !isFiniteMetric(subBase) {
+		return 0
+	}
+	return renewal.MonthlyAmortized(subBase, sub.BillingCycle, sub.CustomCycleMonths)
 }
 
 func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
@@ -333,7 +364,11 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	if ctx.Err() != nil {
 		return
 	}
-	activeBills := renewal.ResolveActiveBillsBySub(subs, bills, now)
+	activeBills := renewal.ResolveActiveBillsListBySub(subs, bills, now)
+	subByID := make(map[string]db.Subscription, len(subs))
+	for _, s := range subs {
+		subByID[s.ID] = s
+	}
 
 	// Subscriptions
 	fixedTotal := 0.0
@@ -345,7 +380,7 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 		if s.Status != "active" {
 			continue
 		}
-		mCost := renewal.MonthlyAmortized(c.effectiveSubBaseAmount(s, activeBills, baseCur), s.BillingCycle, s.CustomCycleMonths)
+		mCost := c.effectiveSubMonthlyAmount(s, activeBills, baseCur)
 		fixedTotal += mCost
 		byCatCost[s.Category] += mCost
 		byCatCount[s.Category]++
@@ -455,7 +490,31 @@ func (c *UserCollector) Collect(ch chan<- prometheus.Metric) {
 	emitUniqueMetric(ch, map[string]bool{}, c.elecKWh30d, elecKWh)
 	emitUniqueMetric(ch, map[string]bool{}, c.elecCost30d, elecCost, baseCur)
 
-	emitUniqueMetric(ch, map[string]bool{}, c.monthlyTotalCost, fixedTotal+cloudMTDTotal+elecCost, baseCur)
+	oneOffTotal := 0.0
+	for _, b := range bills {
+		if strings.EqualFold(strings.TrimSpace(b.Category), "electricity") {
+			continue
+		}
+		if !renewal.IsOneOffBillActiveForDate(b, now) {
+			continue
+		}
+		subID := strings.TrimSpace(b.SubscriptionID)
+		if subID != "" {
+			if sub, ok := subByID[subID]; ok && sub.Status == "active" && sub.Amount > 0 {
+				continue
+			}
+		}
+		paidBase := c.billBaseAmount(b, baseCur)
+		if paidBase > 0 {
+			oneOffTotal += renewal.BillMonthlyAmortized(b, nil, paidBase)
+		}
+	}
+
+	grandTotal := fixedTotal + cloudMTDTotal + elecCost + oneOffTotal
+	if !isFiniteMetric(grandTotal) {
+		grandTotal = 0
+	}
+	emitUniqueMetric(ch, map[string]bool{}, c.monthlyTotalCost, grandTotal, baseCur)
 
 	// VPS Traffic (panel snapshots first, then Prometheus snapshots — deduplicated by matched sub / node label)
 	const gb = 1024.0 * 1024.0 * 1024.0

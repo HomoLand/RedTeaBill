@@ -193,6 +193,10 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.general.rtbConvText':
     '1 RTB = ¥{price} CNY · 1 USD ≈ {rate} RTB',
   'settings.general.rtbAdminOnlyHint': 'Global price is editable by admins only.',
+  'settings.general.rtbScaleLabel': 'RedTea Unit Scale',
+  'settings.general.rtbScaleHint': '24 btl = 1 case · 100 cases = 1 truck · 20 trucks = 1 container',
+  'settings.general.rtbScaleAuto': 'Auto Scale (btl → cases → trucks → containers)',
+  'settings.general.rtbScaleBottle': 'Bottles Only',
 
   // FXTab
   'settings.fx.synced': 'FX rates refreshed',

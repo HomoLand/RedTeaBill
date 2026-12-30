@@ -468,6 +468,12 @@ var migrations = []migration{
 			`CREATE INDEX IF NOT EXISTS idx_email_messages_recent ON email_messages(user_id, created_at DESC)`,
 		},
 	},
+	{
+		version: 9,
+		statements: []string{
+			`ALTER TABLE monthly_spend_history ADD COLUMN one_off_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
+		},
+	},
 }
 
 // Migrate applies all pending schema migrations and seeds default alert rules.

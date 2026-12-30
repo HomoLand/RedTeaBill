@@ -16,6 +16,7 @@ export interface GeneralSettings {
   redtea_unit_price_cny?: number
   redtea_rate_to_usd?: number
   redtea_unit_price_base?: number
+  redtea_unit_scale?: 'auto' | 'bottle'
 }
 
 export interface FXRateItem {

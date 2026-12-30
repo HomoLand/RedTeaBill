@@ -446,15 +446,15 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                     key={ds}
                     type="button"
                     onClick={() => handleDayClick(ds, combinedEvs)}
-                    className={`min-h-[92px] lg:min-h-[96px] p-1.5 text-left align-top flex flex-col gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 ${
+                    className={`min-w-0 min-h-[92px] lg:min-h-[96px] p-1.5 text-left align-top flex flex-col gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 ${
                       combinedEvs.length > 0
                         ? 'hover:bg-[var(--surface-2)]/70'
                         : 'hover:bg-[var(--surface-2)]/35'
                     } ${isToday ? 'bg-[var(--accent-soft)]/55' : ''}`}
                   >
-                    <div className="flex items-start justify-between gap-1 w-full">
+                    <div className="flex items-start justify-between gap-1 w-full min-w-0">
                       <span
-                        className={`inline-flex items-center justify-center min-w-[22px] h-[22px] px-1 rounded-md text-xs font-semibold tabular-nums ${
+                        className={`inline-flex items-center justify-center shrink-0 min-w-[22px] h-[22px] px-1 rounded-md text-xs font-semibold tabular-nums ${
                           isToday
                             ? 'bg-[var(--accent)] text-white'
                             : 'text-[var(--text-muted)]'
@@ -463,7 +463,10 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                         {day}
                       </span>
                       {daySum > 0 && (
-                        <span className="px-1.5 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] text-[10px] font-bold tabular-nums text-[var(--accent)] leading-none truncate max-w-[104px] whitespace-nowrap">
+                        <span
+                          title={fmtMoney(daySum, baseCur, lang)}
+                          className="min-w-0 px-1.5 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] text-[10px] font-bold tabular-nums text-[var(--accent)] leading-none truncate whitespace-nowrap"
+                        >
                           {fmtMoney(daySum, baseCur, lang)}
                         </span>
                       )}
@@ -649,7 +652,9 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({
                     {showConversion && (
                       <div className="text-[10px] text-[var(--text-muted)]">
                         ≈ {fmtMoney(ev.base_amount, baseCur, lang)}
-                        {Number(ev.fx_rate) > 0 ? ` @${fmtFXRate(ev.fx_rate)}` : ''}
+                        {dispCur !== 'RTB' && Number(ev.paid_amount) > 0 && fmtFXRate(ev.fx_rate)
+                          ? ` @${fmtFXRate(ev.fx_rate)}`
+                          : ''}
                       </div>
                     )}
                   </div>

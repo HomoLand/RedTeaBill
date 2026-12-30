@@ -986,6 +986,61 @@ func TestRTBCurrencySettingsAndBaseConversion(t *testing.T) {
 	}
 }
 
+func TestRedTeaUnitScaleSettings(t *testing.T) {
+	_, handler := newTestServer(t)
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"RTB"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+
+	checkScale := func(path, want string) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(cookie)
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d %s", path, rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			RedTeaUnitScale string `json:"redtea_unit_scale"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if resp.RedTeaUnitScale != want {
+			t.Fatalf("%s redtea_unit_scale = %q, want %q", path, resp.RedTeaUnitScale, want)
+		}
+	}
+
+	// Default is "auto"
+	checkScale("/api/v1/settings/general", "auto")
+	checkScale("/api/v1/auth/status", "auto")
+
+	// Reject invalid scale
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"redtea_unit_scale":"gallon"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid redtea_unit_scale, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Switch to "bottle" and verify persistence on both endpoints
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/settings/general", bytes.NewBufferString(`{"redtea_unit_scale":"bottle"}`))
+	req.AddCookie(cookie)
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update redtea_unit_scale failed: %d %s", w.Code, w.Body.String())
+	}
+	checkScale("/api/v1/settings/general", "bottle")
+	checkScale("/api/v1/auth/status", "bottle")
+}
+
 func TestSecurityHardeningRegressions(t *testing.T) {
 	srv, handler := newTestServer(t)
 	ctx := context.Background()
@@ -6076,5 +6131,414 @@ func TestDashboardDomainsAndCloudSite(t *testing.T) {
 	}
 	if resp.Domains[0].SourceType != "subscription" || resp.Domains[0].Amount != 12.5 {
 		t.Fatalf("expected manual domain sub metadata, got %+v", resp.Domains[0])
+	}
+}
+
+func TestUnifiedAccrualOneOffFloatingAndElectricityAnnual(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	curStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	nextStart := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	next2Start := time.Date(now.Year(), now.Month()+2, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	prevDate := time.Date(now.Year(), now.Month()-1, 15, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	today := now.Format("2006-01-02")
+	sslEnd := time.Date(now.Year()+3, now.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		} else {
+			r = httptest.NewRequest(method, path, nil)
+		}
+		r.AddCookie(cookie)
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, r)
+		return rr
+	}
+
+	// Set budget=1000 CNY and annual-tiered electricity tariff: 0..2000 @0.5, 2000..4000 @0.8, >4000 @1.0
+	if rr := doJSON(http.MethodPut, "/api/v1/settings/general", `{"monthly_budget":1000}`); rr.Code != http.StatusOK {
+		t.Fatalf("set budget failed: %d %s", rr.Code, rr.Body.String())
+	}
+	tariffJSON := `{"mode":"tiered","tier_cycle":"annual","currency":"CNY","tiers":[{"up_to_kwh":2000,"rate":0.5},{"up_to_kwh":4000,"rate":0.8},{"up_to_kwh":0,"rate":1.0}]}`
+	if rr := doJSON(http.MethodPut, "/api/v1/settings/electricity", tariffJSON); rr.Code != http.StatusOK {
+		t.Fatalf("set tariff failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 1. Fixed monthly subscription (ChatGPT, 200 CNY/mo) with TWO bills covering today (20 + 100 proration = 120)
+	//    plus an early renewal for next month (200, MUST be excluded from current month)
+	rr := doJSON(http.MethodPost, "/api/v1/subscriptions", fmt.Sprintf(`{"name":"ChatGPT","category":"ai_member","vendor":"OpenAI","currency":"CNY","amount":200,"billing_cycle":"monthly","next_renewal_date":"%s","status":"active"}`, nextStart))
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create fixed sub failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var fixedSub db.Subscription
+	_ = json.Unmarshal(rr.Body.Bytes(), &fixedSub)
+	for _, body := range []string{
+		fmt.Sprintf(`{"subscription_id":%q,"title":"ChatGPT Plus","vendor":"OpenAI","category":"ai_member","currency":"CNY","paid_date":%q,"period_start":%q,"period_end":%q,"paid_amount":20}`, fixedSub.ID, curStart, curStart, nextStart),
+		fmt.Sprintf(`{"subscription_id":%q,"title":"ChatGPT Pro Upgrade","vendor":"OpenAI","category":"ai_member","currency":"CNY","paid_date":%q,"period_start":%q,"period_end":%q,"paid_amount":100}`, fixedSub.ID, today, today, nextStart),
+		fmt.Sprintf(`{"subscription_id":%q,"title":"ChatGPT Next Month","vendor":"OpenAI","category":"ai_member","currency":"CNY","paid_date":%q,"period_start":%q,"period_end":%q,"paid_amount":200}`, fixedSub.ID, today, nextStart, next2Start),
+	} {
+		if r := doJSON(http.MethodPost, "/api/v1/bills", body); r.Code != http.StatusCreated {
+			t.Fatalf("create fixed sub bill failed: %d %s", r.Code, r.Body.String())
+		}
+	}
+
+	// 2. Zero-amount floating subscription (OpenRouter, amount=0) with TWO blank-period bills in current month (100 + 50 = 150)
+	rr = doJSON(http.MethodPost, "/api/v1/subscriptions", fmt.Sprintf(`{"name":"OpenRouter Credits","category":"saas","vendor":"OpenRouter","currency":"CNY","amount":0,"billing_cycle":"monthly","next_renewal_date":"%s","status":"active"}`, nextStart))
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create floating sub failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var floatSub db.Subscription
+	_ = json.Unmarshal(rr.Body.Bytes(), &floatSub)
+	rr = doJSON(http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"subscription_id":%q,"title":"OpenRouter Topup 1","vendor":"OpenRouter","category":"saas","currency":"CNY","paid_date":%q,"paid_amount":100}`, floatSub.ID, today))
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create floating bill 1 failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var floatBill1 db.Bill
+	_ = json.Unmarshal(rr.Body.Bytes(), &floatBill1)
+	if floatBill1.PeriodStart != "" || floatBill1.PeriodEnd != "" {
+		t.Fatalf("expected 0-amount floating sub bill to keep blank period, got %s..%s", floatBill1.PeriodStart, floatBill1.PeriodEnd)
+	}
+	if r := doJSON(http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"subscription_id":%q,"title":"OpenRouter Topup 2","vendor":"OpenRouter","category":"saas","currency":"CNY","paid_date":%q,"paid_amount":50}`, floatSub.ID, today)); r.Code != http.StatusCreated {
+		t.Fatalf("create floating bill 2 failed: %d %s", r.Code, r.Body.String())
+	}
+
+	// 3. Standalone bills: current-month blank (252.44), prior-month blank (999 excluded), 36-month SSL (360 -> 10/mo)
+	rr = doJSON(http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"title":"DeepSeek API","vendor":"DeepSeek","category":"saas","currency":"CNY","paid_date":%q,"paid_amount":252.44}`, today))
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create deepseek bill failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var dsBill db.Bill
+	_ = json.Unmarshal(rr.Body.Bytes(), &dsBill)
+	if r := doJSON(http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"title":"Old Standalone","vendor":"OldVendor","category":"other","currency":"CNY","paid_date":%q,"paid_amount":999}`, prevDate)); r.Code != http.StatusCreated {
+		t.Fatalf("create prior-month bill failed: %d %s", r.Code, r.Body.String())
+	}
+	if r := doJSON(http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"title":"Wildcard SSL","vendor":"Namecheap","category":"domain","currency":"CNY","paid_date":%q,"period_start":%q,"period_end":%q,"paid_amount":360}`, curStart, curStart, sslEnd)); r.Code != http.StatusCreated {
+		t.Fatalf("create 36m SSL bill failed: %d %s", r.Code, r.Body.String())
+	}
+
+	// 4. Manual power mode with only a prior-month electricity bill (400 kWh) -> bill_history fallback
+	//    Full-year annual-tiered cost for 400*12 = 4800 kWh/yr: 2000*0.5 + 2000*0.8 + 800*1.0 = 3400 CNY
+	if r := doJSON(http.MethodPut, "/api/v1/settings/power-source", `{"mode":"manual"}`); r.Code != http.StatusOK {
+		t.Fatalf("set power manual failed: %d %s", r.Code, r.Body.String())
+	}
+	if r := doJSON(http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"title":"Last Month Power","vendor":"State Grid","category":"electricity","currency":"CNY","paid_date":%q,"paid_amount":200,"usage_kwh":400}`, prevDate)); r.Code != http.StatusCreated {
+		t.Fatalf("create prior electricity bill failed: %d %s", r.Code, r.Body.String())
+	}
+
+	estHist := srv.ResolveElectricityEstimate(ctx, admin.ID)
+	if estHist.Source != "bill_history" || math.Abs(estHist.KWh-400) > 1e-6 {
+		t.Fatalf("expected bill_history fallback 400 kWh, got %+v", estHist)
+	}
+	wantElec := estHist.Cost
+	wantElecAnnual := 3400.0
+	wantOneOff := 150.0 + 252.44 + 10.0 // 412.44
+	wantFixed := 120.0
+	wantTotal := round2(wantFixed + wantElec + wantOneOff)
+
+	fetchOverview := func() (map[string]any, map[string]float64) {
+		t.Helper()
+		r := doJSON(http.MethodGet, "/api/v1/dashboard/overview", "")
+		if r.Code != http.StatusOK {
+			t.Fatalf("overview failed: %d %s", r.Code, r.Body.String())
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(r.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode overview: %v", err)
+		}
+		kpis := map[string]float64{}
+		for k, v := range raw["kpis"].(map[string]any) {
+			if f, ok := v.(float64); ok {
+				kpis[k] = f
+			}
+		}
+		return raw, kpis
+	}
+
+	raw, kpis := fetchOverview()
+	if raw["electricity_source"] != "bill_history" {
+		t.Fatalf("expected electricity_source=bill_history, got %v", raw["electricity_source"])
+	}
+	if math.Abs(kpis["fixed_monthly"]-wantFixed) > 0.01 || math.Abs(kpis["one_off_monthly"]-wantOneOff) > 0.01 ||
+		math.Abs(kpis["total_monthly"]-wantTotal) > 0.02 || math.Abs(kpis["electricity_annual"]-wantElecAnnual) > 0.01 ||
+		math.Abs(kpis["fixed_plus_power_annual"]-(wantFixed*12+wantElecAnnual)) > 0.02 {
+		t.Fatalf("unexpected overview kpis: %+v (want fixed=%.2f oneOff=%.2f elec=%.2f total=%.2f elecAnnual=%.2f)", kpis, wantFixed, wantOneOff, wantElec, wantTotal, wantElecAnnual)
+	}
+	if math.Abs(kpis["month_pending_estimate"]-round2(wantElec)) > 0.02 {
+		t.Fatalf("expected unpaid electricity %.2f in month_pending_estimate, got %.2f", wantElec, kpis["month_pending_estimate"])
+	}
+	if got := srv.ComputeCurrentMonthlyTotal(ctx, admin.ID); math.Abs(got-wantTotal) > 0.02 {
+		t.Fatalf("ComputeCurrentMonthlyTotal = %.2f, want %.2f", got, wantTotal)
+	}
+	// Verify monthly_history rollup
+	histRaw := raw["monthly_history"].([]any)
+	lastHist := histRaw[len(histRaw)-1].(map[string]any)
+	if math.Abs(lastHist["one_off_amount"].(float64)-wantOneOff) > 0.01 || math.Abs(lastHist["total_amount"].(float64)-wantTotal) > 0.02 {
+		t.Fatalf("unexpected current month history: %+v", lastHist)
+	}
+	// Verify MCP get_overview matches
+	mcpOut, err := srv.callMCPTool(ctx, admin.ID, "get_overview", nil)
+	if err != nil {
+		t.Fatalf("MCP get_overview failed: %v", err)
+	}
+	mcpMap := mcpOut.(map[string]any)
+	if math.Abs(mcpMap["total_monthly"].(float64)-wantTotal) > 0.02 || math.Abs(mcpMap["one_off_monthly"].(float64)-wantOneOff) > 0.01 || math.Abs(mcpMap["electricity_annual"].(float64)-wantElecAnnual) > 0.01 {
+		t.Fatalf("unexpected MCP overview: %+v", mcpMap)
+	}
+
+	// 5. Verify vendors include DeepSeek and OpenRouter
+	vendorSeen := map[string]bool{}
+	for _, item := range raw["top_vendors"].([]any) {
+		v := item.(map[string]any)
+		vendorSeen[strings.ToLower(v["name"].(string))] = true
+	}
+	if !vendorSeen["deepseek"] || !vendorSeen["openrouter"] {
+		t.Fatalf("expected deepseek and openrouter in top_vendors, got %+v", raw["top_vendors"])
+	}
+
+	// 6. Log current-month electricity bill (80 CNY) -> overrides bill_history & clears pending electricity estimate
+	if r := doJSON(http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"title":"Current Power","vendor":"State Grid","category":"electricity","currency":"CNY","paid_date":%q,"paid_amount":80,"usage_kwh":400}`, today)); r.Code != http.StatusCreated {
+		t.Fatalf("create current electricity bill failed: %d %s", r.Code, r.Body.String())
+	}
+	raw2, kpis2 := fetchOverview()
+	if raw2["electricity_source"] != "bill" || math.Abs(kpis2["electricity_30d_cost"]-80) > 0.01 || math.Abs(kpis2["month_pending_estimate"]) > 0.01 {
+		t.Fatalf("expected current power bill override and pending=0, got source=%v kpis=%+v", raw2["electricity_source"], kpis2)
+	}
+
+	// 7. Deleting standalone DeepSeek bill immediately triggers RollupCurrentMonth
+	if r := doJSON(http.MethodDelete, "/api/v1/bills/"+dsBill.ID, ""); r.Code != http.StatusOK {
+		t.Fatalf("delete deepseek bill failed: %d %s", r.Code, r.Body.String())
+	}
+	hist, _ := srv.Store.ListMonthlySpendHistory(ctx, admin.ID, 1)
+	if len(hist) != 1 || math.Abs(hist[0].OneOffAmount-160.0) > 0.01 {
+		t.Fatalf("expected one_off_amount=160.0 after deleting DeepSeek bill, got %+v", hist)
+	}
+}
+
+func TestCoreAccountingAndSettingsRegressions(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	curStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	nextStart := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	prevDate := time.Date(now.Year(), now.Month()-1, 15, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	today := now.Format("2006-01-02")
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	adminCookie := w.Result().Cookies()[0]
+	admin, _ := srv.Store.GetUserByUsername(ctx, "admin")
+
+	doAs := func(cookie *http.Cookie, method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		} else {
+			r = httptest.NewRequest(method, path, nil)
+		}
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, r)
+		return rr
+	}
+
+	// 1. Atomic validation in PUT /api/v1/settings/general: invalid redtea_unit_scale must NOT mutate monthly_budget
+	if rr := doAs(adminCookie, http.MethodPut, "/api/v1/settings/general", `{"monthly_budget":500}`); rr.Code != http.StatusOK {
+		t.Fatalf("seed budget failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doAs(adminCookie, http.MethodPut, "/api/v1/settings/general", `{"monthly_budget":999,"redtea_unit_scale":"invalid"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid redtea_unit_scale, got %d %s", rr.Code, rr.Body.String())
+	}
+	if got := srv.GetMonthlyBudgetIn(ctx, admin.ID, "CNY"); math.Abs(got-500) > 1e-6 {
+		t.Fatalf("monthly_budget mutated despite 400 validation failure: got %.2f, want 500", got)
+	}
+
+	// 2. Non-admin can save redtea_unit_scale without modifying redtea_unit_price_cny
+	if rr := doAs(adminCookie, http.MethodPost, "/api/v1/users", `{"username":"member","password":"memberpass123","role":"user","auth_provider":"local"}`); rr.Code != http.StatusCreated {
+		t.Fatalf("create member failed: %d %s", rr.Code, rr.Body.String())
+	}
+	memberLogin := doAs(nil, http.MethodPost, "/api/v1/auth/login", `{"username":"member","password":"memberpass123"}`)
+	if memberLogin.Code != http.StatusOK {
+		t.Fatalf("member login failed: %d %s", memberLogin.Code, memberLogin.Body.String())
+	}
+	memberCookie := memberLogin.Result().Cookies()[0]
+	if rr := doAs(memberCookie, http.MethodPut, "/api/v1/settings/general", `{"redtea_unit_scale":"bottle"}`); rr.Code != http.StatusOK {
+		t.Fatalf("expected non-admin to save redtea_unit_scale, got %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doAs(memberCookie, http.MethodGet, "/api/v1/settings/general", ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"redtea_unit_scale":"bottle"`) {
+		t.Fatalf("expected member redtea_unit_scale=bottle, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 3. Bill period validation rejects inverted period_start > period_end on both create and update
+	if rr := doAs(adminCookie, http.MethodPost, "/api/v1/bills", `{"title":"Bad Period","currency":"CNY","paid_amount":50,"period_start":"2026-12-31","period_end":"2026-12-01"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for inverted create bill period, got %d %s", rr.Code, rr.Body.String())
+	}
+	rrOK := doAs(adminCookie, http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"title":"Good Bill","currency":"CNY","paid_date":%q,"paid_amount":50,"period_start":%q,"period_end":%q}`, today, curStart, nextStart))
+	if rrOK.Code != http.StatusCreated {
+		t.Fatalf("create good bill failed: %d %s", rrOK.Code, rrOK.Body.String())
+	}
+	var goodBill db.Bill
+	_ = json.Unmarshal(rrOK.Body.Bytes(), &goodBill)
+	if rr := doAs(adminCookie, http.MethodPut, "/api/v1/bills/"+goodBill.ID, `{"title":"Good Bill","currency":"CNY","paid_amount":50,"period_start":"2026-12-31","period_end":"2026-12-01"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for inverted update bill period, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 4. handleListSubscriptions uses multi-bill effectiveSubMonthlyAmount and returns 0 for floating 0-amount sub
+	rrSub := doAs(adminCookie, http.MethodPost, "/api/v1/subscriptions", fmt.Sprintf(`{"name":"MultiBill Pro","category":"ai_member","vendor":"OpenAI","currency":"CNY","amount":200,"billing_cycle":"monthly","next_renewal_date":%q,"status":"active"}`, nextStart))
+	if rrSub.Code != http.StatusCreated {
+		t.Fatalf("create MultiBill Pro failed: %d %s", rrSub.Code, rrSub.Body.String())
+	}
+	var multiSub db.Subscription
+	_ = json.Unmarshal(rrSub.Body.Bytes(), &multiSub)
+	for _, b := range []string{
+		fmt.Sprintf(`{"subscription_id":%q,"title":"Base","currency":"CNY","paid_date":%q,"period_start":%q,"period_end":%q,"paid_amount":20}`, multiSub.ID, curStart, curStart, nextStart),
+		fmt.Sprintf(`{"subscription_id":%q,"title":"Upgrade","currency":"CNY","paid_date":%q,"period_start":%q,"period_end":%q,"paid_amount":100}`, multiSub.ID, today, today, nextStart),
+	} {
+		if rr := doAs(adminCookie, http.MethodPost, "/api/v1/bills", b); rr.Code != http.StatusCreated {
+			t.Fatalf("create multiSub bill failed: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	rrFloat := doAs(adminCookie, http.MethodPost, "/api/v1/subscriptions", fmt.Sprintf(`{"name":"Float Sub","category":"saas","currency":"CNY","amount":0,"billing_cycle":"monthly","next_renewal_date":%q,"status":"active"}`, nextStart))
+	if rrFloat.Code != http.StatusCreated {
+		t.Fatalf("create Float Sub failed: %d %s", rrFloat.Code, rrFloat.Body.String())
+	}
+	var floatSub db.Subscription
+	_ = json.Unmarshal(rrFloat.Body.Bytes(), &floatSub)
+	if rr := doAs(adminCookie, http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"subscription_id":%q,"title":"Topup","currency":"CNY","paid_date":%q,"paid_amount":80}`, floatSub.ID, today)); rr.Code != http.StatusCreated {
+		t.Fatalf("create floatSub bill failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rrListSubs := doAs(adminCookie, http.MethodGet, "/api/v1/subscriptions", "")
+	if rrListSubs.Code != http.StatusOK {
+		t.Fatalf("list subscriptions failed: %d %s", rrListSubs.Code, rrListSubs.Body.String())
+	}
+	var subListResp struct {
+		Items []struct {
+			ID              string  `json:"id"`
+			BaseAmount      float64 `json:"base_amount"`
+			MonthlyBaseCost float64 `json:"monthly_base_cost"`
+			AnnualBaseCost  float64 `json:"annual_base_cost"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rrListSubs.Body.Bytes(), &subListResp); err != nil {
+		t.Fatalf("decode subs list: %v", err)
+	}
+	seenSub := map[string]float64{}
+	for _, it := range subListResp.Items {
+		seenSub[it.ID] = it.MonthlyBaseCost
+		if it.ID == multiSub.ID && (math.Abs(it.BaseAmount-120) > 0.01 || math.Abs(it.AnnualBaseCost-1440) > 0.01) {
+			t.Fatalf("expected MultiBill Pro base_amount=120 annual_base_cost=1440, got base=%.2f annual=%.2f", it.BaseAmount, it.AnnualBaseCost)
+		}
+		if it.ID == floatSub.ID && math.Abs(it.BaseAmount) > 0.01 {
+			t.Fatalf("expected Float Sub base_amount=0, got %.2f", it.BaseAmount)
+		}
+	}
+	if math.Abs(seenSub[multiSub.ID]-120) > 0.01 {
+		t.Fatalf("expected MultiBill Pro monthly_base_cost=120 (20+100), got %.2f", seenSub[multiSub.ID])
+	}
+	if math.Abs(seenSub[floatSub.ID]) > 0.01 {
+		t.Fatalf("expected Float Sub monthly_base_cost=0, got %.2f", seenSub[floatSub.ID])
+	}
+
+	// 5. GET /api/v1/bills?subscription_id=... must scope month_pending_estimate to that subscription only
+	_ = doAs(adminCookie, http.MethodPut, "/api/v1/settings/power-source", `{"mode":"manual"}`)
+	_ = doAs(adminCookie, http.MethodPut, "/api/v1/settings/electricity", `{"mode":"flat","currency":"CNY","flat_rate":0.6}`)
+	if rr := doAs(adminCookie, http.MethodPost, "/api/v1/bills", fmt.Sprintf(`{"title":"Prev Power","vendor":"Grid","category":"electricity","currency":"CNY","paid_date":%q,"paid_amount":120,"usage_kwh":200}`, prevDate)); rr.Code != http.StatusCreated {
+		t.Fatalf("create prev power bill failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rrDue := doAs(adminCookie, http.MethodPost, "/api/v1/subscriptions", fmt.Sprintf(`{"name":"Due Sub","category":"saas","currency":"CNY","amount":55,"billing_cycle":"monthly","next_renewal_date":%q,"status":"active"}`, today))
+	if rrDue.Code != http.StatusCreated {
+		t.Fatalf("create Due Sub failed: %d %s", rrDue.Code, rrDue.Body.String())
+	}
+	var dueSub db.Subscription
+	_ = json.Unmarshal(rrDue.Body.Bytes(), &dueSub)
+
+	rrFilteredBills := doAs(adminCookie, http.MethodGet, "/api/v1/bills?subscription_id="+multiSub.ID, "")
+	if rrFilteredBills.Code != http.StatusOK {
+		t.Fatalf("filtered bills failed: %d %s", rrFilteredBills.Code, rrFilteredBills.Body.String())
+	}
+	var filteredResp struct {
+		Summary struct {
+			MonthPendingEstimate float64 `json:"month_pending_estimate"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(rrFilteredBills.Body.Bytes(), &filteredResp); err != nil {
+		t.Fatalf("decode filtered bills: %v", err)
+	}
+	if math.Abs(filteredResp.Summary.MonthPendingEstimate) > 0.01 {
+		t.Fatalf("expected filtered bills summary.month_pending_estimate=0 (no other sub or house electricity leak), got %.2f", filteredResp.Summary.MonthPendingEstimate)
+	}
+	rrDueBills := doAs(adminCookie, http.MethodGet, "/api/v1/bills?subscription_id="+dueSub.ID, "")
+	var dueResp struct {
+		Summary struct {
+			MonthPendingEstimate float64 `json:"month_pending_estimate"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(rrDueBills.Body.Bytes(), &dueResp); err != nil {
+		t.Fatalf("decode due sub bills: %v", err)
+	}
+	if math.Abs(dueResp.Summary.MonthPendingEstimate-55) > 0.01 {
+		t.Fatalf("expected due sub bills summary.month_pending_estimate=55, got %.2f", dueResp.Summary.MonthPendingEstimate)
+	}
+	rrAllBills := doAs(adminCookie, http.MethodGet, "/api/v1/bills", "")
+	var allResp struct {
+		Summary struct {
+			MonthPendingEstimate float64 `json:"month_pending_estimate"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(rrAllBills.Body.Bytes(), &allResp); err != nil {
+		t.Fatalf("decode all bills: %v", err)
+	}
+	if math.Abs(allResp.Summary.MonthPendingEstimate-175) > 0.01 {
+		t.Fatalf("expected unfiltered bills summary.month_pending_estimate=175 (55 due sub + 120 elec), got %.2f", allResp.Summary.MonthPendingEstimate)
+	}
+
+	// 6. computeMonthCashflow + scope isolation across insights & QA context
+	subs, _ := srv.Store.ListSubscriptions(ctx, admin.ID)
+	bills, _ := srv.Store.ListBills(ctx, admin.ID, "")
+	_, pendWithElec := srv.computeMonthCashflow(ctx, admin.ID, now, "CNY", subs, bills, llm.InsightsScopes{Electricity: true})
+	_, pendNoElec := srv.computeMonthCashflow(ctx, admin.ID, now, "CNY", subs, bills, llm.InsightsScopes{Subscriptions: true})
+	if math.Abs(pendWithElec-120) > 0.01 || math.Abs(pendNoElec-55) > 0.01 {
+		t.Fatalf("computeMonthCashflow mismatch: withElec=%.2f (want 120), noElec=%.2f (want 55)", pendWithElec, pendNoElec)
+	}
+	snapNoSub := srv.buildInsightsSnapshotWithOptions(ctx, admin.ID, now, llm.InsightsScopes{Electricity: true}, false)
+	if snapNoSub.OneOffMonthly != 0 {
+		t.Fatalf("scope leak: expected OneOffMonthly=0 when Subscriptions=false, got %.2f", snapNoSub.OneOffMonthly)
+	}
+	snapNoElec := srv.buildInsightsSnapshotWithOptions(ctx, admin.ID, now, llm.InsightsScopes{Subscriptions: true}, false)
+	if snapNoElec.ElectricityAnnual != 0 {
+		t.Fatalf("scope leak: expected ElectricityAnnual=0 when Electricity=false, got %.2f", snapNoElec.ElectricityAnnual)
+	}
+	qaNoSub := srv.buildLedgerQAContext(ctx, admin.ID, now, llm.InsightsScopes{Electricity: true})
+	if qaNoSub.OneOffMonthly != 0 {
+		t.Fatalf("QA scope leak: expected OneOffMonthly=0 when Subscriptions=false, got %.2f", qaNoSub.OneOffMonthly)
+	}
+	qaNoElec := srv.buildLedgerQAContext(ctx, admin.ID, now, llm.InsightsScopes{Subscriptions: true})
+	if qaNoElec.ElectricityAnnual != 0 {
+		t.Fatalf("QA scope leak: expected ElectricityAnnual=0 when Electricity=false, got %.2f", qaNoElec.ElectricityAnnual)
+	}
+
+	// 7. billDisplayFXRate ignores legacy RTB FXRate and derives cleanly from paidBase/PaidAmount
+	legacyBill := db.Bill{Currency: "USD", BaseCurrency: "RTB", PaidAmount: 10, FXRate: 999}
+	gotFX := srv.billDisplayFXRate(legacyBill, "CNY", 72.5)
+	if math.Abs(gotFX-7.25) > 1e-4 {
+		t.Fatalf("expected legacy RTB billDisplayFXRate=7.25 from paidBase/PaidAmount, got %.6f", gotFX)
 	}
 }

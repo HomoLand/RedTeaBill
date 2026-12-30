@@ -58,7 +58,8 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 		DaysUntil       *int    `json:"days_until"`
 		FXLocked        bool    `json:"fx_locked"`
 	}
-	activeBills := s.activeBillsBySub(ctx, uid, items, now)
+	allBills, _ := s.Store.ListBills(ctx, uid, "")
+	activeBills := renewal.ResolveActiveBillsListBySub(items, allBills, now)
 	out := make([]enrichedSub, 0, len(items))
 	for _, it := range items {
 		if catFilter != "" && catFilter != "all" && strings.ToLower(it.Category) != catFilter {
@@ -73,7 +74,21 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 				continue
 			}
 		}
-		baseAmt, fxLocked := s.effectiveSubBaseAmount(ctx, it, activeBills, baseCur)
+		mAmt, fxLocked := s.effectiveSubMonthlyAmount(ctx, it, activeBills, baseCur)
+		baseAmt := s.FX.Convert(it.Amount, it.Currency, baseCur)
+		if fxLocked {
+			var sum float64
+			for _, b := range activeBills[it.ID] {
+				if b.PaidAmount > 0 || b.DiscountAmount > 0 || b.ListAmount > 0 || b.BaseAmount > 0 {
+					if pb, _ := s.billBaseAmounts(ctx, b, baseCur); pb >= 0 {
+						sum += pb
+					}
+				}
+			}
+			baseAmt = sum
+		} else if it.Amount <= 0 {
+			baseAmt = 0
+		}
 		var du *int
 		if d, ok := renewal.DaysUntil(it.NextRenewalDate, now); ok {
 			du = &d
@@ -81,8 +96,8 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 		out = append(out, enrichedSub{
 			Subscription:    it,
 			BaseAmount:      round2(baseAmt),
-			MonthlyBaseCost: round2(renewal.MonthlyAmortized(baseAmt, it.BillingCycle, it.CustomCycleMonths)),
-			AnnualBaseCost:  round2(renewal.AnnualAmortized(baseAmt, it.BillingCycle, it.CustomCycleMonths)),
+			MonthlyBaseCost: round2(mAmt),
+			AnnualBaseCost:  round2(mAmt * 12),
 			DaysUntil:       du,
 			FXLocked:        fxLocked,
 		})

@@ -11,7 +11,7 @@ import {
   Tag,
   Receipt,
 } from 'lucide-react'
-import { fmtFXRate, fmtMoney, localMonthISO, toRedTeaBottles } from '../../lib/api'
+import { fmtFXRate, fmtMoney, getRedTeaUnitScale, localMonthISO, toRedTeaBottles } from '../../lib/api'
 import { formatVendor } from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { FluentBadge, FluentSelect, EmptyState } from '../../components/FluentUI'
@@ -186,7 +186,9 @@ export const BillsTab: React.FC<BillsTabProps> = ({
           sub={
             <span>
               {baseCur === 'RTB'
-                ? t('bills.kpiCasesEq', { cases: (summary.month_paid / 24).toFixed(1) })
+                ? getRedTeaUnitScale() === 'auto' && Math.round(Math.abs(summary.month_paid) * 10) / 10 >= 24
+                  ? t('bills.kpiBottlesEq', { count: Math.round(Math.abs(summary.month_paid)) })
+                  : t('bills.kpiCasesEq', { cases: (summary.month_paid / 24).toFixed(1) })
                 : t('bills.kpiBottlesEq', { count: toRedTeaBottles(summary.month_paid, redTeaPrice) })}
               {summary.month_pending_estimate > 0 && (
                 <span>
@@ -210,7 +212,9 @@ export const BillsTab: React.FC<BillsTabProps> = ({
           sub={
             summary.total_discount > 0
               ? baseCur === 'RTB'
-                ? t('bills.kpiSavedCases', { cases: (summary.total_discount / 24).toFixed(1) })
+                ? getRedTeaUnitScale() === 'auto' && Math.round(Math.abs(summary.total_discount) * 10) / 10 >= 24
+                  ? t('bills.kpiSavedBottles', { count: Math.round(Math.abs(summary.total_discount)) })
+                  : t('bills.kpiSavedCases', { cases: (summary.total_discount / 24).toFixed(1) })
                 : t('bills.kpiSavedBottles', {
                     count: toRedTeaBottles(summary.total_discount, redTeaPrice),
                   })

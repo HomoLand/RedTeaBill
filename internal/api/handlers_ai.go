@@ -719,16 +719,16 @@ func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.
 
 	var subs []db.Subscription
 	var bills []db.Bill
-	var activeBills map[string]db.Bill
+	var activeBills map[string][]db.Bill
 	if scopes.Subscriptions || scopes.VPS || scopes.Cloud || scopes.Electricity {
 		subs, _ = s.Store.ListSubscriptions(ctx, uid)
 		bills, _ = s.Store.ListBills(ctx, uid, "")
-		activeBills = renewal.ResolveActiveBillsBySub(subs, bills, now)
+		activeBills = renewal.ResolveActiveBillsListBySub(subs, bills, now)
 	}
 
 	subByID := make(map[string]db.Subscription, len(subs))
 	subMonthlyByID := make(map[string]float64, len(subs))
-	var fixedMonthly, cloudMTD, elecCost30d float64
+	var fixedMonthly, cloudMTD, elecCost30d, elecAnnual, oneOffMonthly float64
 	seenDomains := map[string]bool{}
 	var subItems []llm.QASubItem
 	for _, sub := range subs {
@@ -741,8 +741,7 @@ func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.
 				seenDomains[nm] = true
 			}
 		}
-		baseAmt, discounted := s.effectiveSubBaseAmount(ctx, sub, activeBills, displayCur)
-		mAmt := renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
+		mAmt, discounted := s.effectiveSubMonthlyAmount(ctx, sub, activeBills, displayCur)
 		if sub.Status == "active" {
 			subMonthlyByID[sub.ID] = mAmt
 		}
@@ -886,6 +885,11 @@ func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.
 	}
 	if scopes.Electricity {
 		qCtx.Electricity, elecCost30d = s.buildInsightPowerSummary(ctx, uid, now, displayCur, bills)
+		elecEst := s.ResolveElectricityEstimateIn(ctx, uid, displayCur)
+		elecAnnual = s.EstimateAnnualElectricityCostIn(ctx, uid, elecEst, displayCur)
+	}
+	if scopes.Subscriptions {
+		oneOffMonthly = s.accumulateOneOffBills(ctx, bills, subByID, now, displayCur, nil, nil)
 	}
 	if scopes.VPS {
 		qCtx.TrafficSourceMode = s.GetTrafficSourceConfig(ctx, uid).Mode
@@ -896,12 +900,14 @@ func (s *Server) buildLedgerQAContext(ctx context.Context, uid string, now time.
 		qCtx.FixedMonthly = round2(fixedMonthly)
 		qCtx.CloudMTD = round2(cloudMTD)
 		qCtx.Electricity30dCost = round2(elecCost30d)
-		qCtx.TotalMonthly = round2(fixedMonthly + cloudMTD + elecCost30d)
+		qCtx.ElectricityAnnual = round2(elecAnnual)
+		qCtx.OneOffMonthly = round2(oneOffMonthly)
+		qCtx.TotalMonthly = round2(fixedMonthly + cloudMTD + elecCost30d + oneOffMonthly)
 		if budget > 0 {
 			qCtx.BudgetUsedPct = round2((qCtx.TotalMonthly / budget) * 100.0)
 		}
 		qCtx.MonthlyHistory, qCtx.MoMPct = s.buildInsightMonthlyHistory(ctx, uid, displayCur, scopes, 12)
-		qCtx.MonthActualPaid, qCtx.MonthPendingEstimate = s.computeMonthCashflow(ctx, now, displayCur, subs, bills, scopes)
+		qCtx.MonthActualPaid, qCtx.MonthPendingEstimate = s.computeMonthCashflow(ctx, uid, now, displayCur, subs, bills, scopes)
 	}
 	return qCtx
 }

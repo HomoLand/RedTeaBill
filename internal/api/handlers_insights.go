@@ -293,7 +293,7 @@ func extraString(m map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
-func (s *Server) computeMonthCashflow(ctx context.Context, now time.Time, displayCur string, subs []db.Subscription, allBills []db.Bill, scopes llm.InsightsScopes) (actualPaid, pendingEst float64) {
+func (s *Server) computeMonthCashflow(ctx context.Context, uid string, now time.Time, displayCur string, subs []db.Subscription, allBills []db.Bill, scopes llm.InsightsScopes) (actualPaid, pendingEst float64) {
 	curMonth := now.Format("2006-01")
 	for _, b := range allBills {
 		if !strings.HasPrefix(b.PaidDate, curMonth) {
@@ -315,6 +315,11 @@ func (s *Server) computeMonthCashflow(ctx context.Context, now time.Time, displa
 				continue
 			}
 			pendingEst += s.FX.Convert(sub.Amount, sub.Currency, displayCur)
+		}
+	}
+	if scopes.Electricity && !hasCurrentMonthElectricityBill(allBills, curMonth) {
+		if elecEst := s.ResolveElectricityEstimateIn(ctx, uid, displayCur); elecEst.Cost > 0 {
+			pendingEst += elecEst.Cost
 		}
 	}
 	return round2(actualPaid), round2(pendingEst)
@@ -454,7 +459,7 @@ func (s *Server) buildInsightPowerSummary(ctx context.Context, uid string, now t
 	return summary, elecEst.Cost
 }
 
-func (s *Server) buildInsightCloudItems(ctx context.Context, uid, displayCur string, subs []db.Subscription, activeBills map[string]db.Bill, sourceNames map[string]string) ([]llm.InsightCloudItem, float64, map[string]float64) {
+func (s *Server) buildInsightCloudItems(ctx context.Context, uid, displayCur string, subs []db.Subscription, activeBills map[string][]db.Bill, sourceNames map[string]string) ([]llm.InsightCloudItem, float64, map[string]float64) {
 	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
 	syncedBySource := s.syncedCloudMonthlyBySource(ctx, subs, activeBills, displayCur)
 	items := make([]llm.InsightCloudItem, 0, len(cloudSnaps))
@@ -653,9 +658,10 @@ func (s *Server) buildInsightMonthlyHistory(ctx context.Context, uid, displayCur
 	histRaw, _ := s.Store.ListMonthlySpendHistory(ctx, uid, limit)
 	hist := make([]llm.InsightHistoryPoint, 0, len(histRaw))
 	for _, h := range histRaw {
-		var fxAmt, clAmt, elAmt float64
+		var fxAmt, clAmt, elAmt, ooAmt float64
 		if scopes.Subscriptions {
 			fxAmt = round2(s.FX.Convert(h.FixedAmount, h.Currency, displayCur))
+			ooAmt = round2(s.FX.Convert(h.OneOffAmount, h.Currency, displayCur))
 		}
 		if scopes.Cloud {
 			clAmt = round2(s.FX.Convert(h.CloudAmount, h.Currency, displayCur))
@@ -668,7 +674,8 @@ func (s *Server) buildInsightMonthlyHistory(ctx context.Context, uid, displayCur
 			FixedAmount:       fxAmt,
 			CloudAmount:       clAmt,
 			ElectricityAmount: elAmt,
-			TotalAmount:       round2(fxAmt + clAmt + elAmt),
+			OneOffAmount:      ooAmt,
+			TotalAmount:       round2(fxAmt + clAmt + elAmt + ooAmt),
 		})
 	}
 	momPct := 0.0
@@ -703,10 +710,17 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 	var subs []db.Subscription
 	var allBills []db.Bill
 	var activeBills map[string]db.Bill
+	var activeBillsList map[string][]db.Bill
 	if scopes.Subscriptions || scopes.VPS || scopes.Cloud || scopes.Electricity {
 		subs, _ = s.Store.ListSubscriptions(ctx, uid)
 		allBills, _ = s.Store.ListBills(ctx, uid, "")
-		activeBills = renewal.ResolveActiveBillsBySub(subs, allBills, now)
+		activeBillsList = renewal.ResolveActiveBillsListBySub(subs, allBills, now)
+		activeBills = make(map[string]db.Bill, len(activeBillsList))
+		for k, list := range activeBillsList {
+			if len(list) > 0 {
+				activeBills[k] = list[0]
+			}
+		}
 	}
 	var sourceNames map[string]string
 	if scopes.Cloud || scopes.AI {
@@ -739,8 +753,7 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 		if sub.Status != "active" {
 			continue
 		}
-		baseAmt, discounted := s.effectiveSubBaseAmount(ctx, sub, activeBills, displayCur)
-		mAmt := renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
+		mAmt, discounted := s.effectiveSubMonthlyAmount(ctx, sub, activeBillsList, displayCur)
 		subMonthlyByID[sub.ID] = mAmt
 		if !scopes.Subscriptions {
 			continue
@@ -894,7 +907,7 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 	var cloudItems []llm.InsightCloudItem
 	if scopes.Cloud {
 		var cloudByVendor map[string]float64
-		cloudItems, cloudMTD, cloudByVendor = s.buildInsightCloudItems(ctx, uid, displayCur, subs, activeBills, sourceNames)
+		cloudItems, cloudMTD, cloudByVendor = s.buildInsightCloudItems(ctx, uid, displayCur, subs, activeBillsList, sourceNames)
 		if cloudMTD > 0 {
 			byCategory["cloud_usage"] += cloudMTD
 		}
@@ -909,13 +922,20 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 	}
 
 	var elecSummary *llm.InsightPowerSummary
-	var elecCost30d float64
+	var elecCost30d, elecAnnual float64
 	if scopes.Electricity {
 		elecSummary, elecCost30d = s.buildInsightPowerSummary(ctx, uid, now, displayCur, allBills)
+		elecEst := s.ResolveElectricityEstimateIn(ctx, uid, displayCur)
+		elecAnnual = s.EstimateAnnualElectricityCostIn(ctx, uid, elecEst, displayCur)
 		if elecCost30d > 0 {
 			byCategory["electricity"] += elecCost30d
 			byVendor["homelab_power"] += elecCost30d
 		}
+	}
+
+	var oneOffMonthly float64
+	if scopes.Subscriptions {
+		oneOffMonthly = s.accumulateOneOffBills(ctx, allBills, subByID, now, displayCur, byCategory, byVendor)
 	}
 
 	var vpsItems []llm.InsightVPSItem
@@ -930,7 +950,7 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 	var monthActualPaid, monthPendingEst float64
 	if hasSpendScope {
 		hist, momPct = s.buildInsightMonthlyHistory(ctx, uid, displayCur, scopes, 12)
-		monthActualPaid, monthPendingEst = s.computeMonthCashflow(ctx, now, displayCur, subs, allBills, scopes)
+		monthActualPaid, monthPendingEst = s.computeMonthCashflow(ctx, uid, now, displayCur, subs, allBills, scopes)
 	}
 
 	// Recent 90-day discount savings (only when subscriptions scope is enabled)
@@ -967,7 +987,7 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 	totalMonthly := 0.0
 	budgetUsedPct := 0.0
 	if hasSpendScope {
-		totalMonthly = round2(fixedMonthly + cloudMTD + elecCost30d)
+		totalMonthly = round2(fixedMonthly + cloudMTD + elecCost30d + oneOffMonthly)
 		if budget > 0 {
 			budgetUsedPct = round2((totalMonthly / budget) * 100.0)
 		}
@@ -1001,6 +1021,8 @@ func (s *Server) buildInsightsSnapshotWithOptions(ctx context.Context, uid strin
 		FixedMonthly:          round2(fixedMonthly),
 		CloudMTD:              round2(cloudMTD),
 		Electricity30dCost:    round2(elecCost30d),
+		ElectricityAnnual:     round2(elecAnnual),
+		OneOffMonthly:         round2(oneOffMonthly),
 		MonthlyBudget:         round2(budget),
 		MonthlyBudgetNative:   round2(budgetNative),
 		MonthlyBudgetCurrency: budgetCur,

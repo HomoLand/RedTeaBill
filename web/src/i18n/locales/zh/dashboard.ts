@@ -11,6 +11,8 @@ export const zhDashboard = {
   'dashboard.redTeaBottles': '约合 {count} 瓶红茶',
   'dashboard.budgetLeftRtb': '结余 {amount} · {cases} 箱',
   'dashboard.budgetOverRtb': '超支 {amount} · {cases} 箱',
+  'dashboard.budgetLeftRtbAuto': '结余 {amount} · {bottles} 瓶',
+  'dashboard.budgetOverRtbAuto': '超支 {amount} · {bottles} 瓶',
   'dashboard.budgetLeft': '结余 {amount} · 还够 {count} 瓶红茶',
   'dashboard.budgetOverAmount': '超支 {amount} · 约 {count} 瓶红茶',
   'dashboard.kpiMonthlyTitle': '本月支出',
@@ -41,6 +43,7 @@ export const zhDashboard = {
   'dashboard.analytics.fixed': '固定订阅',
   'dashboard.analytics.cloud': '多云按量',
   'dashboard.analytics.power': '机房电费',
+  'dashboard.analytics.oneOff': '零散 / 浮动',
   'dashboard.analytics.trendModeArea': '总趋势',
   'dashboard.analytics.trendModeStacked': '分项',
   'dashboard.analytics.monthlyTotal': '月总支出',
@@ -54,6 +57,7 @@ export const zhDashboard = {
   'dashboard.usage.powerTitleCached': '沿用上次有效读数，点击查看电费',
   'dashboard.usage.powerTitleStatic': '按保底功耗估算，点击查看电费',
   'dashboard.usage.powerTitleBill': '来自当月电费实付账单',
+  'dashboard.usage.powerTitleBillHistory': '按近月电费历史均值预估',
   'dashboard.usage.powerTitleDefault': '查看机房电费估算与账单',
   'dashboard.usage.title': '资源用量概览',
   'dashboard.usage.urgent': '告急 {count}',
@@ -203,6 +207,10 @@ export const zhDashboard = {
   'wrapped.exported': '已导出高清分享图',
   'wrapped.exportFailed': '导出失败',
   'wrapped.loadError': '加载报告失败',
+  'wrapped.highlightSpend': '本期实付折合 {rtb}',
+  'wrapped.highlightSavedPct': '累计省下 {pct}% 优惠',
+  'wrapped.highlightPeakShare': '开销最高峰落在 {month}（占 {pct}%）',
+  'wrapped.highlightPeak': '开销最高峰落在 {month}',
 } as const
 
 export const zhDashboardLists = {

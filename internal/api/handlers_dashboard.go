@@ -12,6 +12,7 @@ import (
 	"github.com/HomoLand/RedTeaBill/internal/auth"
 	"github.com/HomoLand/RedTeaBill/internal/collector"
 	promcol "github.com/HomoLand/RedTeaBill/internal/collector/prometheus"
+	"github.com/HomoLand/RedTeaBill/internal/db"
 	"github.com/HomoLand/RedTeaBill/internal/renewal"
 )
 
@@ -51,7 +52,8 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		CanQuickRenew bool    `json:"can_quick_renew"`
 	}
 
-	activeBills := renewal.ResolveActiveBillsBySub(subs, allBills, now)
+	activeBills := renewal.ResolveActiveBillsListBySub(subs, allBills, now)
+	subByID := make(map[string]db.Subscription, len(subs))
 	var fixedMonthly float64
 	var activeSubsCount int
 	byCategory := map[string]float64{}
@@ -71,6 +73,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	var expiring []expiringItem
 
 	for _, sub := range subs {
+		subByID[sub.ID] = sub
 		if strings.EqualFold(sub.Category, "domain") {
 			if le := strings.ToLower(strings.TrimSpace(sub.LinkedEntity)); le != "" {
 				seenDomains[le] = true
@@ -103,8 +106,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		activeSubsCount++
-		baseAmt, _ := s.effectiveSubBaseAmount(ctx, sub, activeBills, baseCur)
-		mAmt := renewal.MonthlyAmortized(baseAmt, sub.BillingCycle, sub.CustomCycleMonths)
+		mAmt, _ := s.effectiveSubMonthlyAmount(ctx, sub, activeBills, baseCur)
 		fixedMonthly += mAmt
 		byCategory[sub.Category] += mAmt
 		vendor := collector.NormalizeVendor(sub.Vendor)
@@ -149,10 +151,13 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 
 	elecEst := s.ResolveElectricityEstimate(ctx, uid)
 	elecKWh, elecCost := elecEst.KWh, elecEst.Cost
+	elecAnnual := s.EstimateAnnualElectricityCostIn(ctx, uid, elecEst, baseCur)
 	if elecCost > 0 {
 		byCategory["electricity"] += elecCost
 		byVendor["homelab_power"] += elecCost
 	}
+
+	oneOffMonthly := s.accumulateOneOffBills(ctx, allBills, subByID, now, baseCur, byCategory, byVendor)
 
 	for _, dom := range doms {
 		if seenDomains[strings.ToLower(strings.TrimSpace(dom.Domain))] {
@@ -307,6 +312,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 			hist[i].FixedAmount = round2(s.FX.Convert(hist[i].FixedAmount, hist[i].Currency, baseCur))
 			hist[i].CloudAmount = round2(s.FX.Convert(hist[i].CloudAmount, hist[i].Currency, baseCur))
 			hist[i].ElectricityAmount = round2(s.FX.Convert(hist[i].ElectricityAmount, hist[i].Currency, baseCur))
+			hist[i].OneOffAmount = round2(s.FX.Convert(hist[i].OneOffAmount, hist[i].Currency, baseCur))
 			hist[i].TotalAmount = round2(s.FX.Convert(hist[i].TotalAmount, hist[i].Currency, baseCur))
 			hist[i].Currency = baseCur
 		}
@@ -326,7 +332,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	totalMonthly := round2(fixedMonthly + cloudMTD + elecCost)
+	totalMonthly := round2(fixedMonthly + cloudMTD + elecCost + oneOffMonthly)
 	budgetRemaining := 0.0
 	if budget > 0 {
 		budgetRemaining = round2(budget - totalMonthly)
@@ -351,6 +357,9 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		}
 		monthPendingEstimate += s.FX.Convert(sub.Amount, sub.Currency, baseCur)
 	}
+	if elecCost > 0 && !hasCurrentMonthElectricityBill(allBills, curMonth) {
+		monthPendingEstimate += elecCost
+	}
 	monthActualPaid = round2(monthActualPaid)
 	monthPendingEstimate = round2(monthPendingEstimate)
 	monthCashProjected := round2(monthActualPaid + monthPendingEstimate)
@@ -374,11 +383,15 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 			"budget_remaining":         budgetRemaining,
 			"fixed_monthly":            round2(fixedMonthly),
 			"fixed_annual":             round2(fixedMonthly * 12),
+			"one_off_monthly":          round2(oneOffMonthly),
+			"fixed_plus_power_monthly": round2(fixedMonthly + elecCost),
+			"fixed_plus_power_annual":  round2(fixedMonthly*12 + elecAnnual),
 			"cloud_mtd":                round2(cloudMTD),
 			"cloud_balance":            round2(cloudBalance),
 			"ai_balance":               round2(aiBalance),
 			"electricity_30d_kwh":      round2(elecKWh),
 			"electricity_30d_cost":     round2(elecCost),
+			"electricity_annual":       round2(elecAnnual),
 			"mom_pct":                  momPct,
 			"active_subs":            activeSubsCount,
 			"domains_count":          len(domainViews),
@@ -504,7 +517,7 @@ func (s *Server) buildCashflowForecast(ctx context.Context, uid, displayCur stri
 		}
 	}
 	allBills, _ := s.Store.ListBills(ctx, uid, "")
-	activeBills := renewal.ResolveActiveBillsBySub(subs, allBills, now)
+	activeBills := renewal.ResolveActiveBillsListBySub(subs, allBills, now)
 	syncedBySource := s.syncedCloudMonthlyBySource(ctx, subs, activeBills, displayCur)
 	var cloudBaseline float64
 	for _, cs := range cloudSnaps {

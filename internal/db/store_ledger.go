@@ -630,16 +630,17 @@ func (d *DB) ListLatestVPSTrafficSnapshots(ctx context.Context, userID string) (
 func (d *DB) UpsertMonthlySpend(ctx context.Context, h *MonthlySpendHistory) error {
 	h.UpdatedAt = NowRFC3339()
 	_, err := d.Exec(ctx, `INSERT INTO monthly_spend_history
-		(user_id, month, currency, fixed_amount, cloud_amount, electricity_amount, total_amount, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		(user_id, month, currency, fixed_amount, cloud_amount, electricity_amount, one_off_amount, total_amount, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (user_id, month) DO UPDATE SET
 			currency = excluded.currency,
 			fixed_amount = excluded.fixed_amount,
 			cloud_amount = excluded.cloud_amount,
 			electricity_amount = excluded.electricity_amount,
+			one_off_amount = excluded.one_off_amount,
 			total_amount = excluded.total_amount,
 			updated_at = excluded.updated_at`,
-		h.UserID, h.Month, h.Currency, h.FixedAmount, h.CloudAmount, h.ElectricityAmount, h.TotalAmount, h.UpdatedAt)
+		h.UserID, h.Month, h.Currency, h.FixedAmount, h.CloudAmount, h.ElectricityAmount, h.OneOffAmount, h.TotalAmount, h.UpdatedAt)
 	return err
 }
 
@@ -647,7 +648,7 @@ func (d *DB) ListMonthlySpendHistory(ctx context.Context, userID string, limit i
 	if limit <= 0 {
 		limit = 12
 	}
-	rows, err := d.Query(ctx, fmt.Sprintf(`SELECT user_id, month, currency, fixed_amount, cloud_amount, electricity_amount, total_amount, updated_at
+	rows, err := d.Query(ctx, fmt.Sprintf(`SELECT user_id, month, currency, fixed_amount, cloud_amount, electricity_amount, one_off_amount, total_amount, updated_at
 		FROM monthly_spend_history WHERE user_id = ? ORDER BY month DESC LIMIT %d`, limit), userID)
 	if err != nil {
 		return nil, err
@@ -656,7 +657,7 @@ func (d *DB) ListMonthlySpendHistory(ctx context.Context, userID string, limit i
 	var rev []MonthlySpendHistory
 	for rows.Next() {
 		var h MonthlySpendHistory
-		if err := rows.Scan(&h.UserID, &h.Month, &h.Currency, &h.FixedAmount, &h.CloudAmount, &h.ElectricityAmount, &h.TotalAmount, &h.UpdatedAt); err != nil {
+		if err := rows.Scan(&h.UserID, &h.Month, &h.Currency, &h.FixedAmount, &h.CloudAmount, &h.ElectricityAmount, &h.OneOffAmount, &h.TotalAmount, &h.UpdatedAt); err != nil {
 			return nil, err
 		}
 		rev = append(rev, h)

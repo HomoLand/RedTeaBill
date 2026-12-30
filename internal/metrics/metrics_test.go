@@ -499,3 +499,88 @@ func TestUserMetricsSourceRenameDedupAndUncollectedPanel(t *testing.T) {
 		}
 	}
 }
+
+func TestUserMetricsMultiBillAndOneOffTotal(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "multibill.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	u := &db.User{Username: "acct", Role: "user", Enabled: true}
+	_ = store.CreateUser(ctx, u)
+
+	now := time.Now().UTC()
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	nextMonthStart := monthStart.AddDate(0, 1, 0)
+	afterNextStart := monthStart.AddDate(0, 2, 0)
+	todayStr := now.Format("2006-01-02")
+
+	// Fixed monthly sub with $20 initial + $100 mid-cycle upgrade -> $120/mo (early next-month renewal excluded)
+	fixedSub := &db.Subscription{
+		UserID: u.ID, Name: "ChatGPT", Category: "ai_member", Currency: "USD",
+		Amount: 200, BillingCycle: "monthly", Status: "active", NextRenewalDate: nextMonthStart.Format("2006-01-02"),
+	}
+	_ = store.CreateSubscription(ctx, fixedSub)
+	_ = store.CreateBill(ctx, &db.Bill{
+		UserID: u.ID, SubscriptionID: fixedSub.ID, Title: "Init", Category: "ai_member",
+		PaidDate: monthStart.Format("2006-01-02"), PeriodStart: monthStart.Format("2006-01-02"), PeriodEnd: nextMonthStart.Format("2006-01-02"),
+		PaidAmount: 20, Currency: "USD", BaseAmount: 20, BaseCurrency: "USD", FXRate: 1,
+	})
+	_ = store.CreateBill(ctx, &db.Bill{
+		UserID: u.ID, SubscriptionID: fixedSub.ID, Title: "Upgrade", Category: "ai_member",
+		PaidDate: todayStr, PeriodStart: todayStr, PeriodEnd: nextMonthStart.Format("2006-01-02"),
+		PaidAmount: 100, Currency: "USD", BaseAmount: 100, BaseCurrency: "USD", FXRate: 1,
+	})
+	_ = store.CreateBill(ctx, &db.Bill{
+		UserID: u.ID, SubscriptionID: fixedSub.ID, Title: "Early Next", Category: "ai_member",
+		PaidDate: todayStr, PeriodStart: nextMonthStart.Format("2006-01-02"), PeriodEnd: afterNextStart.Format("2006-01-02"),
+		PaidAmount: 200, Currency: "USD", BaseAmount: 200, BaseCurrency: "USD", FXRate: 1,
+	})
+
+	// Floating zero-amount sub bill ($15 this month -> counted in oneOffTotal)
+	floatSub := &db.Subscription{
+		UserID: u.ID, Name: "Floating", Category: "other", Currency: "USD",
+		Amount: 0, BillingCycle: "monthly", Status: "active",
+	}
+	_ = store.CreateSubscription(ctx, floatSub)
+	_ = store.CreateBill(ctx, &db.Bill{
+		UserID: u.ID, SubscriptionID: floatSub.ID, Title: "Float Bill", Category: "other",
+		PaidDate: todayStr, PaidAmount: 15, Currency: "USD", BaseAmount: 15, BaseCurrency: "USD", FXRate: 1,
+	})
+
+	// Standalone 3-year SSL bill ($360 / 36m = $10/mo)
+	_ = store.CreateBill(ctx, &db.Bill{
+		UserID: u.ID, Title: "3Y SSL", Category: "domain",
+		PaidDate: monthStart.Format("2006-01-02"), PeriodStart: monthStart.Format("2006-01-02"), PeriodEnd: monthStart.AddDate(3, 0, 0).Format("2006-01-02"),
+		PaidAmount: 360, Currency: "USD", BaseAmount: 360, BaseCurrency: "USD", FXRate: 1,
+	})
+
+	// Electricity bill must NOT double-count into oneOffTotal
+	_ = store.CreateBill(ctx, &db.Bill{
+		UserID: u.ID, Title: "Power", Category: "electricity",
+		PaidDate: todayStr, PaidAmount: 99, Currency: "USD", BaseAmount: 99, BaseCurrency: "USD", FXRate: 1,
+	})
+
+	// Expected total: 120 (fixed multi-bill) + 15 (floating) + 10 (3Y SSL) = 145
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(NewUserCollector(ctx, &UserProvider{
+		Store:   store,
+		BaseCur: func(context.Context, string) string { return "USD" },
+	}, u.ID))
+	w := httptest.NewRecorder()
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`finops_subscription_monthly_cost{category="ai_member",currency="USD"} 120`,
+		`finops_monthly_total_cost{currency="USD"} 145`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing expected metric %q in output:\n%s", want, body)
+		}
+	}
+}

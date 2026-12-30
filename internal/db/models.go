@@ -224,6 +224,7 @@ type MonthlySpendHistory struct {
 	FixedAmount       float64 `json:"fixed_amount"`
 	CloudAmount       float64 `json:"cloud_amount"`
 	ElectricityAmount float64 `json:"electricity_amount"`
+	OneOffAmount      float64 `json:"one_off_amount"`
 	TotalAmount       float64 `json:"total_amount"`
 	UpdatedAt         string  `json:"updated_at"`
 }

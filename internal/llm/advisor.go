@@ -23,6 +23,7 @@ type InsightHistoryPoint struct {
 	FixedAmount       float64 `json:"fixed_amount"`
 	CloudAmount       float64 `json:"cloud_amount"`
 	ElectricityAmount float64 `json:"electricity_amount"`
+	OneOffAmount      float64 `json:"one_off_amount,omitempty"`
 	TotalAmount       float64 `json:"total_amount"`
 }
 
@@ -240,6 +241,8 @@ type InsightsSnapshot struct {
 	FixedMonthly          float64               `json:"fixed_monthly,omitempty"`
 	CloudMTD              float64               `json:"cloud_mtd,omitempty"`
 	Electricity30dCost    float64               `json:"electricity_30d_cost,omitempty"`
+	ElectricityAnnual     float64               `json:"electricity_annual,omitempty"`
+	OneOffMonthly         float64               `json:"one_off_monthly,omitempty"`
 	MonthlyBudget         float64               `json:"monthly_budget,omitempty"`
 	MonthlyBudgetNative   float64               `json:"monthly_budget_native,omitempty"`
 	MonthlyBudgetCurrency string                `json:"monthly_budget_currency,omitempty"`

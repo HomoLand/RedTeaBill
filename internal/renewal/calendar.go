@@ -124,6 +124,21 @@ func ShiftDateString(dateStr string, months int) (string, error) {
 // A second pass accepts early renewals paid on or before today whose cycle starts within 45 days
 // (or ends on the subscription's next_renewal_date).
 func ResolveActiveBillsBySub(subs []db.Subscription, bills []db.Bill, now time.Time) map[string]db.Bill {
+	grouped := ResolveActiveBillsListBySub(subs, bills, now)
+	out := make(map[string]db.Bill, len(grouped))
+	for k, list := range grouped {
+		if len(list) > 0 {
+			out[k] = list[0]
+		}
+	}
+	return out
+}
+
+// ResolveActiveBillsListBySub returns all bills covering today's date [start, end) for each
+// subscription (e.g. an initial monthly charge plus a mid-cycle proration/upgrade).
+// Only when a subscription has no bill covering today does a second pass accept early renewals
+// paid on or before today whose cycle starts within 45 days or ends on next_renewal_date.
+func ResolveActiveBillsListBySub(subs []db.Subscription, bills []db.Bill, now time.Time) map[string][]db.Bill {
 	todayT := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
 	today := todayT.Format("2006-01-02")
 
@@ -175,22 +190,28 @@ func ResolveActiveBillsBySub(subs []db.Subscription, bills []db.Bill, now time.T
 		if ps == "" || pe == "" {
 			continue
 		}
-		windows = append(windows, billWindow{bill: b, start: ps, end: pe})
-	}
-
-	out := map[string]db.Bill{}
-	// Pass 1: bill directly covering today's date [start, end)
-	for _, w := range windows {
-		if _, exists := out[w.bill.SubscriptionID]; exists {
+		psT, err1 := ParseDate(ps)
+		peT, err2 := ParseDate(pe)
+		if err1 != nil || err2 != nil || !peT.After(psT) {
 			continue
 		}
+		windows = append(windows, billWindow{bill: b, start: psT.Format("2006-01-02"), end: peT.Format("2006-01-02")})
+	}
+
+	out := map[string][]db.Bill{}
+	// Pass 1: collect ALL bills directly covering today's date [start, end)
+	for _, w := range windows {
 		if w.start <= today && today < w.end {
-			out[w.bill.SubscriptionID] = w.bill
+			out[w.bill.SubscriptionID] = append(out[w.bill.SubscriptionID], w.bill)
 		}
 	}
-	// Pass 2: early renewal paid <= today for the upcoming active cycle
+	// Pass 2: early renewal paid <= today for the upcoming active cycle (only if no Pass 1 bill)
+	hasDirect := make(map[string]bool, len(out))
+	for k := range out {
+		hasDirect[k] = true
+	}
 	for _, w := range windows {
-		if _, exists := out[w.bill.SubscriptionID]; exists {
+		if hasDirect[w.bill.SubscriptionID] {
 			continue
 		}
 		pd := strings.TrimSpace(w.bill.PaidDate)
@@ -201,19 +222,106 @@ func ResolveActiveBillsBySub(subs []db.Subscription, bills []db.Bill, now time.T
 			continue
 		}
 		sub, hasSub := subByID[w.bill.SubscriptionID]
-		if hasSub && sub.NextRenewalDate != "" && w.end == sub.NextRenewalDate {
-			out[w.bill.SubscriptionID] = w.bill
+		subNext := ""
+		if hasSub {
+			subNext = strings.TrimSpace(sub.NextRenewalDate)
+			if len(subNext) > 10 {
+				subNext = subNext[:10]
+			}
+		}
+		if subNext != "" && w.end == subNext {
+			out[w.bill.SubscriptionID] = append(out[w.bill.SubscriptionID], w.bill)
 			continue
 		}
 		if pdT, err := ParseDate(pd); err == nil {
 			if stT, err := ParseDate(w.start); err == nil {
 				if diffDays := stT.Sub(pdT).Hours() / 24; diffDays >= 0 && diffDays <= 45 {
-					out[w.bill.SubscriptionID] = w.bill
+					out[w.bill.SubscriptionID] = append(out[w.bill.SubscriptionID], w.bill)
 				}
 			}
 		}
 	}
 	return out
+}
+
+// PeriodMonths returns the effective amortization span in months between startStr and endStr.
+// It clamps durations shorter than one month to 1 so mid-cycle prorations are never scaled up.
+func PeriodMonths(startStr, endStr string) float64 {
+	st, err1 := ParseDate(startStr)
+	en, err2 := ParseDate(endStr)
+	if err1 != nil || err2 != nil || !en.After(st) {
+		return 1
+	}
+	if en.Day() == st.Day() {
+		m := (en.Year()-st.Year())*12 + int(en.Month()-st.Month())
+		if m >= 1 {
+			return float64(m)
+		}
+		return 1
+	}
+	if enNext := en.AddDate(0, 0, 1); enNext.Day() == st.Day() {
+		m := (enNext.Year()-st.Year())*12 + int(enNext.Month()-st.Month())
+		if m >= 1 {
+			return float64(m)
+		}
+	}
+	m := en.Sub(st).Hours() / 24.0 / 30.436875
+	if m < 1 {
+		return 1
+	}
+	rounded := math.Round(m)
+	if rounded >= 1 && math.Abs(m-rounded) <= 0.10 {
+		return rounded
+	}
+	return math.Round(m*100) / 100
+}
+
+// BillMonthlyAmortized returns the monthly amortized amount for a bill.
+// When both period_start and period_end are valid, it divides by PeriodMonths (>= 1).
+// Otherwise it falls back to the linked fixed subscription's billing cycle, or returns paidBase.
+func BillMonthlyAmortized(b db.Bill, sub *db.Subscription, paidBase float64) float64 {
+	if !isFinite(paidBase) {
+		return 0
+	}
+	ps := strings.TrimSpace(b.PeriodStart)
+	pe := strings.TrimSpace(b.PeriodEnd)
+	if ps != "" && pe != "" {
+		st, err1 := ParseDate(ps)
+		en, err2 := ParseDate(pe)
+		if err1 == nil && err2 == nil && en.After(st) {
+			return paidBase / PeriodMonths(ps, pe)
+		}
+	}
+	if sub != nil && isFinite(sub.Amount) && sub.Amount > 0 {
+		return MonthlyAmortized(paidBase, sub.BillingCycle, sub.CustomCycleMonths)
+	}
+	return paidBase
+}
+
+// IsOneOffBillActiveForDate reports whether an ad-hoc / floating bill applies to now's date.
+// Bills with an explicit valid period use inclusive end matching when end+1day shares start's
+// day-of-month (e.g. 2026-12-01..2026-12-31 is active on Dec 31), and exclusive [start, end)
+// otherwise (e.g. 2026-12-01..2027-01-01 is inactive on Jan 1). Bills without a valid period
+// apply strictly to paid_date's calendar month (YYYY-MM).
+func IsOneOffBillActiveForDate(b db.Bill, now time.Time) bool {
+	utc := now.UTC()
+	today := utc.Format("2006-01-02")
+	ps := strings.TrimSpace(b.PeriodStart)
+	pe := strings.TrimSpace(b.PeriodEnd)
+	if ps != "" && pe != "" {
+		st, err1 := ParseDate(ps)
+		en, err2 := ParseDate(pe)
+		if err1 == nil && err2 == nil && en.After(st) {
+			stStr := st.Format("2006-01-02")
+			enStr := en.Format("2006-01-02")
+			if en.AddDate(0, 0, 1).Day() == st.Day() {
+				return stStr <= today && today <= enStr
+			}
+			return stStr <= today && today < enStr
+		}
+	}
+	curMonth := utc.Format("2006-01")
+	return strings.HasPrefix(strings.TrimSpace(b.PaidDate), curMonth)
 }
 
 // IsSubPaidForDueDate reports whether a subscription already has a recorded bill paying for
@@ -287,6 +395,9 @@ func ParseDate(s string) (time.Time, error) {
 
 // MonthlyAmortized converts a periodic amount into a normalized monthly FOCUS cost.
 func MonthlyAmortized(amount float64, cycle string, customMonths int) float64 {
+	if !isFinite(amount) {
+		return 0
+	}
 	m := CycleMonths(cycle, customMonths)
 	if m <= 0 {
 		return amount

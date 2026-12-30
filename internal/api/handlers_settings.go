@@ -38,6 +38,7 @@ func (s *Server) handleGetGeneralSettings(w http.ResponseWriter, r *http.Request
 		"redtea_unit_price_cny":   round2(s.FX.RedTeaPriceCNY()),
 		"redtea_rate_to_usd":      round4(s.FX.EffectiveRateToUSD("RTB")),
 		"redtea_unit_price_base":  round4(s.FX.Convert(1, "RTB", displayCur)),
+		"redtea_unit_scale":       s.GetRedTeaUnitScale(ctx, uid),
 	})
 }
 
@@ -75,6 +76,7 @@ func (s *Server) handleUpdateGeneralSettings(w http.ResponseWriter, r *http.Requ
 		MonthlyBudget         *float64 `json:"monthly_budget"`
 		MonthlyBudgetCurrency string   `json:"monthly_budget_currency"`
 		RedTeaUnitPriceCNY    *float64 `json:"redtea_unit_price_cny"`
+		RedTeaUnitScale       string   `json:"redtea_unit_scale"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
 		writeJSONDecodeError(w, err)
@@ -106,6 +108,11 @@ func (s *Server) handleUpdateGeneralSettings(w http.ResponseWriter, r *http.Requ
 	budCur := strings.ToUpper(strings.TrimSpace(req.MonthlyBudgetCurrency))
 	if budCur != "" && !isValidCurrencyCode(budCur) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid monthly_budget_currency"})
+		return
+	}
+	rtbScale := strings.ToLower(strings.TrimSpace(req.RedTeaUnitScale))
+	if rtbScale != "" && rtbScale != "auto" && rtbScale != "bottle" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "redtea_unit_scale must be 'auto' or 'bottle'"})
 		return
 	}
 	if req.RedTeaUnitPriceCNY != nil {
@@ -156,6 +163,12 @@ func (s *Server) handleUpdateGeneralSettings(w http.ResponseWriter, r *http.Requ
 	if req.RedTeaUnitPriceCNY != nil && u.Role == "admin" {
 		if err := s.FX.SetRedTeaPriceCNY(ctx, *req.RedTeaUnitPriceCNY); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	if rtbScale != "" {
+		if err := s.Store.SetUserSetting(ctx, uid, "redtea_unit_scale", rtbScale, false); err != nil {
+			writeInternalError(w, "save redtea_unit_scale failed", err)
 			return
 		}
 	}

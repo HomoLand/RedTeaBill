@@ -1,6 +1,6 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react'
+import React, { useEffect, useState, useCallback, useRef, useSyncExternalStore } from 'react'
 import { Info, CheckCircle2, AlertTriangle, XCircle, X } from 'lucide-react'
-import { api } from './lib/api'
+import { api, getRedTeaUnitScale, setRedTeaUnitScale, subscribeRedTeaUnitScale } from './lib/api'
 import { createTranslator, getNextLang, type Lang } from './i18n'
 import { Layout, PageKey, SettingsSection, InfraSection, BrandLogo } from './components/Layout'
 import type { AppInfo } from './components/AppFooter'
@@ -42,6 +42,7 @@ interface AuthStatus {
   base_currency?: string
   display_currency?: string
   accounting_currency?: string
+  redtea_unit_scale?: 'auto' | 'bottle'
   ai?: AICapabilities
   app?: AppInfo
 }
@@ -90,6 +91,8 @@ export const App: React.FC = () => {
     return saved === 'en' ? 'en' : 'zh'
   })
   const { t } = createTranslator(lang)
+  // Subscribe so switching redtea_unit_scale immediately re-renders all child pages & charts
+  useSyncExternalStore(subscribeRedTeaUnitScale, getRedTeaUnitScale)
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem('rtb_theme')
     if (saved === 'light') return false
@@ -164,6 +167,9 @@ export const App: React.FC = () => {
   const loadAuth = useCallback(async () => {
     try {
       const res = await api<AuthStatus>('/api/v1/auth/status')
+      if (res?.redtea_unit_scale) {
+        setRedTeaUnitScale(res.redtea_unit_scale)
+      }
       setAuth(res)
     } catch {
       setAuth({ setup_required: false, authenticated: false })

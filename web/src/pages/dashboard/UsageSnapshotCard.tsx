@@ -57,6 +57,7 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
       return t('dashboard.usage.powerTitleStatic')
     }
     if (electricitySource === 'bill') return t('dashboard.usage.powerTitleBill')
+    if (electricitySource === 'bill_history') return t('dashboard.usage.powerTitleBillHistory')
     return t('dashboard.usage.powerTitleDefault')
   })()
 

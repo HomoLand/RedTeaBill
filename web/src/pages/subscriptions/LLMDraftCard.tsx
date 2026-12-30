@@ -16,6 +16,7 @@ import { FormField } from '../../components/PagePrimitives'
 import {
   BILL_CATEGORIES,
   CYCLES,
+  computeBillAmountsOnEdit,
   type LLMAction,
   type LLMDraftItem,
   type SubscriptionItem,
@@ -90,6 +91,19 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
       : cycleText
         ? `${primaryAmount} / ${cycleText}`
         : primaryAmount
+
+  const handleBillAmountChange = (field: 'list' | 'discount' | 'paid', val: string) => {
+    const res = computeBillAmountsOnEdit(field, val, {
+      list: draft.listAmount,
+      discount: draft.discountAmount,
+      paid: draft.paidAmount,
+    })
+    onChange({
+      listAmount: res.list,
+      discountAmount: res.discount,
+      paidAmount: res.paid,
+    })
+  }
 
   const availableActions: LLMAction[] = existingSubs.length > 0
     ? ['create_subscription', 'create_subscription_and_bill', 'add_bill', 'update_subscription']
@@ -581,7 +595,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                     className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.listAmount}
                     disabled={saving}
-                    onChange={(e) => onChange({ listAmount: e.target.value })}
+                    onChange={(e) => handleBillAmountChange('list', e.target.value)}
                   />
                 </FormField>
                 <FormField label={t('bills.modal.discount')}>
@@ -592,7 +606,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                     className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.discountAmount}
                     disabled={saving}
-                    onChange={(e) => onChange({ discountAmount: e.target.value })}
+                    onChange={(e) => handleBillAmountChange('discount', e.target.value)}
                   />
                 </FormField>
                 <FormField label={t('bills.modal.paidAmount')}>
@@ -603,7 +617,7 @@ export const LLMDraftCard: React.FC<LLMDraftCardProps> = ({
                     className="input !h-8 !min-h-0 !py-1 !px-2.5 text-xs tabular-nums"
                     value={draft.paidAmount}
                     disabled={saving}
-                    onChange={(e) => onChange({ paidAmount: e.target.value })}
+                    onChange={(e) => handleBillAmountChange('paid', e.target.value)}
                   />
                 </FormField>
                 <FormField label={t('bills.modal.paidDate')}>

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Shield, Sparkles, Coins, Cloud, Bell } from 'lucide-react'
-import { api } from '../lib/api'
+import { api, setRedTeaUnitScale } from '../lib/api'
 import { Lang, createTranslator } from '../i18n'
 import { FluentPivot, FluentInfoBar, type ToastFn } from '../components/FluentUI'
 import type { SettingsSection } from '../components/Layout'
@@ -72,6 +72,7 @@ export const SettingsPage: React.FC<{
     monthly_budget_currency: 'CNY',
     redtea_unit_price_cny: 4,
     redtea_rate_to_usd: 1.8125,
+    redtea_unit_scale: 'auto',
   })
   const [rates, setRates] = useState<FXRateItem[]>([])
   const [sources, setSources] = useState<AISourceOption[]>([])
@@ -157,6 +158,7 @@ export const SettingsPage: React.FC<{
       ])
       if (reqId !== reqIdRef.current) return
       setGeneral(g)
+      if (g?.redtea_unit_scale) setRedTeaUnitScale(g.redtea_unit_scale)
       setRates(r.items || [])
       setSources(s.items || [])
       setProviders(pv?.providers || [])

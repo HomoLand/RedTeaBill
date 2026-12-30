@@ -192,9 +192,11 @@ export function buildDraftItems(
     const paidAmt =
       rawPaid > 0
         ? rawPaid
-        : rawAmt > 0
-          ? rawAmt
-          : Math.max(0, round2(listAmt - rawDisc))
+        : rawDisc > 0 && listAmt > 0
+          ? Math.max(0, round2(listAmt - rawDisc))
+          : rawAmt > 0
+            ? rawAmt
+            : Math.max(0, round2(listAmt - rawDisc))
 
     const discAmt =
       rawDisc > 0 ? rawDisc : listAmt > paidAmt ? round2(listAmt - paidAmt) : 0
@@ -372,9 +374,11 @@ export function buildBillPayload(
         : paidRaw > 0
           ? paidRaw
           : numOrZero(draft.amount)
-  const paidAmt =
-    paidRaw > 0
-      ? paidRaw
+  const paidExplicit = String(draft.paidAmount ?? '').trim() !== ''
+  const paidAmt = paidExplicit
+    ? paidRaw
+    : discRaw > 0 && listAmt > 0
+      ? Math.max(0, round2(listAmt - discRaw))
       : numOrZero(draft.amount) > 0
         ? numOrZero(draft.amount)
         : Math.max(0, round2(listAmt - discRaw))

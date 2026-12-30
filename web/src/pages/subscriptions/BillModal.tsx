@@ -6,6 +6,7 @@ import { FluentSelect } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
 import {
   BILL_CATEGORIES,
+  computeBillAmountsOnEdit,
   formatRateInput,
   round2,
   roundRate,
@@ -100,49 +101,24 @@ export const BillModal: React.FC<BillModalProps> = ({
     )
   }
 
-  const handleListChange = (val: string) => {
-    const list = Number(val)
-    const disc = Number(form.discount_amount)
-    const nextPaid =
-      Number.isFinite(list) && list >= 0
-        ? Math.max(0, round2(list - (Number.isFinite(disc) && disc >= 0 ? disc : 0)))
-        : null
+  const handleAmountChange = (field: 'list' | 'discount' | 'paid', val: string) => {
+    const res = computeBillAmountsOnEdit(field, val, {
+      list: form.list_amount,
+      discount: form.discount_amount,
+      paid: form.paid_amount,
+    })
     onFormChange({
       ...form,
-      list_amount: val,
-      paid_amount: nextPaid !== null ? String(nextPaid) : form.paid_amount,
+      list_amount: res.list,
+      discount_amount: res.discount,
+      paid_amount: res.paid,
     })
-    if (nextPaid !== null) syncBaseFromPaid(nextPaid)
+    if (res.paidNum !== null) syncBaseFromPaid(res.paidNum)
   }
 
-  const handleDiscountChange = (val: string) => {
-    const list = Number(form.list_amount)
-    const disc = Number(val)
-    const nextPaid =
-      Number.isFinite(list) && list >= 0 && Number.isFinite(disc) && disc >= 0
-        ? Math.max(0, round2(list - disc))
-        : null
-    onFormChange({
-      ...form,
-      discount_amount: val,
-      paid_amount: nextPaid !== null ? String(nextPaid) : form.paid_amount,
-    })
-    if (nextPaid !== null) syncBaseFromPaid(nextPaid)
-  }
-
-  const handlePaidChange = (val: string) => {
-    const list = Number(form.list_amount)
-    const paid = Number(val)
-    onFormChange({
-      ...form,
-      paid_amount: val,
-      discount_amount:
-        Number.isFinite(list) && list >= 0 && Number.isFinite(paid) && paid >= 0
-          ? String(Math.max(0, round2(list - paid)))
-          : form.discount_amount,
-    })
-    if (Number.isFinite(paid) && paid >= 0) syncBaseFromPaid(paid)
-  }
+  const handleListChange = (val: string) => handleAmountChange('list', val)
+  const handleDiscountChange = (val: string) => handleAmountChange('discount', val)
+  const handlePaidChange = (val: string) => handleAmountChange('paid', val)
 
   const handleFxRateChange = (val: string) => {
     const rate = Number(val)

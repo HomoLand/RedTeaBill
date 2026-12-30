@@ -193,19 +193,23 @@ func (s *Server) callMCPTool(ctx context.Context, uid, name string, rawArgs json
 
 	switch name {
 	case "get_overview":
-		fixed, cloud, elec := s.computeBreakdownIn(ctx, uid, displayCur)
+		fixed, cloud, elec, oneOff := s.computeBreakdownIn(ctx, uid, displayCur)
 		budget := s.GetMonthlyBudget(ctx, uid)
 		est := s.ResolveElectricityEstimateIn(ctx, uid, displayCur)
+		elecAnnual := s.EstimateAnnualElectricityCostIn(ctx, uid, est, displayCur)
 		return map[string]any{
-			"display_currency":    displayCur,
-			"accounting_currency": acctCur,
-			"total_monthly":       round2(fixed + cloud + elec),
-			"fixed_monthly":       round2(fixed),
-			"cloud_mtd":           round2(cloud),
-			"electricity_30d":     round2(elec),
-			"electricity_kwh_30d": round2(est.KWh),
-			"electricity_source":  est.Source,
-			"monthly_budget":      round2(budget),
+			"display_currency":        displayCur,
+			"accounting_currency":     acctCur,
+			"total_monthly":           round2(fixed + cloud + elec + oneOff),
+			"fixed_monthly":           round2(fixed),
+			"one_off_monthly":         round2(oneOff),
+			"cloud_mtd":               round2(cloud),
+			"electricity_30d":         round2(elec),
+			"electricity_annual":      round2(elecAnnual),
+			"fixed_plus_power_annual": round2(fixed*12 + elecAnnual),
+			"electricity_kwh_30d":     round2(est.KWh),
+			"electricity_source":      est.Source,
+			"monthly_budget":          round2(budget),
 		}, nil
 
 	case "list_subscriptions":
@@ -315,7 +319,7 @@ func (s *Server) callMCPTool(ctx context.Context, uid, name string, rawArgs json
 		sourceNames := s.sourceNameMap(ctx, uid)
 		allBills, _ := s.Store.ListBills(ctx, uid, "")
 		subs, _ := s.Store.ListSubscriptions(ctx, uid)
-		activeBills := renewal.ResolveActiveBillsBySub(subs, allBills, now)
+		activeBills := renewal.ResolveActiveBillsListBySub(subs, allBills, now)
 		clouds, _, _ := s.buildInsightCloudItems(ctx, uid, displayCur, subs, activeBills, sourceNames)
 		ais := s.buildInsightAIItems(ctx, uid, displayCur, sourceNames)
 		elec, _ := s.buildInsightPowerSummary(ctx, uid, now, displayCur, allBills)

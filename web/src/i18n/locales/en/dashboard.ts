@@ -13,6 +13,8 @@ export const enDashboard: Record<keyof typeof zhDashboard, string> = {
   'dashboard.redTeaBottles': '≈ {count} black teas',
   'dashboard.budgetLeftRtb': 'Left {amount} · {cases} cases',
   'dashboard.budgetOverRtb': 'Over {amount} · {cases} cases',
+  'dashboard.budgetLeftRtbAuto': 'Left {amount} · {bottles} btl',
+  'dashboard.budgetOverRtbAuto': 'Over {amount} · {bottles} btl',
   'dashboard.budgetLeft': 'Left {amount} · ~{count} black teas',
   'dashboard.budgetOverAmount': 'Over {amount} (~{count} black teas)',
   'dashboard.kpiMonthlyTitle': 'Monthly Spend',
@@ -43,6 +45,7 @@ export const enDashboard: Record<keyof typeof zhDashboard, string> = {
   'dashboard.analytics.fixed': 'Fixed',
   'dashboard.analytics.cloud': 'Cloud MTD',
   'dashboard.analytics.power': 'Power',
+  'dashboard.analytics.oneOff': 'One-off & Floating',
   'dashboard.analytics.trendModeArea': 'Trend',
   'dashboard.analytics.trendModeStacked': 'Breakdown',
   'dashboard.analytics.monthlyTotal': 'Monthly Total',
@@ -56,6 +59,7 @@ export const enDashboard: Record<keyof typeof zhDashboard, string> = {
   'dashboard.usage.powerTitleCached': 'Cached reading · view power',
   'dashboard.usage.powerTitleStatic': 'Estimated from fallback watts',
   'dashboard.usage.powerTitleBill': 'From current-month power bills',
+  'dashboard.usage.powerTitleBillHistory': 'Estimated from recent power bill average',
   'dashboard.usage.powerTitleDefault': 'View homelab power usage',
   'dashboard.usage.title': 'Resource Usage',
   'dashboard.usage.urgent': '{count} Urgent',
@@ -205,6 +209,10 @@ export const enDashboard: Record<keyof typeof zhDashboard, string> = {
   'wrapped.exported': 'Exported Wrapped share card',
   'wrapped.exportFailed': 'Export failed',
   'wrapped.loadError': 'Failed to load Wrapped report',
+  'wrapped.highlightSpend': 'Period spend equals {rtb}',
+  'wrapped.highlightSavedPct': 'Saved {pct}% with promo discounts',
+  'wrapped.highlightPeakShare': 'Peak cashflow month: {month} ({pct}% of total)',
+  'wrapped.highlightPeak': 'Peak cashflow month: {month}',
 }
 
 export const enDashboardLists: Record<keyof typeof zhDashboardLists, readonly string[]> = {

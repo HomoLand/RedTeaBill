@@ -991,3 +991,67 @@ func TestEmailInboxesAndMessagesCRUD(t *testing.T) {
 		t.Fatalf("delete inbox failed: %v %v", deleted, err)
 	}
 }
+
+func TestV9OneOffAmountMigrationAndRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v8_to_v9.db")
+	sqldb, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	raw := &DB{SQL: sqldb, Driver: "sqlite"}
+	if _, err := raw.Exec(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	for _, m := range migrations {
+		if m.version >= 9 {
+			continue
+		}
+		if m.driver != "" && m.driver != "sqlite" {
+			continue
+		}
+		for _, stmt := range m.statements {
+			if _, err := raw.Exec(ctx, stmt); err != nil {
+				t.Fatalf("apply v%d: %v", m.version, err)
+			}
+		}
+		if _, err := raw.Exec(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, '2026-12-01T00:00:00Z')`, m.version); err != nil {
+			t.Fatalf("record v%d: %v", m.version, err)
+		}
+	}
+	if _, err := raw.Exec(ctx, `INSERT INTO monthly_spend_history (user_id, month, currency, fixed_amount, cloud_amount, electricity_amount, total_amount, updated_at)
+		VALUES ('u1', '2026-11', 'CNY', 100, 20, 30, 150, '2026-11-30T00:00:00Z')`); err != nil {
+		t.Fatalf("seed v8 monthly_spend_history: %v", err)
+	}
+	_ = raw.Close()
+
+	// Upgrade v8 -> v9
+	d, err := Open(ctx, "sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("upgrade v8 -> v9: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	hist, err := d.ListMonthlySpendHistory(ctx, "u1", 12)
+	if err != nil || len(hist) != 1 || hist[0].OneOffAmount != 0 || hist[0].TotalAmount != 150 {
+		t.Fatalf("expected existing row backfilled with one_off_amount=0, got %+v err=%v", hist, err)
+	}
+
+	// Upsert & conflict update round-trip
+	if err := d.UpsertMonthlySpend(ctx, &MonthlySpendHistory{
+		UserID: "u1", Month: "2026-12", Currency: "CNY",
+		FixedAmount: 120, CloudAmount: 10, ElectricityAmount: 40, OneOffAmount: 55.5, TotalAmount: 225.5,
+	}); err != nil {
+		t.Fatalf("upsert one_off_amount: %v", err)
+	}
+	if err := d.UpsertMonthlySpend(ctx, &MonthlySpendHistory{
+		UserID: "u1", Month: "2026-12", Currency: "CNY",
+		FixedAmount: 120, CloudAmount: 10, ElectricityAmount: 40, OneOffAmount: 72.25, TotalAmount: 242.25,
+	}); err != nil {
+		t.Fatalf("update one_off_amount on conflict: %v", err)
+	}
+	hist2, err := d.ListMonthlySpendHistory(ctx, "u1", 12)
+	if err != nil || len(hist2) != 2 || hist2[1].OneOffAmount != 72.25 || hist2[1].TotalAmount != 242.25 {
+		t.Fatalf("unexpected round-trip history: %+v err=%v", hist2, err)
+	}
+}

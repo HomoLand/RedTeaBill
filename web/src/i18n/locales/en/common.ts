@@ -100,6 +100,13 @@ export const enCommon: Record<keyof typeof zhCommon, string> = {
 
   // Currency
   'currency.rtbUnit': 'RTB',
+  'currency.rtbCaseUnit': 'cases',
+  'currency.rtbTruckUnit': 'trucks',
+  'currency.rtbContainerUnit': 'containers',
+  'currency.rtbBottleShort': 'btl',
+  'currency.rtbCaseShort': 'cs',
+  'currency.rtbTruckShort': 'trk',
+  'currency.rtbContainerShort': 'cnt',
   'currency.rtbOption': 'RTB · RedTea',
 
   // Vendors

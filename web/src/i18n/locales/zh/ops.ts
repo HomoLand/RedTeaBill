@@ -191,6 +191,10 @@ export const zhOps = {
   'settings.general.rtbConvText':
     '1 瓶红茶 = ¥{price} CNY · 1 USD ≈ {rate} 瓶红茶',
   'settings.general.rtbAdminOnlyHint': '全局单价仅管理员可改。',
+  'settings.general.rtbScaleLabel': '红茶进制',
+  'settings.general.rtbScaleHint': '24 瓶 = 1 箱 · 100 箱 = 1 车 · 20 车 = 1 柜',
+  'settings.general.rtbScaleAuto': '自动进位（瓶 → 箱 → 车 → 柜）',
+  'settings.general.rtbScaleBottle': '纯瓶数',
 
   // FXTab
   'settings.fx.synced': '汇率已更新',

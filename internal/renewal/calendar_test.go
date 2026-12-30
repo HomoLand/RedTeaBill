@@ -400,3 +400,101 @@ func TestBuildCashflowForecast(t *testing.T) {
 		t.Fatalf("expected 1 expiring credit c1, got %+v", fc.ExpiringCredits)
 	}
 }
+
+func TestPeriodMonthsMultiBillAndOneOffActivity(t *testing.T) {
+	// PeriodMonths: exclusive, inclusive, short proration clamped to 1, 36-month SSL
+	cases := []struct {
+		start, end string
+		want       float64
+	}{
+		{"2026-12-01", "2027-01-01", 1},
+		{"2026-12-01", "2026-12-31", 1},
+		{"2026-12-15", "2027-01-01", 1}, // 17-day proration must NOT scale up
+		{"2026-12-01", "2027-12-01", 12},
+		{"2026-12-01", "2029-12-01", 36},
+		{"2026-12-01", "2029-11-30", 36}, // inclusive 3-year window
+		{"bad", "2026-12-01", 1},
+		{"2026-12-10", "2026-12-01", 1},
+	}
+	for _, tc := range cases {
+		if got := PeriodMonths(tc.start, tc.end); math.Abs(got-tc.want) > 1e-6 {
+			t.Errorf("PeriodMonths(%q, %q) = %.4f, want %.4f", tc.start, tc.end, got, tc.want)
+		}
+	}
+
+	// ResolveActiveBillsListBySub: sums multiple bills covering today; excludes early renewal when active bill exists
+	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	subs := []db.Subscription{
+		{ID: "s-upgrade", BillingCycle: "monthly", Amount: 200, NextRenewalDate: "2027-01-01"},
+		{ID: "s-free", BillingCycle: "monthly", Amount: 20, NextRenewalDate: "2027-01-01"},
+		{ID: "s-early", BillingCycle: "monthly", Amount: 30, NextRenewalDate: "2027-02-01"},
+	}
+	bills := []db.Bill{
+		{ID: "b-init", SubscriptionID: "s-upgrade", PaidDate: "2026-12-01", PeriodStart: "2026-12-01", PeriodEnd: "2027-01-01", PaidAmount: 20},
+		{ID: "b-pro", SubscriptionID: "s-upgrade", PaidDate: "2026-12-15", PeriodStart: "2026-12-15", PeriodEnd: "2027-01-01", PaidAmount: 100},
+		{ID: "b-next", SubscriptionID: "s-upgrade", PaidDate: "2026-12-20", PeriodStart: "2027-01-01", PeriodEnd: "2027-02-01", PaidAmount: 200},
+		{ID: "b-zero", SubscriptionID: "s-free", PaidDate: "2026-12-01", PeriodStart: "2026-12-01", PeriodEnd: "2027-01-01", PaidAmount: 0, ListAmount: 20, DiscountAmount: 20},
+		{ID: "b-early", SubscriptionID: "s-early", PaidDate: "2026-12-20", PeriodStart: "2027-01-01", PeriodEnd: "2027-02-01", PaidAmount: 25},
+	}
+	grouped := ResolveActiveBillsListBySub(subs, bills, now)
+	if len(grouped["s-upgrade"]) != 2 {
+		t.Fatalf("expected 2 active bills for s-upgrade (excluding early renewal), got %+v", grouped["s-upgrade"])
+	}
+	var sum float64
+	for _, b := range grouped["s-upgrade"] {
+		sum += BillMonthlyAmortized(b, &subs[0], b.PaidAmount)
+	}
+	if math.Abs(sum-120) > 1e-6 {
+		t.Fatalf("expected s-upgrade monthly sum 120, got %.2f", sum)
+	}
+	if len(grouped["s-free"]) != 1 || grouped["s-free"][0].PaidAmount != 0 {
+		t.Fatalf("expected 1 zero-paid bill for s-free, got %+v", grouped["s-free"])
+	}
+	if len(grouped["s-early"]) != 1 || grouped["s-early"][0].ID != "b-early" {
+		t.Fatalf("expected early renewal b-early when no Pass 1 bill exists, got %+v", grouped["s-early"])
+	}
+
+	// IsOneOffBillActiveForDate
+	bBlankCur := db.Bill{PaidDate: "2026-12-05"}
+	bBlankPrev := db.Bill{PaidDate: "2026-11-29"}
+	bPeriodActive := db.Bill{PaidDate: "2026-01-01", PeriodStart: "2026-01-01", PeriodEnd: "2029-01-01"}
+	bPeriodExpired := db.Bill{PaidDate: "2026-12-01", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-15"}
+	if !IsOneOffBillActiveForDate(bBlankCur, now) {
+		t.Fatalf("expected blank-period Dec bill active in Dec")
+	}
+	if IsOneOffBillActiveForDate(bBlankPrev, now) {
+		t.Fatalf("expected blank-period Nov bill inactive in Dec")
+	}
+	if !IsOneOffBillActiveForDate(bPeriodActive, now) {
+		t.Fatalf("expected 3-year period bill active in Dec 2026")
+	}
+	if IsOneOffBillActiveForDate(bPeriodExpired, now) {
+		t.Fatalf("expected expired period bill inactive on Dec 20")
+	}
+	if got := BillMonthlyAmortized(bPeriodActive, nil, 360); math.Abs(got-10) > 1e-6 {
+		t.Fatalf("expected 360 over 36m = 10/mo, got %.4f", got)
+	}
+	// Inclusive end-date active on last day; exclusive end-date inactive on boundary day
+	bInclusive := db.Bill{PaidDate: "2026-12-01", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31"}
+	bExclusive := db.Bill{PaidDate: "2026-12-01", PeriodStart: "2026-12-01", PeriodEnd: "2027-01-01"}
+	if !IsOneOffBillActiveForDate(bInclusive, time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)) {
+		t.Fatalf("expected inclusive 2026-12-01..2026-12-31 active on Dec 31")
+	}
+	if IsOneOffBillActiveForDate(bExclusive, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("expected exclusive 2026-12-01..2027-01-01 inactive on Jan 1")
+	}
+	// Leap-year Feb inclusive active on Feb 29
+	bLeap := db.Bill{PaidDate: "2024-02-01", PeriodStart: "2024-02-01", PeriodEnd: "2024-02-29"}
+	if !IsOneOffBillActiveForDate(bLeap, time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("expected leap-year inclusive Feb bill active on Feb 29")
+	}
+	// Inverted period falls back to paid_date month and is excluded from ResolveActiveBillsListBySub Pass 2
+	bInv := db.Bill{ID: "b-inv", SubscriptionID: "s-early", PaidDate: "2026-12-01", PeriodStart: "2027-02-01", PeriodEnd: "2027-01-01", PaidAmount: 99}
+	if got := ResolveActiveBillsListBySub(subs, []db.Bill{bInv}, now); len(got["s-early"]) != 0 {
+		t.Fatalf("expected inverted period excluded from active bills, got %+v", got["s-early"])
+	}
+	// NaN/Inf guards
+	if BillMonthlyAmortized(bBlankCur, nil, math.NaN()) != 0 || MonthlyAmortized(math.Inf(1), "monthly", 1) != 0 {
+		t.Fatalf("expected non-finite amortization to return 0")
+	}
+}

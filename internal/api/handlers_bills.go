@@ -62,13 +62,21 @@ func (s *Server) handleListBills(w http.ResponseWriter, r *http.Request) {
 	monthPendingEstimate := 0.0
 	if subs, err := s.Store.ListSubscriptions(ctx, uid); err == nil {
 		for _, sub := range subs {
-			if sub.Status != "active" || !strings.HasPrefix(sub.NextRenewalDate, curMonth) {
+			if subFilter != "" && sub.ID != subFilter {
+				continue
+			}
+			if sub.Status != "active" || sub.Amount <= 0 || !strings.HasPrefix(sub.NextRenewalDate, curMonth) {
 				continue
 			}
 			if renewal.IsSubPaidForDueDate(sub.ID, sub.NextRenewalDate, raw) {
 				continue
 			}
 			monthPendingEstimate += s.FX.Convert(sub.Amount, sub.Currency, baseCur)
+		}
+	}
+	if subFilter == "" && !hasCurrentMonthElectricityBill(raw, curMonth) {
+		if elecEst := s.ResolveElectricityEstimateIn(ctx, uid, baseCur); elecEst.Cost > 0 {
+			monthPendingEstimate += elecEst.Cost
 		}
 	}
 
@@ -155,11 +163,15 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(b.PaidDate) == "" {
 		b.PaidDate = time.Now().UTC().Format("2006-01-02")
 	}
-	if linkedSub != nil && strings.TrimSpace(b.PeriodStart) == "" && strings.TrimSpace(b.PeriodEnd) == "" {
+	if linkedSub != nil && linkedSub.Amount > 0 && strings.TrimSpace(b.PeriodStart) == "" && strings.TrimSpace(b.PeriodEnd) == "" {
 		if adv, err := renewal.AdvanceDateString(b.PaidDate, linkedSub.BillingCycle, linkedSub.CustomCycleMonths); err == nil {
 			b.PeriodStart = b.PaidDate
 			b.PeriodEnd = adv
 		}
+	}
+	if !validateBillPeriodRange(b.PeriodStart, b.PeriodEnd) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "period_end must be on or after period_start"})
+		return
 	}
 	normalizeBillAmounts(&b)
 	if math.IsNaN(b.UsageKWh) || math.IsInf(b.UsageKWh, 0) {
@@ -178,9 +190,7 @@ func (s *Server) handleCreateBill(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "create bill failed", err)
 		return
 	}
-	if strings.EqualFold(b.Category, "electricity") || b.SubscriptionID != "" {
-		s.RollupCurrentMonth(ctx, uid)
-	}
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusCreated, b)
 }
 
@@ -243,6 +253,10 @@ func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(b.Title) == "" {
 		b.Title = existing.Title
 	}
+	if !validateBillPeriodRange(b.PeriodStart, b.PeriodEnd) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "period_end must be on or after period_start"})
+		return
+	}
 	normalizeBillAmounts(&b)
 	if math.IsNaN(b.UsageKWh) || math.IsInf(b.UsageKWh, 0) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "usage_kwh must be a finite number"})
@@ -260,9 +274,7 @@ func (s *Server) handleUpdateBill(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "update bill failed", err)
 		return
 	}
-	if strings.EqualFold(existing.Category, "electricity") || strings.EqualFold(b.Category, "electricity") || existing.SubscriptionID != "" || b.SubscriptionID != "" {
-		s.RollupCurrentMonth(ctx, uid)
-	}
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusOK, b)
 }
 
@@ -295,8 +307,6 @@ func (s *Server) handleDeleteBill(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "delete bill failed", err)
 		return
 	}
-	if strings.EqualFold(existing.Category, "electricity") || existing.SubscriptionID != "" {
-		s.RollupCurrentMonth(ctx, uid)
-	}
+	s.RollupCurrentMonth(ctx, uid)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

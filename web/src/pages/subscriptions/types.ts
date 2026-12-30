@@ -324,6 +324,47 @@ export function round2(v: number): number {
   return Math.round(v * 100) / 100
 }
 
+export function computeBillAmountsOnEdit(
+  field: 'list' | 'discount' | 'paid',
+  val: string,
+  cur: { list: string; discount: string; paid: string },
+): { list: string; discount: string; paid: string; paidNum: number | null } {
+  const next = { ...cur, [field]: val }
+  const parseNonNeg = (s: string): number | null => {
+    if (s.trim() === '') return null
+    const n = Number(s)
+    return Number.isFinite(n) && n >= 0 ? n : null
+  }
+
+  if (field === 'list') {
+    const list = parseNonNeg(val)
+    if (list !== null) {
+      const disc = parseNonNeg(cur.discount) ?? 0
+      const paid = Math.max(0, round2(list - disc))
+      return { ...next, paid: String(paid), paidNum: paid }
+    }
+    return { ...next, paidNum: null }
+  }
+
+  if (field === 'discount') {
+    const list = parseNonNeg(cur.list)
+    const disc = val.trim() === '' ? 0 : parseNonNeg(val)
+    if (list !== null && list > 0 && disc !== null) {
+      const paid = Math.max(0, round2(list - disc))
+      return { ...next, paid: String(paid), paidNum: paid }
+    }
+    return { ...next, paidNum: null }
+  }
+
+  const paid = parseNonNeg(val)
+  const list = parseNonNeg(cur.list)
+  if (paid !== null && list !== null && list > 0) {
+    const disc = Math.max(0, round2(list - paid))
+    return { ...next, discount: String(disc), paidNum: paid }
+  }
+  return { ...next, paidNum: paid }
+}
+
 export function roundRate(v: number): number {
   if (!Number.isFinite(v) || v === 0) return 0
   if (Math.abs(v) < 0.001) return Math.round(v * 1e8) / 1e8

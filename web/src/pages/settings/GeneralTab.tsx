@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { Coins } from 'lucide-react'
 import { FluentSelect } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
-import { api, fmtMoney } from '../../lib/api'
+import { api, fmtMoney, fmtRedTeaCompound, setRedTeaUnitScale } from '../../lib/api'
 import { getCurrencyOptions } from '../../lib/currencies'
 import { Lang, createTranslator } from '../../i18n'
 import { computeLiveRate } from '../subscriptions/types'
@@ -35,7 +35,13 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   const budgetAmt = Number(general.monthly_budget) || 0
 
   const budgetConvertedPreview = (() => {
-    if (budgetAmt <= 0 || budgetCur === displayCur) return ''
+    if (budgetAmt <= 0) return ''
+    if (budgetCur === displayCur) {
+      if (displayCur === 'RTB' && general.redtea_unit_scale !== 'bottle' && Math.abs(budgetAmt) >= 24) {
+        return `≈ ${fmtRedTeaCompound(budgetAmt, lang)}`
+      }
+      return ''
+    }
     const rate = computeLiveRate(rates, budgetCur, displayCur)
     if (rate <= 0) return ''
     return `≈ ${fmtMoney(budgetAmt * rate, displayCur, lang)}`
@@ -49,15 +55,19 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         accounting_currency: accountingCur,
         monthly_budget: budgetAmt,
         monthly_budget_currency: budgetCur,
+        redtea_unit_scale: general.redtea_unit_scale === 'bottle' ? 'bottle' : 'auto',
       }
       if (isAdmin) {
         const rtPrice = Number(general.redtea_unit_price_cny)
         payload.redtea_unit_price_cny = rtPrice > 0 ? rtPrice : 4
       }
-      await api('/api/v1/settings/general', {
+      const res = await api<GeneralSettings>('/api/v1/settings/general', {
         method: 'PUT',
         body: JSON.stringify(payload),
       })
+      if (res?.redtea_unit_scale) {
+        setRedTeaUnitScale(res.redtea_unit_scale)
+      }
       notify(t('settings.general.saved'), 'success')
       await onSaved()
     } catch (e: any) {
@@ -139,6 +149,28 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             })}
           </div>
         </FormField>
+
+        {displayCur === 'RTB' && (
+          <FormField
+            className="sm:col-span-2"
+            label={t('settings.general.rtbScaleLabel')}
+            hint={t('settings.general.rtbScaleHint')}
+          >
+            <FluentSelect
+              value={general.redtea_unit_scale === 'bottle' ? 'bottle' : 'auto'}
+              onChange={(val) =>
+                setGeneral({
+                  ...general,
+                  redtea_unit_scale: val === 'bottle' ? 'bottle' : 'auto',
+                })
+              }
+              options={[
+                { value: 'auto', label: t('settings.general.rtbScaleAuto') },
+                { value: 'bottle', label: t('settings.general.rtbScaleBottle') },
+              ]}
+            />
+          </FormField>
+        )}
       </div>
 
       <div className="pt-3.5 border-t border-[var(--border)] flex justify-end">

@@ -34,9 +34,11 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var userOut any
 	var aiCaps map[string]bool
+	rtbScale := "auto"
 	if user != nil {
 		baseCur = s.GetDisplayCurrency(ctx, user.ID)
 		acctCur = s.GetAccountingCurrency(ctx, user.ID)
+		rtbScale = s.GetRedTeaUnitScale(ctx, user.ID)
 		userOut = toUserView(*user)
 		cfg := s.GetLLMConfig(ctx, user.ID)
 		ready := cfg.IsReady()
@@ -64,6 +66,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"base_currency":       baseCur,
 		"display_currency":    baseCur,
 		"accounting_currency": acctCur,
+		"redtea_unit_scale":   rtbScale,
 		"app":                 buildinfo.Current(),
 	}
 	if aiCaps != nil {
