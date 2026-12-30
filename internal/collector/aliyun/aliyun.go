@@ -41,7 +41,7 @@ func (c *Collector) Meta() collector.ProviderMeta {
 	return collector.ProviderMeta{
 		Provider:      "aliyun",
 		DisplayName:   "Alibaba Cloud",
-		DisplayNameZh: "阿里云 (Alibaba Cloud)",
+		DisplayNameZh: "阿里云",
 		Category:      "cloud",
 		Description:   "Balance, vouchers & spend · SWAS/ECS traffic, domains & instances",
 		DescZh:        "余额、代金券与月账单 · 支持轻量/ECS 流量、域名与实例同步",

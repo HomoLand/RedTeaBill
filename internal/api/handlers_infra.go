@@ -307,12 +307,8 @@ func (s *Server) handleInfrastructureOverview(w http.ResponseWriter, r *http.Req
 	cloudSnaps, _ := s.Store.ListLatestCloudSnapshots(ctx, uid)
 	doms, _ := s.Store.ListDomainRecords(ctx, uid)
 	aiSnaps, _ := s.Store.ListLatestAICreditSnapshots(ctx, uid)
+	s.enrichCloudSnapshots(ctx, uid, cloudSnaps)
 	sourceNames := s.sourceNameMap(ctx, uid)
-	for i := range cloudSnaps {
-		if nm := sourceNames[cloudSnaps[i].SourceID]; nm != "" {
-			cloudSnaps[i].AccountName = nm
-		}
-	}
 	for i := range aiSnaps {
 		if nm := sourceNames[aiSnaps[i].SourceID]; nm != "" {
 			aiSnaps[i].AccountName = nm

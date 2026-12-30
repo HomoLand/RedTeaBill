@@ -43,7 +43,7 @@ func (c *Collector) Meta() collector.ProviderMeta {
 	return collector.ProviderMeta{
 		Provider:      "ctyun",
 		DisplayName:   "CTYun",
-		DisplayNameZh: "天翼云 (CTYun)",
+		DisplayNameZh: "天翼云",
 		Category:      "cloud",
 		Description:   "Monthly spend, coupons & service breakdown · Optional ECS expiry sync",
 		DescZh:        "月度账单、代金券抵扣与分服务明细 · 可选同步云主机到期",

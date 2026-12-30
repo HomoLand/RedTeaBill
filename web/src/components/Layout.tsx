@@ -417,7 +417,7 @@ export const Layout: React.FC<LayoutProps> = ({
                     backgroundColor: 'var(--surface-dialog)',
                     boxShadow: 'var(--shadow-16)',
                   }}
-                  className="absolute right-0 top-10 w-48 rounded-xl border border-[var(--border)] p-2 space-y-1.5 z-50 backdrop-blur-2xl"
+                  className="absolute right-0 top-10 w-60 rounded-xl border border-[var(--border)] p-2 space-y-1.5 z-50 backdrop-blur-2xl"
                 >
                   <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border)]">
                     <span className="text-xs font-medium text-[var(--text)] truncate">
@@ -438,6 +438,12 @@ export const Layout: React.FC<LayoutProps> = ({
                     <LogOut className="w-3.5 h-3.5 shrink-0" />
                     <span>{t('logout')}</span>
                   </button>
+                  <AppFooter
+                    lang={lang}
+                    appInfo={appInfo}
+                    variant="menu"
+                    onLinkClick={() => setAccountOpen(false)}
+                  />
                 </div>
               )}
             </div>
@@ -445,9 +451,16 @@ export const Layout: React.FC<LayoutProps> = ({
         </header>
 
         <main className="flex-1 overflow-y-auto overflow-x-hidden main-scroll px-2.5 py-2.5 sm:px-4 sm:py-4 lg:px-6 lg:py-5">
-          <div className="max-w-7xl mx-auto min-h-full flex flex-col min-w-0">
+          <div className="max-w-7xl mx-auto md:min-h-full flex flex-col min-w-0">
             <div className="flex-1 space-y-3.5 sm:space-y-4 min-w-0">{children}</div>
-            <AppFooter lang={lang} appInfo={appInfo} />
+            <div className="hidden md:block">
+              <AppFooter lang={lang} appInfo={appInfo} />
+            </div>
+            {page === 'settings' && (
+              <div className="md:hidden">
+                <AppFooter lang={lang} appInfo={appInfo} variant="mobile-settings" />
+              </div>
+            )}
           </div>
         </main>
 

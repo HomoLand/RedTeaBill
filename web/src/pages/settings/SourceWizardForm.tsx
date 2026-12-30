@@ -18,7 +18,11 @@ import {
 } from '../../components/FluentUI'
 import { FormField } from '../../components/PagePrimitives'
 import { api } from '../../lib/api'
-import { isMultiVendorPanel, type ProviderMetaInfo } from '../../lib/providers'
+import {
+  formatProviderBadge,
+  isMultiVendorPanel,
+  type ProviderMetaInfo,
+} from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 
 export interface SourceWizardFormProps {
@@ -395,7 +399,7 @@ export const SourceWizardForm: React.FC<SourceWizardFormProps> = ({
     <form id="source-wizard-form" onSubmit={onSubmit} className="space-y-4">
       <FluentInfoBar
         intent="info"
-        title={isZh ? provider.display_name_zh || provider.display_name : provider.display_name}
+        title={formatProviderBadge(provider.provider, lang, providerMap, cfgValues.site)}
         message={isZh ? provider.description_zh || provider.description : provider.description}
       />
 

@@ -31,8 +31,8 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Provider:    "azure",
 		DisplayName: "Azure",
 		Category:    "cloud",
-		Description: "Free Cost Management monthly spend & service breakdown",
-		DescZh:      "免费 Cost Management 月度账单与分服务明细",
+		Description: "Free Cost Management monthly spend · Global & China (21Vianet)",
+		DescZh:      "免费 Cost Management 月度账单 · 支持国际站与中国区（世纪互联）",
 		Capabilities: collector.ProviderCapabilities{
 			HasBalance: false,
 		},
@@ -41,6 +41,10 @@ func (c *Collector) Meta() collector.ProviderMeta {
 			{Key: "subscription_id", Label: "Subscription ID", LabelZh: "订阅 ID (Subscription ID)", Type: "text", Required: true, Section: "auth"},
 			{Key: "client_id", Label: "Client ID", LabelZh: "应用客户端 ID (Client ID)", Type: "text", Required: true, Section: "auth"},
 			{Key: "client_secret", Label: "Client Secret", LabelZh: "客户端密钥 (Client Secret)", Type: "password", Required: true, Secret: true, Section: "auth"},
+			{Key: "site", Label: "Site", LabelZh: "站点", Type: "select", Default: "global", Section: "auth", FullWidth: true, Options: []collector.Option{
+				{Value: "global", Label: "Global (USD)", LabelZh: "国际站 (USD)"},
+				{Value: "cn", Label: "China · 21Vianet (CNY)", LabelZh: "中国区 · 世纪互联 (CNY)"},
+			}},
 		},
 	}
 }
@@ -54,16 +58,34 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		return nil, fmt.Errorf("azure tenant_id, subscription_id, client_id, and client_secret are required")
 	}
 
+	site := strings.ToLower(collector.CfgString(cfg, "site", "global"))
+	if site != "cn" {
+		site = "global"
+	}
+	isCN := site == "cn"
+
 	loginBase := c.LoginBaseURL
 	if loginBase == "" {
-		loginBase = "https://login.microsoftonline.com"
+		if isCN {
+			loginBase = "https://login.partner.microsoftonline.cn"
+		} else {
+			loginBase = "https://login.microsoftonline.com"
+		}
 	}
 	armBase := c.ARMBaseURL
 	if armBase == "" {
-		armBase = "https://management.azure.com"
+		if isCN {
+			armBase = "https://management.chinacloudapi.cn"
+		} else {
+			armBase = "https://management.azure.com"
+		}
+	}
+	scope := "https://management.azure.com/.default"
+	if isCN {
+		scope = "https://management.chinacloudapi.cn/.default"
 	}
 
-	token, err := c.fetchToken(ctx, strings.TrimRight(loginBase, "/"), tenantID, clientID, clientSecret)
+	token, err := c.fetchToken(ctx, strings.TrimRight(loginBase, "/"), tenantID, clientID, clientSecret, scope)
 	if err != nil {
 		return nil, fmt.Errorf("azure oauth2 token: %w", err)
 	}
@@ -127,6 +149,9 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 
 	var total float64
 	currency := "USD"
+	if isCN {
+		currency = "CNY"
+	}
 	var services []db.CloudServiceCost
 	for _, row := range parsed.Properties.Rows {
 		if len(row) <= costIdx {
@@ -153,21 +178,22 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 
 	return &collector.CollectResult{
 		Category: "cloud",
-		Summary:  fmt.Sprintf("Azure MTD %.2f %s (%d services)", total, currency, len(services)),
+		Summary:  fmt.Sprintf("Azure (%s) MTD %.2f %s (%d services)", site, total, currency, len(services)),
 		Cloud: &collector.CloudResult{
 			MTDSpend: total,
 			Currency: currency,
 			Services: services,
+			Extra:    map[string]any{"site": site},
 		},
 	}, nil
 }
 
-func (c *Collector) fetchToken(ctx context.Context, base, tenant, clientID, clientSecret string) (string, error) {
+func (c *Collector) fetchToken(ctx context.Context, base, tenant, clientID, clientSecret, scope string) (string, error) {
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
 	form.Set("client_id", clientID)
 	form.Set("client_secret", clientSecret)
-	form.Set("scope", "https://management.azure.com/.default")
+	form.Set("scope", scope)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/%s/oauth2/v2.0/token", base, url.PathEscape(tenant)), strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err

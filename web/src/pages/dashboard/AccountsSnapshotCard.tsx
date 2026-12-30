@@ -1,89 +1,176 @@
 import React, { useState } from 'react'
-import { Cloud, Cpu, Globe, ChevronRight } from 'lucide-react'
+import { Cloud, Cpu, Globe } from 'lucide-react'
 import { fmtMoney, fmtDateTime, safeJsonParse } from '../../lib/api'
-import { formatProviderBadge, isPostPaidCloud } from '../../lib/providers'
+import {
+  extractSourceSite,
+  formatProviderBadge,
+  formatVendor,
+  isPostPaidCloud,
+} from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { PageKey, SettingsSection, InfraSection } from '../../components/Layout'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
-import { SegmentedControl } from '../../components/PagePrimitives'
+import { SegmentedControl, type SegmentedControlItem } from '../../components/PagePrimitives'
 
 interface AccountsSnapshotCardProps {
   lang: Lang
   cloudAccounts: any[]
   aiAccounts: any[]
-  domainsCount: number
-  expiringDomainsCount?: number
+  domains: any[]
   onNavigate: (p: PageKey, subTab?: SettingsSection | InfraSection) => void
 }
+
+type FilterKey = 'all' | 'cloud' | 'ai' | 'domains'
+type UnifiedItem = { kind: 'cloud' | 'ai' | 'domain'; key: string; raw: any }
 
 export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
   lang,
   cloudAccounts,
   aiAccounts,
-  domainsCount,
-  expiringDomainsCount = 0,
+  domains,
   onNavigate,
 }) => {
   const { t } = createTranslator(lang)
-  const [accountFilter, setAccountFilter] = useState<'all' | 'cloud' | 'ai'>('all')
+  const [accountFilter, setAccountFilter] = useState<FilterKey>('all')
 
-  const totalAccounts = cloudAccounts.length + aiAccounts.length
-  const cloudWrapped = cloudAccounts.map((acc: any, idx: number) => ({
-    kind: 'cloud' as const,
+  const totalCount = cloudAccounts.length + aiAccounts.length + domains.length
+  const cloudWrapped: UnifiedItem[] = cloudAccounts.map((acc: any, idx: number) => ({
+    kind: 'cloud',
     key: `cloud-${acc.id || acc.source_id || idx}-${acc.account_name}`,
     raw: acc,
   }))
-  const aiWrapped = aiAccounts.map((acc: any, idx: number) => ({
-    kind: 'ai' as const,
+  const aiWrapped: UnifiedItem[] = aiAccounts.map((acc: any, idx: number) => ({
+    kind: 'ai',
     key: `ai-${acc.id || acc.source_id || idx}-${acc.account_name}`,
     raw: acc,
   }))
+  const domainWrapped: UnifiedItem[] = domains.map((d: any, idx: number) => ({
+    kind: 'domain',
+    key: `domain-${d.id || d.domain || idx}`,
+    raw: d,
+  }))
+
+  const expiringDomains = domainWrapped.filter(
+    (item) => item.raw?.days_until != null && Number(item.raw.days_until) <= 30,
+  )
+  const urgentDomains = domainWrapped.filter(
+    (item) => item.raw?.days_until != null && Number(item.raw.days_until) <= 7,
+  )
 
   const filteredTotal =
     accountFilter === 'cloud'
       ? cloudWrapped.length
       : accountFilter === 'ai'
         ? aiWrapped.length
-        : totalAccounts
+        : accountFilter === 'domains'
+          ? domainWrapped.length
+          : totalCount
 
-  const unifiedAccounts: Array<{ kind: 'cloud' | 'ai'; key: string; raw: any }> = (() => {
+  const unifiedItems: UnifiedItem[] = (() => {
     if (accountFilter === 'cloud') return cloudWrapped.slice(0, 4)
     if (accountFilter === 'ai') return aiWrapped.slice(0, 4)
-    const picked: Array<{ kind: 'cloud' | 'ai'; key: string; raw: any }> = []
+    if (accountFilter === 'domains') {
+      return expiringDomains.length > 0
+        ? expiringDomains.slice(0, 8)
+        : domainWrapped.slice(0, 4)
+    }
+
+    const picked: UnifiedItem[] = []
     const usedKeys = new Set<string>()
-    for (const item of cloudWrapped.slice(0, 2)) {
+    const add = (item: UnifiedItem) => {
+      if (usedKeys.has(item.key) || picked.length >= 4) return
       picked.push(item)
       usedKeys.add(item.key)
     }
-    for (const item of aiWrapped.slice(0, 2)) {
-      picked.push(item)
-      usedKeys.add(item.key)
+
+    if (expiringDomains.length > 0) {
+      add(expiringDomains[0])
+      for (const item of cloudWrapped.slice(0, 2)) add(item)
+      for (const item of aiWrapped.slice(0, 1)) add(item)
+    } else {
+      for (const item of cloudWrapped.slice(0, 2)) add(item)
+      for (const item of aiWrapped.slice(0, 2)) add(item)
     }
+
     if (picked.length < 4) {
-      for (const item of [...cloudWrapped, ...aiWrapped]) {
-        if (usedKeys.has(item.key)) continue
-        picked.push(item)
-        usedKeys.add(item.key)
-        if (picked.length >= 4) break
+      for (const item of [...cloudWrapped, ...aiWrapped, ...domainWrapped]) {
+        add(item)
       }
     }
     return picked
   })()
 
-  const filterItems = [
-    { value: 'all' as const, label: t('dashboard.accounts.filterAll'), count: totalAccounts },
-    { value: 'cloud' as const, label: t('dashboard.accounts.filterCloud'), count: cloudAccounts.length },
-    { value: 'ai' as const, label: t('dashboard.accounts.filterAi'), count: aiAccounts.length },
+  const filterItems: SegmentedControlItem<FilterKey>[] = [
+    { value: 'all', label: t('dashboard.accounts.filterAll'), count: totalCount },
+    { value: 'cloud', label: t('dashboard.accounts.filterCloud'), count: cloudAccounts.length },
+    { value: 'ai', label: t('dashboard.accounts.filterAi'), count: aiAccounts.length },
+    {
+      value: 'domains',
+      label: t('dashboard.accounts.filterDomains'),
+      count: domains.length,
+      dotColor:
+        urgentDomains.length > 0
+          ? 'danger'
+          : expiringDomains.length > 0
+            ? 'warning'
+            : undefined,
+    },
   ]
 
+  const viewAllTarget: InfraSection =
+    accountFilter === 'domains'
+      ? 'domains'
+      : accountFilter === 'ai'
+        ? 'ai'
+        : 'cloud'
+
   const gridColsClass =
-    unifiedAccounts.length === 1
+    unifiedItems.length === 1
       ? 'grid-cols-1'
-      : unifiedAccounts.length === 2
+      : unifiedItems.length === 2
         ? 'grid-cols-1 sm:grid-cols-2'
-        : unifiedAccounts.length === 3
+        : unifiedItems.length === 3
           ? 'grid-cols-1 sm:grid-cols-3'
           : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'
+
+  const renderDomainCountdown = (daysRaw: any) => {
+    if (daysRaw == null) return null
+    const days = Number(daysRaw)
+    if (!Number.isFinite(days)) return null
+    if (days < 0) {
+      return (
+        <FluentBadge color="danger" appearance="filled" className="!text-[10px] tabular-nums">
+          {t('overdueDays')} {Math.abs(days)}d
+        </FluentBadge>
+      )
+    }
+    if (days === 0) {
+      return (
+        <FluentBadge color="danger" appearance="filled" className="!text-[10px]">
+          {t('dueToday')}
+        </FluentBadge>
+      )
+    }
+    if (days <= 7) {
+      return (
+        <FluentBadge color="danger" appearance="filled" className="!text-[10px] tabular-nums">
+          {days}{t('daysLeft')}
+        </FluentBadge>
+      )
+    }
+    if (days <= 30) {
+      return (
+        <FluentBadge color="warning" appearance="tint" className="!text-[10px] tabular-nums">
+          {days}{t('daysLeft')}
+        </FluentBadge>
+      )
+    }
+    return (
+      <FluentBadge color="neutral" appearance="tint" className="!text-[10px] tabular-nums">
+        {days}{t('daysLeft')}
+      </FluentBadge>
+    )
+  }
 
   return (
     <div className="card p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
@@ -98,7 +185,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('infra', accountFilter === 'ai' ? 'ai' : 'cloud')}
+            onClick={() => onNavigate('infra', viewAllTarget)}
             className="sm:hidden inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer tabular-nums whitespace-nowrap shrink-0"
           >
             {t('dashboard.accounts.viewAll', { count: filteredTotal })}
@@ -127,58 +214,116 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
         {/* Desktop Row 1 right: View All */}
         <button
           type="button"
-          onClick={() => onNavigate('infra', accountFilter === 'ai' ? 'ai' : 'cloud')}
+          onClick={() => onNavigate('infra', viewAllTarget)}
           className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer tabular-nums whitespace-nowrap shrink-0"
         >
           {t('dashboard.accounts.viewAll', { count: filteredTotal })}
         </button>
       </div>
 
-      {/* Option B: Full-width clickable domains summary strip */}
-      <button
-        type="button"
-        onClick={() => onNavigate('infra', 'domains')}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-xs"
-      >
-        <span className="inline-flex items-center gap-2 min-w-0">
-          <Globe className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-          <span className="font-medium text-[var(--text)] whitespace-nowrap">
-            {t('dashboard.accounts.domainsLabel')}
-          </span>
-          {expiringDomainsCount > 0 && (
-            <FluentBadge
-              color="warning"
-              appearance="tint"
-              className="!h-5 !py-0 !px-1.5 !text-[10px] tabular-nums shrink-0"
-            >
-              {t('dashboard.accounts.domainsExpiring', { count: expiringDomainsCount })}
-            </FluentBadge>
-          )}
-        </span>
-        <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
-          <span className="font-semibold text-[var(--text)]">{domainsCount}</span>
-          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-        </span>
-      </button>
-
-      {unifiedAccounts.length === 0 ? (
+      {unifiedItems.length === 0 ? (
         <EmptyState
-          icon={accountFilter === 'ai' ? Cpu : Cloud}
+          icon={
+            accountFilter === 'domains'
+              ? Globe
+              : accountFilter === 'ai'
+                ? Cpu
+                : Cloud
+          }
           title={
-            accountFilter === 'ai'
-              ? t('dashboard.accounts.emptyAiTitle')
-              : t('dashboard.accounts.emptyTitle')
+            accountFilter === 'domains'
+              ? t('dashboard.accounts.emptyDomainsTitle')
+              : accountFilter === 'ai'
+                ? t('dashboard.accounts.emptyAiTitle')
+                : t('dashboard.accounts.emptyTitle')
           }
           action={
-            <button type="button" onClick={() => onNavigate('settings', 'sources')} className="btn-secondary text-xs !h-8 whitespace-nowrap">
-              {t('connectSource')}
-            </button>
+            accountFilter !== 'domains' ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('settings', 'sources')}
+                className="btn-secondary text-xs !h-8 whitespace-nowrap"
+              >
+                {t('connectSource')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onNavigate('infra', 'domains')}
+                className="btn-secondary text-xs !h-8 whitespace-nowrap"
+              >
+                {t('dashboard.accounts.viewAll', { count: domains.length })}
+              </button>
+            )
           }
         />
       ) : (
         <div className={`grid ${gridColsClass} gap-2.5 sm:gap-3 items-stretch`}>
-          {unifiedAccounts.map(({ kind, key, raw: acc }) => {
+          {unifiedItems.map(({ kind, key, raw }) => {
+            if (kind === 'domain') {
+              const registrarLabel = formatVendor(raw.registrar, lang)
+              const expiresDate = raw.expires_at ? String(raw.expires_at).slice(0, 10) : '—'
+              const hasPrice = Number(raw.amount) > 0
+              const sourceLabel =
+                raw.source_type === 'subscription'
+                  ? '—'
+                  : formatProviderBadge(raw.source_type, lang) || '—'
+              return (
+                <div
+                  key={key}
+                  className="h-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/35 p-3 flex flex-col gap-2 hover:border-sky-500/40 transition-colors"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-xs truncate" title={raw.domain}>
+                        {raw.domain}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 mt-1">
+                        {registrarLabel && (
+                          <FluentBadge color="neutral" appearance="outline" className="!text-[10px] !px-1.5 !py-0">
+                            {registrarLabel}
+                          </FluentBadge>
+                        )}
+                        {raw.auto_renew && (
+                          <FluentBadge color="success" appearance="tint" className="!text-[10px] !px-1.5 !py-0">
+                            {t('dashboard.accounts.autoRenew')}
+                          </FluentBadge>
+                        )}
+                      </div>
+                    </div>
+                    <div className="shrink-0">
+                      {renderDomainCountdown(raw.days_until)}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 mt-auto border-t border-[var(--border)]/70">
+                    <div>
+                      <div className="text-[10px] text-[var(--text-muted)]">
+                        {t('dashboard.accounts.domainExpires')}
+                      </div>
+                      <div className="text-xs font-semibold tabular-nums text-[var(--text)] mt-0.5">
+                        {expiresDate}
+                      </div>
+                    </div>
+                    <div className="text-right min-w-0">
+                      <div className="text-[10px] text-[var(--text-muted)]">
+                        {hasPrice
+                          ? t('dashboard.accounts.domainRenewPrice')
+                          : t('dashboard.accounts.domainSource')}
+                      </div>
+                      <div className="text-xs font-semibold tabular-nums text-[var(--text)] mt-0.5 truncate">
+                        {hasPrice
+                          ? fmtMoney(raw.amount, raw.currency || 'USD', lang)
+                          : sourceLabel}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )
+            }
+
             if (kind === 'cloud') {
+              const acc = raw
               const hasTraffic = acc.traffic_total_gb > 0
               const isPostpaidNoBalance =
                 isPostPaidCloud(acc.provider) && Number(acc.balance) === 0
@@ -209,7 +354,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                       )}
                     </div>
                     <FluentBadge color="info" appearance="tint" className="shrink-0">
-                      {formatProviderBadge(acc.provider, lang)}
+                      {formatProviderBadge(acc.provider, lang, undefined, extractSourceSite(acc))}
                     </FluentBadge>
                   </div>
 
@@ -278,6 +423,7 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
               )
             }
 
+            const acc = raw
             const extra = safeJsonParse<Record<string, any>>(acc.extra_json, {})
             const usageOnly = Boolean(extra?.usage_only)
             const lowCredit = !usageOnly && Number(acc.remaining_balance) < 30

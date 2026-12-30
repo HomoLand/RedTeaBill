@@ -85,7 +85,7 @@ func (c *Collector) Meta() collector.ProviderMeta {
 	return collector.ProviderMeta{
 		Provider:    "tencent",
 		DisplayName:   "Tencent Cloud",
-		DisplayNameZh: "腾讯云 (Tencent Cloud)",
+		DisplayNameZh: "腾讯云",
 		Category:    "cloud",
 		Description: "Balance, vouchers & spend · Lighthouse, domains & instances",
 		DescZh:      "余额、代金券与月账单 · 支持轻量流量、域名与实例同步",
@@ -99,6 +99,10 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Fields: []collector.FieldSchema{
 			{Key: "secret_id", Label: "SecretId", LabelZh: "SecretId", Type: "password", Required: true, Secret: true, Placeholder: "AKID...", Section: "auth"},
 			{Key: "secret_key", Label: "SecretKey", LabelZh: "SecretKey", Type: "password", Required: true, Secret: true, Section: "auth"},
+			{Key: "site", Label: "Site", LabelZh: "站点", Type: "select", Default: "cn", Section: "auth", FullWidth: true, Options: []collector.Option{
+				{Value: "cn", Label: "China (CNY)", LabelZh: "国内站 (CNY)"},
+				{Value: "intl", Label: "International (USD)", LabelZh: "国际站 (USD)"},
+			}},
 			{Key: "include_credits", Label: "Include Vouchers", LabelZh: "包含代金券", Type: "bool", Default: true, Section: "options"},
 			{Key: "sync_domains", Label: "Sync Domains (Expiry & Plans)", LabelZh: "自动同步域名（到期与订阅）", Type: "bool", Default: true, Section: "options"},
 			{Key: "sync_instances", Label: "Sync Expiring Instances", LabelZh: "自动同步包年包月实例", Type: "bool", Default: true, Section: "options"},
@@ -121,9 +125,16 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 		billingURL = "https://billing.tencentcloudapi.com/"
 	}
 
+	site := strings.ToLower(collector.CfgString(cfg, "site", "cn"))
+	if site != "intl" {
+		site = "cn"
+	}
 	res := &collector.CloudResult{
 		Currency: "CNY",
-		Extra:    map[string]any{},
+		Extra:    map[string]any{"site": site},
+	}
+	if site == "intl" {
+		res.Currency = "USD"
 	}
 
 	// 1. Account Balance (in fen -> CNY)
@@ -238,7 +249,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					res.Services = append(res.Services, db.CloudServiceCost{
 						Service:  ov.BusinessCodeName,
 						Amount:   v,
-						Currency: "CNY",
+						Currency: res.Currency,
 					})
 				}
 			}
@@ -346,7 +357,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 					Name:            name,
 					Category:        cat,
 					Vendor:          "tencent",
-					Currency:        "CNY",
+					Currency:        res.Currency,
 					Amount:          inst.Fee,
 					BillingCycle:    mapTencentCycle(cycleSpan, cycleUnit),
 					NextRenewalDate: expDate,
@@ -690,7 +701,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 						Name:            displayName,
 						Category:        "vps",
 						Vendor:          "tencent",
-						Currency:        "CNY",
+						Currency:        res.Currency,
 						NextRenewalDate: expDate,
 						AutoRenew:       strings.EqualFold(inst.RenewFlag, "NOTIFY_AND_AUTO_RENEW"),
 						LinkedEntity:    instID,
@@ -798,7 +809,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 
 	return &collector.CollectResult{
 		Category:           "cloud",
-		Summary:            fmt.Sprintf("Tencent balance %.2f CNY, MTD %.2f CNY", res.Balance, res.MTDSpend),
+		Summary:            fmt.Sprintf("Tencent (%s) balance %.2f %s, MTD %.2f %s", site, res.Balance, res.Currency, res.MTDSpend, res.Currency),
 		Cloud:              res,
 		Domains:            domains,
 		Subscriptions:      syncedSubs,

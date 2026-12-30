@@ -1015,6 +1015,41 @@ func (s *Server) sourceNameMap(ctx context.Context, userID string) map[string]st
 	return out
 }
 
+func (s *Server) sourceSiteMap(ctx context.Context, userID string) map[string]string {
+	out := map[string]string{}
+	if sources, err := s.Store.ListDataSources(ctx, userID); err == nil {
+		for _, ds := range sources {
+			if site := strings.ToLower(strings.TrimSpace(collector.CfgString(collector.ParseJSONConfig(ds.ConfigJSON), "site", ""))); site != "" {
+				out[ds.ID] = site
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) enrichCloudSnapshots(ctx context.Context, userID string, snaps []db.CloudSnapshot) {
+	if len(snaps) == 0 {
+		return
+	}
+	names := s.sourceNameMap(ctx, userID)
+	sites := s.sourceSiteMap(ctx, userID)
+	for i := range snaps {
+		if nm := names[snaps[i].SourceID]; nm != "" {
+			snaps[i].AccountName = nm
+		}
+		if site := sites[snaps[i].SourceID]; site != "" {
+			snaps[i].Site = site
+		} else if snaps[i].ExtraJSON != "" {
+			var extra map[string]any
+			if json.Unmarshal([]byte(snaps[i].ExtraJSON), &extra) == nil {
+				if site, ok := extra["site"].(string); ok {
+					snaps[i].Site = strings.ToLower(strings.TrimSpace(site))
+				}
+			}
+		}
+	}
+}
+
 func (s *Server) effectiveCloudSnapshotMTD(cs db.CloudSnapshot, mBase float64, syncedBySource map[string]float64) float64 {
 	if s.providerCaps(cs.Provider).MTDDedupsSyncedSubs {
 		return math.Max(0, mBase-syncedBySource[cs.SourceID])

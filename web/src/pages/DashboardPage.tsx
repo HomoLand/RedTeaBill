@@ -151,10 +151,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           count: toRedTeaBottles(budgetRemaining, redTeaPrice),
         })
 
-  const expiringDomainsCount = ((data.expiring_30d || []) as ExpiringItem[]).filter(
-    (item) => item.kind === 'domain',
-  ).length
-
   return (
     <div className="space-y-3.5 sm:space-y-4">
       <AttentionBanner
@@ -312,8 +308,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         lang={lang}
         cloudAccounts={data.cloud_accounts || []}
         aiAccounts={data.ai_accounts || []}
-        domainsCount={Number(k.domains_count) || 0}
-        expiringDomainsCount={expiringDomainsCount}
+        domains={data.domains || []}
         onNavigate={onNavigate}
       />
 

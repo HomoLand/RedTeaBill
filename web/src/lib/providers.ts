@@ -124,6 +124,10 @@ function getExactAliases(): Record<string, string> {
     [translate('zh', 'vendor.ctyun').toLowerCase()]: 'ctyun',
 
     aws: 'aws',
+    'aws china': 'aws',
+    'aws cn': 'aws',
+    awscn: 'aws',
+    'aws \u4e2d\u56fd': 'aws',
     amazon: 'aws',
     'amazon web services': 'aws',
     'amazon registrar': 'aws',
@@ -136,6 +140,10 @@ function getExactAliases(): Record<string, string> {
     'google cloud platform': 'gcp',
 
     azure: 'azure',
+    'azure china': 'azure',
+    'azure \u4e16\u7eaa\u4e92\u8054': 'azure',
+    '\u4e16\u7eaa\u4e92\u8054': 'azure',
+    '21vianet': 'azure',
     'microsoft azure': 'azure',
 
     cloudflare: 'cloudflare',
@@ -269,14 +277,49 @@ export function formatVendor(vendor?: string | null, lang: Lang = 'zh'): string 
   return trimmed
 }
 
+export function extractSourceSite(
+  raw?: { site?: string | null; extra_json?: string | null; config_json?: string | null } | null,
+): string {
+  if (!raw) return ''
+  const direct = String(raw.site || '').trim().toLowerCase()
+  if (direct) return direct
+  for (const field of [raw.extra_json, raw.config_json]) {
+    if (!field) continue
+    try {
+      const parsed = JSON.parse(field)
+      const val = String(parsed?.site || '').trim().toLowerCase()
+      if (val) return val
+    } catch {
+      // ignore malformed json
+    }
+  }
+  return ''
+}
+
 export function formatProviderBadge(
   provider?: string | null,
   lang: Lang = 'zh',
   providerMap?: Record<string, ProviderMetaInfo>,
+  site?: string | null,
 ): string {
   const trimmed = String(provider || '').trim()
   if (!trimmed) return ''
   const key = normalizeVendorKey(trimmed)
+  const normSite = String(site || '').trim().toLowerCase()
+
+  // Fixed English brand for CN-headquartered clouds when configured on the international site
+  if ((key === 'aliyun' || key === 'tencent' || key === 'huawei') && normSite === 'intl') {
+    const i18nKey = VENDOR_I18N_KEY[key]
+    if (i18nKey) return translate('en', i18nKey)
+  }
+  // Distinguish China-operated partitions for AWS and Azure (21Vianet)
+  if (key === 'aws' && normSite === 'cn') {
+    return translate(lang, 'vendor.aws_cn')
+  }
+  if (key === 'azure' && normSite === 'cn') {
+    return translate(lang, 'vendor.azure_cn')
+  }
+
   const meta = providerMap?.[key] || providerMap?.[trimmed.toLowerCase()]
   if (meta) {
     if (lang === 'zh' && meta.display_name_zh) return meta.display_name_zh

@@ -5842,3 +5842,123 @@ func TestSPAHandlerPWAHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardDomainsAndCloudSite(t *testing.T) {
+	srv, handler := newTestServer(t)
+	ctx := context.Background()
+
+	// Setup admin
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123","base_currency":"CNY"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("setup failed: %d %s", w.Code, w.Body.String())
+	}
+	cookie := w.Result().Cookies()[0]
+	u, err := srv.Store.GetUserByUsername(ctx, "admin")
+	if err != nil || u == nil {
+		t.Fatalf("load admin: %v", err)
+	}
+
+	// Create cloud source with site=cn and latest snapshot
+	ds := &db.DataSource{
+		UserID:     u.ID,
+		Name:       "AWS China",
+		Provider:   "aws",
+		Category:   "cloud",
+		Enabled:    true,
+		ConfigJSON: `{"site":"cn"}`,
+		SecretsEnc: "",
+	}
+	if err := srv.Store.CreateDataSource(ctx, ds); err != nil {
+		t.Fatalf("create source: %v", err)
+	}
+	if err := srv.Store.InsertCloudSnapshot(ctx, &db.CloudSnapshot{
+		UserID:      u.ID,
+		SourceID:    ds.ID,
+		Provider:    "aws",
+		AccountName: "AWS China",
+		MTDSpend:    120.5,
+		Currency:    "CNY",
+		ExtraJSON:   `{"site":"cn"}`,
+	}); err != nil {
+		t.Fatalf("insert snapshot: %v", err)
+	}
+
+	// Seed two domain records out of order + one manual domain subscription
+	now := time.Now().UTC()
+	soon := now.AddDate(0, 0, 10).Format(time.RFC3339)
+	later := now.AddDate(0, 0, 90).Format(time.RFC3339)
+	if err := srv.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID:     u.ID,
+		SourceID:   ds.ID,
+		Domain:     "later.example.com",
+		Registrar:  "cloudflare",
+		ExpiresAt:  later,
+		SourceType: "cloudflare",
+	}); err != nil {
+		t.Fatalf("upsert later domain: %v", err)
+	}
+	if err := srv.Store.UpsertDomainRecord(ctx, &db.DomainRecord{
+		UserID:     u.ID,
+		SourceID:   ds.ID,
+		Domain:     "soon.example.com",
+		Registrar:  "spaceship",
+		ExpiresAt:  soon,
+		SourceType: "spaceship",
+	}); err != nil {
+		t.Fatalf("upsert soon domain: %v", err)
+	}
+	if err := srv.Store.CreateSubscription(ctx, &db.Subscription{
+		UserID:          u.ID,
+		Name:            "manual.example.org",
+		Category:        "domain",
+		Vendor:          "dynadot",
+		BillingType:     "fixed",
+		Currency:        "USD",
+		Amount:          12.5,
+		BillingCycle:    "annual",
+		NextRenewalDate: now.AddDate(0, 0, 5).Format("2006-01-02"),
+		Status:          "active",
+	}); err != nil {
+		t.Fatalf("create domain sub: %v", err)
+	}
+
+	// Fetch dashboard overview
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/overview", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("overview failed: %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		KPIs struct {
+			DomainsCount int `json:"domains_count"`
+		} `json:"kpis"`
+		CloudAccounts []struct {
+			Provider string `json:"provider"`
+			Site     string `json:"site"`
+		} `json:"cloud_accounts"`
+		Domains []struct {
+			Domain     string  `json:"domain"`
+			DaysUntil  *int    `json:"days_until"`
+			SourceType string  `json:"source_type"`
+			Amount     float64 `json:"amount"`
+		} `json:"domains"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if len(resp.CloudAccounts) != 1 || resp.CloudAccounts[0].Site != "cn" {
+		t.Fatalf("expected cloud_accounts[0].site=cn, got %+v", resp.CloudAccounts)
+	}
+	if resp.KPIs.DomainsCount != 3 || len(resp.Domains) != 3 {
+		t.Fatalf("expected 3 domains, got count=%d len=%d (%+v)", resp.KPIs.DomainsCount, len(resp.Domains), resp.Domains)
+	}
+	if resp.Domains[0].Domain != "manual.example.org" || resp.Domains[1].Domain != "soon.example.com" || resp.Domains[2].Domain != "later.example.com" {
+		t.Fatalf("expected domains sorted by days_until asc, got %+v", resp.Domains)
+	}
+	if resp.Domains[0].SourceType != "subscription" || resp.Domains[0].Amount != 12.5 {
+		t.Fatalf("expected manual domain sub metadata, got %+v", resp.Domains[0])
+	}
+}

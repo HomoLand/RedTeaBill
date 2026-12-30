@@ -5,6 +5,7 @@ import { SectionCard } from '../../components/PagePrimitives'
 import type { InfraSection, PageKey, SettingsSection } from '../../components/Layout'
 import { fmtDateTime, fmtMoney, safeJsonParse } from '../../lib/api'
 import {
+  extractSourceSite,
   formatProviderBadge,
   isPostPaidCloud,
   type ProviderMetaInfo,
@@ -121,7 +122,7 @@ export const CloudAccountsTab: React.FC<CloudAccountsTabProps> = ({
                     color="info"
                     className="text-[10px] shrink-0"
                   >
-                    {formatProviderBadge(acc.provider, lang, providerMap)}
+                    {formatProviderBadge(acc.provider, lang, providerMap, extractSourceSite(acc))}
                   </FluentBadge>
                 </div>
 

@@ -22,7 +22,8 @@ export const DEFAULT_APP_INFO: AppInfo = {
 interface AppFooterProps {
   lang: Lang
   appInfo?: Partial<AppInfo> | null
-  variant?: 'default' | 'compact'
+  variant?: 'default' | 'compact' | 'mobile-settings' | 'menu'
+  onLinkClick?: () => void
 }
 
 const RELEASE_TAG_RE = /^v?\d+\.\d+\.\d+([-.][0-9A-Za-z.+]+)?$/
@@ -60,7 +61,12 @@ const GitHubMark: React.FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5
   </svg>
 )
 
-export const AppFooter: React.FC<AppFooterProps> = ({ lang, appInfo, variant = 'default' }) => {
+export const AppFooter: React.FC<AppFooterProps> = ({
+  lang,
+  appInfo,
+  variant = 'default',
+  onLinkClick,
+}) => {
   const { t } = createTranslator(lang)
 
   const rawVersion = pickNonEmpty(appInfo?.version, DEFAULT_APP_INFO.version)
@@ -100,6 +106,7 @@ export const AppFooter: React.FC<AppFooterProps> = ({ lang, appInfo, variant = '
       href={versionHref}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={onLinkClick}
       className={`${linkClass} font-mono tabular-nums`}
     >
       {versionLabel}
@@ -113,6 +120,7 @@ export const AppFooter: React.FC<AppFooterProps> = ({ lang, appInfo, variant = '
       href={safeLicenseUrl}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={onLinkClick}
       className={linkClass}
     >
       {license}
@@ -126,16 +134,17 @@ export const AppFooter: React.FC<AppFooterProps> = ({ lang, appInfo, variant = '
       href={safeRepoUrl}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={onLinkClick}
       className={linkClass}
     >
-      <GitHubMark />
-      {variant === 'compact' ? (
-        <span>GitHub</span>
-      ) : (
+      <GitHubMark className={variant === 'menu' ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+      {variant === 'default' ? (
         <>
           <span className="hidden sm:inline">{repoSlug}</span>
           <span className="sm:hidden">GitHub</span>
         </>
+      ) : (
+        <span>GitHub</span>
       )}
     </a>
   ) : null
@@ -157,6 +166,41 @@ export const AppFooter: React.FC<AppFooterProps> = ({ lang, appInfo, variant = '
       )}
     </div>
   )
+
+  if (variant === 'menu') {
+    return (
+      <div className="pt-2 mt-1 border-t border-[var(--border)] px-1.5 pb-0.5 space-y-1 text-[10.5px] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          {versionNode}
+          <span aria-hidden="true" className="opacity-45">
+            ·
+          </span>
+          {licenseNode}
+          {repoNode && (
+            <>
+              <span aria-hidden="true" className="opacity-45">
+                ·
+              </span>
+              {repoNode}
+            </>
+          )}
+        </div>
+        <div className="opacity-80 leading-snug">{copyright}</div>
+      </div>
+    )
+  }
+
+  if (variant === 'mobile-settings') {
+    return (
+      <footer
+        aria-label={t('footer.ariaLabel')}
+        className="mt-5 pt-2 pb-3 flex flex-col items-center gap-1 text-[11px] text-[var(--text-muted)] text-center"
+      >
+        {metaLinks}
+        <div className="opacity-80">{copyright}</div>
+      </footer>
+    )
+  }
 
   if (variant === 'compact') {
     return (

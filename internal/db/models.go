@@ -79,6 +79,7 @@ type CloudSnapshot struct {
 	SourceID           string  `json:"source_id"`
 	Provider           string  `json:"provider"`
 	AccountName        string  `json:"account_name"`
+	Site               string  `json:"site,omitempty"`
 	Balance            float64 `json:"balance"`
 	CashBalance        float64 `json:"cash_balance"`
 	CreditBalance      float64 `json:"credit_balance"`

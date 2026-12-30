@@ -147,6 +147,7 @@ export interface SegmentedControlItem<T extends string = string> {
   value: T
   label: string
   count?: number
+  dotColor?: 'warning' | 'danger'
 }
 
 export interface SegmentedControlProps<T extends string = string> {
@@ -190,6 +191,14 @@ export function SegmentedControl<T extends string = string>({
             }`}
           >
             <span className="truncate">{item.label}</span>
+            {item.dotColor && (
+              <span
+                aria-hidden="true"
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  item.dotColor === 'danger' ? 'bg-red-500' : 'bg-amber-500'
+                }`}
+              />
+            )}
             {typeof item.count === 'number' && (
               <span
                 className={`tabular-nums rounded-full px-1.5 py-[0.5px] text-[10px] font-semibold leading-tight shrink-0 ${

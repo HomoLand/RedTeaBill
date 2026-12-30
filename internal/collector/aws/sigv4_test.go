@@ -118,3 +118,92 @@ func TestSignV4DeterministicAndCloudWatchAndCE(t *testing.T) {
 		t.Fatalf("expected latest rollover datapoint 1.25, got %#v err=%v", rRoll, err)
 	}
 }
+
+func TestAWSChinaSiteSupport(t *testing.T) {
+	var cwBody string
+	var ceAuth string
+	r53Called := false
+
+	cwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := make([]byte, r.ContentLength)
+		_, _ = r.Body.Read(buf)
+		cwBody = string(buf)
+		if !strings.Contains(r.Header.Get("Authorization"), "/cn-northwest-1/monitoring/aws4_request") {
+			t.Errorf("expected cn-northwest-1 CloudWatch signing scope, got %s", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = w.Write([]byte(`<GetMetricStatisticsResponse>
+			<GetMetricStatisticsResult>
+				<Datapoints>
+					<member><Timestamp>2026-12-25T10:00:00Z</Timestamp><Maximum>188.50</Maximum></member>
+				</Datapoints>
+			</GetMetricStatisticsResult>
+		</GetMetricStatisticsResponse>`))
+	}))
+	defer cwSrv.Close()
+
+	ceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ceAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"ResultsByTime": [{
+				"Groups": [
+					{"Keys": ["Amazon EC2", "Usage"], "Metrics": {"UnblendedCost": {"Amount": "99.00", "Unit": ""}}}
+				]
+			}]
+		}`))
+	}))
+	defer ceSrv.Close()
+
+	r53Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r53Called = true
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer r53Srv.Close()
+
+	c := &Collector{Client: cwSrv.Client(), CWEndpoint: cwSrv.URL, CEEndpoint: ceSrv.URL, R53DomainsEndpoint: r53Srv.URL}
+
+	// Default global region "us-east-1" should switch to "cn-northwest-1" for site=cn
+	res, err := c.Collect(context.Background(), map[string]any{
+		"site":         "cn",
+		"region":       "us-east-1",
+		"sync_domains": true,
+	}, map[string]string{
+		"access_key_id": "AKIDCN", "secret_access_key": "SECRETCN",
+	})
+	if err != nil {
+		t.Fatalf("aws-cn cloudwatch collect: %v", err)
+	}
+	if res.Cloud.Currency != "CNY" || res.Cloud.Extra["site"] != "cn" {
+		t.Fatalf("expected CNY & site=cn, got %#v", res.Cloud)
+	}
+	if !strings.Contains(cwBody, "Dimensions.member.1.Value=CNY") {
+		t.Fatalf("expected CNY dimension in CloudWatch query, got %s", cwBody)
+	}
+	if math.Abs(res.Cloud.MTDSpend-188.50) > 1e-6 {
+		t.Fatalf("expected 188.50 CNY, got %f", res.Cloud.MTDSpend)
+	}
+	if r53Called {
+		t.Fatal("expected Route 53 domains to be skipped in aws-cn")
+	}
+
+	resCE, err := c.Collect(context.Background(), map[string]any{
+		"site":                 "cn",
+		"enable_cost_explorer": true,
+		"sync_domains":         true,
+	}, map[string]string{
+		"access_key_id": "AKIDCN", "secret_access_key": "SECRETCN",
+	})
+	if err != nil {
+		t.Fatalf("aws-cn cost explorer collect: %v", err)
+	}
+	if !strings.Contains(ceAuth, "/cn-northwest-1/ce/aws4_request") {
+		t.Fatalf("expected cn-northwest-1 CE signing scope, got %s", ceAuth)
+	}
+	if len(resCE.Cloud.Services) != 1 || resCE.Cloud.Services[0].Currency != "CNY" {
+		t.Fatalf("expected fallback CNY service currency, got %#v", resCE.Cloud.Services)
+	}
+	if r53Called {
+		t.Fatal("expected Route 53 domains to be skipped in aws-cn CE mode")
+	}
+}

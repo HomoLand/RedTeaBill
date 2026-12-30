@@ -43,8 +43,8 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Provider:    "aws",
 		DisplayName: "AWS",
 		Category:    "cloud",
-		Description: "Monthly spend (free CloudWatch) · Optional credits & Route 53",
-		DescZh:      "月度账单（默认免费） · 可选赠金与 Route 53 域名",
+		Description: "Monthly spend (free CloudWatch) · Global & China (CNY/USD)",
+		DescZh:      "月度账单（默认免费） · 支持国际站与中国区（CNY/USD）",
 		Capabilities: collector.ProviderCapabilities{
 			HasBalance:            false,
 			SupportsDomains:       true,
@@ -54,10 +54,14 @@ func (c *Collector) Meta() collector.ProviderMeta {
 		Fields: []collector.FieldSchema{
 			{Key: "access_key_id", Label: "Access Key ID", LabelZh: "Access Key ID", Type: "password", Required: true, Secret: true, Placeholder: "AKIA...", Section: "auth"},
 			{Key: "secret_access_key", Label: "Secret Access Key", LabelZh: "Secret Access Key", Type: "password", Required: true, Secret: true, Section: "auth"},
+			{Key: "site", Label: "Site", LabelZh: "站点", Type: "select", Default: "global", Section: "auth", FullWidth: true, Options: []collector.Option{
+				{Value: "global", Label: "Global (USD)", LabelZh: "国际站 (USD)"},
+				{Value: "cn", Label: "China · Beijing / Ningxia (CNY)", LabelZh: "中国区 (CNY)"},
+			}},
 			{Key: "sync_domains", Label: "Sync Route 53 Domains (Expiry & Plans)", LabelZh: "自动同步 Route 53 域名（到期与订阅）", Type: "bool", Default: true, Section: "options"},
 			{Key: "enable_cost_explorer", Label: "Enable Cost Explorer (Paid API)", LabelZh: "启用 Cost Explorer（按次计费 API）", Type: "bool", Default: false, Help: "Off by default ($0.01/req). Enables per-service & credits.", HelpZh: "默认免费 CloudWatch；开启后 $0.01/次，支持分服务与赠金抵扣", Section: "options"},
-			{Key: "promo_credit_total", Label: "Total Promo Credits (USD, Optional)", LabelZh: "AWS 赠金总额度 (USD，可选)", Type: "number", Default: 0, Section: "options", DependsOn: "enable_cost_explorer", FullWidth: true},
-			{Key: "region", Label: "Region", LabelZh: "区域", Type: "text", Default: "us-east-1", Help: "Billing metrics live in us-east-1", HelpZh: "账单指标固定在 us-east-1", Section: "advanced"},
+			{Key: "promo_credit_total", Label: "Total Promo Credits (Optional)", LabelZh: "AWS 赠金总额度（可选）", Type: "number", Default: 0, Section: "options", DependsOn: "enable_cost_explorer", FullWidth: true},
+			{Key: "region", Label: "Region", LabelZh: "区域", Type: "text", Default: "us-east-1", Help: "us-east-1 (Global) / cn-northwest-1 (China)", HelpZh: "国际站默认 us-east-1，中国区默认 cn-northwest-1", Section: "advanced"},
 			{Key: "session_token", Label: "Session Token (Optional)", LabelZh: "Session Token（可选）", Type: "password", Secret: true, Section: "advanced"},
 		},
 	}
@@ -70,7 +74,23 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 	if ak == "" || sk == "" {
 		return nil, fmt.Errorf("aws access_key_id and secret_access_key are required")
 	}
-	region := strings.ToLower(collector.CfgString(cfg, "region", "us-east-1"))
+	site := strings.ToLower(collector.CfgString(cfg, "site", "global"))
+	if site != "cn" {
+		site = "global"
+	}
+	isCN := site == "cn"
+	currency := "USD"
+	if isCN {
+		currency = "CNY"
+	}
+	region := strings.ToLower(collector.CfgString(cfg, "region", ""))
+	if isCN {
+		if region == "" || region == "us-east-1" {
+			region = "cn-northwest-1"
+		}
+	} else if region == "" {
+		region = "us-east-1"
+	}
 	if !awsRegionRe.MatchString(region) {
 		return nil, fmt.Errorf("invalid aws region %q", region)
 	}
@@ -78,8 +98,8 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 	now := time.Now().UTC()
 
 	res := &collector.CloudResult{
-		Currency: "USD",
-		Extra:    map[string]any{"source_api": "cloudwatch_free"},
+		Currency: currency,
+		Extra:    map[string]any{"source_api": "cloudwatch_free", "site": site},
 	}
 
 	var warnings []string
@@ -87,7 +107,7 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 	promoTotal := collector.CfgFloat(cfg, "promo_credit_total", 0)
 
 	if useCE {
-		ce, creditsApplied, services, err := c.fetchCostExplorer(ctx, ak, sk, tok, region, now)
+		ce, creditsApplied, services, err := c.fetchCostExplorer(ctx, ak, sk, tok, region, isCN, now)
 		if err != nil {
 			return nil, fmt.Errorf("aws cost explorer: %w", err)
 		}
@@ -101,14 +121,14 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 			res.Extra["promo_credit_total"] = promoTotal
 		}
 	} else {
-		est, err := c.fetchCloudWatchEstimatedCharges(ctx, ak, sk, tok, region, now)
+		est, err := c.fetchCloudWatchEstimatedCharges(ctx, ak, sk, tok, region, isCN, now)
 		if err != nil {
 			return nil, fmt.Errorf("aws cloudwatch billing: %w", err)
 		}
 		res.MTDSpend = est
 	}
 
-	if collector.CfgBool(cfg, "sync_domains", true) {
+	if !isCN && collector.CfgBool(cfg, "sync_domains", true) {
 		doms, err := c.fetchRoute53Domains(ctx, ak, sk, tok, now)
 		if err == nil {
 			domains = doms
@@ -119,17 +139,25 @@ func (c *Collector) Collect(ctx context.Context, cfg map[string]any, secrets map
 
 	return &collector.CollectResult{
 		Category: "cloud",
-		Summary:  fmt.Sprintf("AWS MTD %.2f USD (%s)", res.MTDSpend, res.Extra["source_api"]),
+		Summary:  fmt.Sprintf("AWS (%s) MTD %.2f %s (%s)", site, res.MTDSpend, res.Currency, res.Extra["source_api"]),
 		Cloud:    res,
 		Domains:  domains,
 		Warnings: warnings,
 	}, nil
 }
 
-func (c *Collector) fetchCloudWatchEstimatedCharges(ctx context.Context, ak, sk, tok, region string, now time.Time) (float64, error) {
+func (c *Collector) fetchCloudWatchEstimatedCharges(ctx context.Context, ak, sk, tok, region string, isCN bool, now time.Time) (float64, error) {
 	endpoint := c.CWEndpoint
 	if endpoint == "" {
-		endpoint = fmt.Sprintf("https://monitoring.%s.amazonaws.com/", region)
+		if isCN {
+			endpoint = fmt.Sprintf("https://monitoring.%s.amazonaws.com.cn/", region)
+		} else {
+			endpoint = fmt.Sprintf("https://monitoring.%s.amazonaws.com/", region)
+		}
+	}
+	curDim := "USD"
+	if isCN {
+		curDim = "CNY"
 	}
 	q := url.Values{}
 	q.Set("Action", "GetMetricStatistics")
@@ -137,7 +165,7 @@ func (c *Collector) fetchCloudWatchEstimatedCharges(ctx context.Context, ak, sk,
 	q.Set("Namespace", "AWS/Billing")
 	q.Set("MetricName", "EstimatedCharges")
 	q.Set("Dimensions.member.1.Name", "Currency")
-	q.Set("Dimensions.member.1.Value", "USD")
+	q.Set("Dimensions.member.1.Value", curDim)
 	q.Set("StartTime", now.Add(-24*time.Hour).Format(time.RFC3339))
 	q.Set("EndTime", now.Format(time.RFC3339))
 	q.Set("Period", "21600")
@@ -183,10 +211,20 @@ func (c *Collector) fetchCloudWatchEstimatedCharges(ctx context.Context, ak, sk,
 	return latest, nil
 }
 
-func (c *Collector) fetchCostExplorer(ctx context.Context, ak, sk, tok, region string, now time.Time) (float64, float64, []db.CloudServiceCost, error) {
+func (c *Collector) fetchCostExplorer(ctx context.Context, ak, sk, tok, region string, isCN bool, now time.Time) (float64, float64, []db.CloudServiceCost, error) {
+	signRegion := "us-east-1"
+	defaultUnit := "USD"
+	if isCN {
+		signRegion = "cn-northwest-1"
+		defaultUnit = "CNY"
+	}
 	endpoint := c.CEEndpoint
 	if endpoint == "" {
-		endpoint = "https://ce.us-east-1.amazonaws.com/"
+		if isCN {
+			endpoint = "https://ce.cn-northwest-1.amazonaws.com.cn/"
+		} else {
+			endpoint = "https://ce.us-east-1.amazonaws.com/"
+		}
 	}
 	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
 	end := now.Format("2006-01-02")
@@ -217,7 +255,7 @@ func (c *Collector) fetchCostExplorer(ctx context.Context, ak, sk, tok, region s
 		}
 		req.Header.Set("Content-Type", "application/x-amz-json-1.1")
 		req.Header.Set("X-Amz-Target", "AWSInsightsIndexService.GetCostAndUsage")
-		SignV4(req, body, ak, sk, tok, "us-east-1", "ce", now)
+		SignV4(req, body, ak, sk, tok, signRegion, "ce", now)
 
 		resp, err := c.httpClient().Do(req)
 		if err != nil {
@@ -260,7 +298,7 @@ func (c *Collector) fetchCostExplorer(ctx context.Context, ak, sk, tok, region s
 				}
 				unit := m.Unit
 				if unit == "" {
-					unit = "USD"
+					unit = defaultUnit
 				}
 				netTotal += amt
 				if strings.EqualFold(recordType, "Credit") {

@@ -276,7 +276,7 @@ func NewSiliconFlow() *SiliconFlow {
 
 func (s *SiliconFlow) Meta() collector.ProviderMeta {
 	return collector.ProviderMeta{
-		Provider: "siliconflow", DisplayName: "SiliconFlow", DisplayNameZh: "硅基流动 (SiliconFlow)", Category: "ai",
+		Provider: "siliconflow", DisplayName: "SiliconFlow", DisplayNameZh: "硅基流动", Category: "ai",
 		Description: "API account balance (CNY)",
 		DescZh:      "API 账户可用余额（CNY）",
 		Capabilities: collector.ProviderCapabilities{
@@ -398,7 +398,7 @@ func NewCustomAI() *CustomAI {
 
 func (c *CustomAI) Meta() collector.ProviderMeta {
 	return collector.ProviderMeta{
-		Provider: "custom_ai", DisplayName: "Custom AI API", Category: "ai",
+		Provider: "custom_ai", DisplayName: "Custom AI", DisplayNameZh: "自定义模型", Category: "ai",
 		Description: "Custom balance URL, auth header & JSON dot-path",
 		DescZh:      "自定义余额 URL、鉴权头与 JSON 字段路径",
 		Capabilities: collector.ProviderCapabilities{

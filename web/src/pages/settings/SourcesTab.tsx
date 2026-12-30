@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { api, fmtDateTime, fmtMoney } from '../../lib/api'
 import {
+  extractSourceSite,
   formatProviderBadge,
   getProviderCategoryBadgeColor,
   isMultiVendorPanel,
@@ -109,6 +110,7 @@ export const SourcesTab: React.FC<{
   const reqIdRef = useRef(0)
   const providersLoadedRef = useRef(false)
   const sourcesRef = useRef<any[]>([])
+  const autoNameRef = useRef('')
   const [syncingIds, setSyncingIds] = useState<Record<string, boolean>>({})
   const [testingCardIds, setTestingCardIds] = useState<Record<string, boolean>>({})
   const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({})
@@ -203,15 +205,19 @@ export const SourcesTab: React.FC<{
   }
 
   const pickProvider = (p: any) => {
-    setSelectedProvider(p)
-    setName(isMultiVendorPanel(p.provider, providerMap) ? '' : providerDisplayName(p, isZh))
-    setTestResult(null)
     const defCfg: Record<string, any> = {}
     const defSec: Record<string, string> = {}
     for (const f of p.fields || []) {
       if (f.secret) defSec[f.key] = ''
       else if (f.default !== undefined) defCfg[f.key] = f.default
     }
+    const autoName = isMultiVendorPanel(p.provider, providerMap)
+      ? ''
+      : formatProviderBadge(p.provider, lang, providerMap, defCfg.site)
+    autoNameRef.current = autoName
+    setSelectedProvider(p)
+    setName(autoName)
+    setTestResult(null)
     setCfgValues(defCfg)
     setSecValues(defSec)
   }
@@ -225,6 +231,7 @@ export const SourcesTab: React.FC<{
       )
       return
     }
+    autoNameRef.current = ''
     setEditingSource(src)
     setSelectedProvider(p)
     setName(src.name)
@@ -646,7 +653,12 @@ export const SourcesTab: React.FC<{
                             color={providerBadgeColor(src.provider)}
                             className="text-[10px] shrink-0"
                           >
-                            {formatProviderBadge(src.provider, lang, providerMap)}
+                            {formatProviderBadge(
+                              src.provider,
+                              lang,
+                              providerMap,
+                              extractSourceSite(src)
+                            )}
                           </FluentBadge>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
@@ -824,13 +836,22 @@ export const SourcesTab: React.FC<{
         }}
         title={
           editingSource
-            ? `${t('edit')} · ${providerDisplayName(selectedProvider, isZh)}`
+            ? `${t('edit')} · ${
+                selectedProvider
+                  ? formatProviderBadge(selectedProvider.provider, lang, providerMap, cfgValues.site)
+                  : ''
+              }`
             : t('connectSource')
         }
         subtitle={
           selectedProvider
             ? t('settings.sources.modalEditSub', {
-                name: providerDisplayName(selectedProvider, isZh),
+                name: formatProviderBadge(
+                  selectedProvider.provider,
+                  lang,
+                  providerMap,
+                  cfgValues.site
+                ),
               })
             : undefined
         }
@@ -916,17 +937,8 @@ export const SourcesTab: React.FC<{
                   onClick={() => pickProvider(p)}
                   className="text-left h-full flex flex-col justify-between border border-[var(--border)] rounded-lg p-3.5 bg-[var(--surface-2)]/40 hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/30 transition-all cursor-pointer group"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 w-full">
-                    <div className="font-semibold text-sm group-hover:text-[var(--accent)] transition-colors min-w-[120px] sm:min-w-0 max-w-full break-words">
-                      {providerDisplayName(p, isZh)}
-                    </div>
-                    <FluentBadge
-                      appearance="outline"
-                      color={getProviderCategoryBadgeColor(p.category)}
-                      className="text-[9px] shrink-0"
-                    >
-                      {formatProviderBadge(p.provider, lang, providerMap)}
-                    </FluentBadge>
+                  <div className="font-semibold text-sm group-hover:text-[var(--accent)] transition-colors max-w-full break-words">
+                    {providerDisplayName(p, isZh)}
                   </div>
                   <div className="text-xs text-[var(--text-muted)] mt-1.5 leading-relaxed">
                     {isZh ? p.description_zh || p.description : p.description}
@@ -948,7 +960,26 @@ export const SourcesTab: React.FC<{
             enabled={enabled}
             onEnabledChange={setEnabled}
             cfgValues={cfgValues}
-            onCfgChange={setCfgValues}
+            onCfgChange={(nextCfg) => {
+              if (
+                !editingSource &&
+                selectedProvider &&
+                !isMultiVendorPanel(selectedProvider.provider, providerMap) &&
+                nextCfg.site !== cfgValues.site
+              ) {
+                const nextAuto = formatProviderBadge(
+                  selectedProvider.provider,
+                  lang,
+                  providerMap,
+                  nextCfg.site
+                )
+                if (!name.trim() || name === autoNameRef.current) {
+                  setName(nextAuto)
+                  autoNameRef.current = nextAuto
+                }
+              }
+              setCfgValues(nextCfg)
+            }}
             secValues={secValues}
             onSecChange={setSecValues}
             testResult={testResult}
