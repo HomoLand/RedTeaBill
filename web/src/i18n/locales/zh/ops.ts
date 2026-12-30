@@ -169,7 +169,6 @@ export const zhOps = {
   'infra.domains.colExpires': '到期日',
   'infra.domains.colDaysLeft': '剩余天数',
   'infra.domains.colAutoRenew': '自动续费',
-  'infra.domains.colSource': '来源',
   'infra.domains.expiringSuffix': ' · 即将到期',
   'infra.domains.auto': '自动',
 
@@ -416,6 +415,7 @@ export const zhOps = {
   'settings.sources.viewLastErr': '查看最近同步错误详情',
   'settings.sources.modalEditSub':
     '平台：{name} · 修改密钥留空将保留原加密值',
+  'settings.sources.modalEditSubSimple': '修改密钥留空将保留原加密值',
   'settings.sources.back': '上一步',
   'settings.sources.stepPick': '选择平台',
   'settings.sources.stepCreds': '填写凭据并测试',
@@ -517,6 +517,7 @@ export const zhOps = {
   'settings.llm.testFailed': '测试失败',
   'settings.llm.manualOpt': '手动填写独立配置',
   'settings.llm.reuseOpt': '复用已接入模型厂商 · {name} · {provider}',
+  'settings.llm.reuseOptSimple': '复用已接入模型厂商 · {name}',
   'settings.llm.title': 'AI 助手',
   'settings.llm.disabled': '未启用',
   'settings.llm.sourceLabel': '凭据来源',

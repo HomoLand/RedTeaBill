@@ -267,8 +267,11 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
               const hasPrice = Number(raw.amount) > 0
               const sourceLabel =
                 raw.source_type === 'subscription'
-                  ? '—'
-                  : formatProviderBadge(raw.source_type, lang) || '—'
+                  ? ''
+                  : formatProviderBadge(raw.source_type, lang) || ''
+              const showSource =
+                !hasPrice &&
+                Boolean(sourceLabel && !isDuplicateProviderBadge(registrarLabel, sourceLabel))
               return (
                 <div
                   key={key}
@@ -297,7 +300,11 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 pt-2 mt-auto border-t border-[var(--border)]/70">
+                  <div
+                    className={`grid ${
+                      hasPrice || showSource ? 'grid-cols-2' : 'grid-cols-1'
+                    } gap-2 pt-2 mt-auto border-t border-[var(--border)]/70`}
+                  >
                     <div>
                       <div className="text-[10px] text-[var(--text-muted)]">
                         {t('dashboard.accounts.domainExpires')}
@@ -306,18 +313,20 @@ export const AccountsSnapshotCard: React.FC<AccountsSnapshotCardProps> = ({
                         {expiresDate}
                       </div>
                     </div>
-                    <div className="text-right min-w-0">
-                      <div className="text-[10px] text-[var(--text-muted)]">
-                        {hasPrice
-                          ? t('dashboard.accounts.domainRenewPrice')
-                          : t('dashboard.accounts.domainSource')}
+                    {(hasPrice || showSource) && (
+                      <div className="text-right min-w-0">
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {hasPrice
+                            ? t('dashboard.accounts.domainRenewPrice')
+                            : t('dashboard.accounts.domainSource')}
+                        </div>
+                        <div className="text-xs font-semibold tabular-nums text-[var(--text)] mt-0.5 truncate">
+                          {hasPrice
+                            ? fmtMoney(raw.amount, raw.currency || 'USD', lang)
+                            : sourceLabel}
+                        </div>
                       </div>
-                      <div className="text-xs font-semibold tabular-nums text-[var(--text)] mt-0.5 truncate">
-                        {hasPrice
-                          ? fmtMoney(raw.amount, raw.currency || 'USD', lang)
-                          : sourceLabel}
-                      </div>
-                    </div>
+                    )}
                   </div>
                 </div>
               )

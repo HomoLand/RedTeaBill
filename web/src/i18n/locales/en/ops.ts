@@ -171,7 +171,6 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'infra.domains.colExpires': 'Expires At',
   'infra.domains.colDaysLeft': 'Days Left',
   'infra.domains.colAutoRenew': 'Auto Renew',
-  'infra.domains.colSource': 'Source',
   'infra.domains.expiringSuffix': '!',
   'infra.domains.auto': 'Auto',
 
@@ -420,6 +419,7 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.sources.inlineVerified': 'Credentials verified',
   'settings.sources.viewLastErr': 'View last sync error',
   'settings.sources.modalEditSub': 'Provider: {name}',
+  'settings.sources.modalEditSubSimple': 'Leave secret fields blank to keep saved values',
   'settings.sources.back': 'Back',
   'settings.sources.stepPick': 'Choose Provider',
   'settings.sources.stepCreds': 'Configure & Test',
@@ -520,6 +520,7 @@ export const enOps: Record<keyof typeof zhOps, string> = {
   'settings.llm.testFailed': 'Test failed',
   'settings.llm.manualOpt': 'Manual standalone credentials',
   'settings.llm.reuseOpt': 'Reuse model provider · {name} · {provider}',
+  'settings.llm.reuseOptSimple': 'Reuse model provider · {name}',
   'settings.llm.title': 'AI Assistant',
   'settings.llm.disabled': 'Disabled',
   'settings.llm.sourceLabel': 'Credential Source',

@@ -7,6 +7,7 @@ import { fmtDateTime, fmtMoney } from '../../lib/api'
 import {
   formatProviderBadge,
   formatVendor,
+  isDuplicateProviderBadge,
   isMultiVendorPanel,
   type ProviderMetaInfo,
 } from '../../lib/providers'
@@ -156,7 +157,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                           </span>
                           <div className="min-w-0">
                             <div className="font-semibold text-[var(--text)] truncate">{it.name}</div>
-                            {vendorLabel && (
+                            {vendorLabel && !isDuplicateProviderBadge(it.name, vendorLabel) && (
                               <div className="text-[10.5px] text-[var(--text-muted)] truncate">{vendorLabel}</div>
                             )}
                           </div>
@@ -213,7 +214,7 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                           </td>
                           <td className="py-2.5 pr-3">
                             <div className="font-medium text-[var(--text)]">{it.name}</div>
-                            {vendorLabel && (
+                            {vendorLabel && !isDuplicateProviderBadge(it.name, vendorLabel) && (
                               <div className="text-[10.5px] text-[var(--text-muted)]">{vendorLabel}</div>
                             )}
                           </td>
@@ -255,6 +256,9 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
             const sourceBadgeLabel =
               formatProviderBadge(badgeKey, lang, providerMap) ||
               (isProm ? 'Prometheus' : t('infra.vps.providerApi'))
+            const showSourceBadge = Boolean(
+              sourceBadgeLabel && !isDuplicateProviderBadge(v.name, sourceBadgeLabel)
+            )
             const sourceBadgeColor = isProm
               ? ('violet' as const)
               : isPanel
@@ -265,7 +269,11 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
             const used = Number(v.used_gb || 0)
             const rawVendorLabel = formatVendor(v.vendor, lang)
             const distinctVendorLabel =
-              rawVendorLabel && rawVendorLabel !== sourceBadgeLabel ? rawVendorLabel : ''
+              rawVendorLabel &&
+              !isDuplicateProviderBadge(rawVendorLabel, sourceBadgeLabel) &&
+              !isDuplicateProviderBadge(v.name, rawVendorLabel)
+                ? rawVendorLabel
+                : ''
             const subtitleText = isSharedPack
               ? [distinctVendorLabel, t('infra.vps.sharedPack')].filter(Boolean).join(' · ')
               : distinctVendorLabel
@@ -302,9 +310,11 @@ export const VPSTrafficTab: React.FC<VPSTrafficTabProps> = ({
                       <span className="font-semibold text-sm truncate max-w-full">
                         {v.name}
                       </span>
-                      <FluentBadge appearance="tint" color={sourceBadgeColor}>
-                        {sourceBadgeLabel}
-                      </FluentBadge>
+                      {showSourceBadge && (
+                        <FluentBadge appearance="tint" color={sourceBadgeColor}>
+                          {sourceBadgeLabel}
+                        </FluentBadge>
+                      )}
                       {high && (
                         <FluentBadge appearance="filled" color="danger">
                           <span className="inline-flex items-center gap-1">

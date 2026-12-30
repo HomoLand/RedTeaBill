@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { api, fmtDateTime, safeJsonParse } from '../../lib/api'
 import { getCurrencyOptions } from '../../lib/currencies'
+import { isDuplicateProviderBadge } from '../../lib/providers'
 import { Lang, createTranslator, type I18nKey } from '../../i18n'
 import { Modal } from '../../components/Modal'
 import {
@@ -706,13 +707,15 @@ export const AlertsTab: React.FC<{
                           <span className="font-semibold text-sm truncate max-w-full" title={ch.name}>
                             {ch.name}
                           </span>
-                          <FluentBadge
-                            appearance="tint"
-                            color={isTelegram ? 'info' : 'violet'}
-                            className="text-[10px] shrink-0"
-                          >
-                            {isTelegram ? 'Telegram' : 'Webhook'}
-                          </FluentBadge>
+                          {!isDuplicateProviderBadge(ch.name, isTelegram ? 'Telegram' : 'Webhook') && (
+                            <FluentBadge
+                              appearance="tint"
+                              color={isTelegram ? 'info' : 'violet'}
+                              className="text-[10px] shrink-0"
+                            >
+                              {isTelegram ? 'Telegram' : 'Webhook'}
+                            </FluentBadge>
+                          )}
                         </div>
                         {(target || ch.last_test_at) && (
                           <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">

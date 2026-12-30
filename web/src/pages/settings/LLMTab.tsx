@@ -3,7 +3,11 @@ import { Sparkles, Link2, Check } from 'lucide-react'
 import { FluentToggle, FluentSelect, FluentInfoBar } from '../../components/FluentUI'
 import { SectionCard, FormField } from '../../components/PagePrimitives'
 import { api, safeJsonParse } from '../../lib/api'
-import { formatProviderBadge, type ProviderMetaInfo } from '../../lib/providers'
+import {
+  formatProviderBadge,
+  isDuplicateProviderBadge,
+  type ProviderMetaInfo,
+} from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import type {
   AISourceOption,
@@ -220,13 +224,18 @@ export const LLMTab: React.FC<LLMTabProps> = ({
 
   const sourceSelectOptions = [
     { value: 'manual', label: t('settings.llm.manualOpt') },
-    ...aiSources.map((s) => ({
-      value: s.id,
-      label: t('settings.llm.reuseOpt', {
-        name: s.name,
-        provider: formatProviderBadge(s.provider, lang, providerMap),
-      }),
-    })),
+    ...aiSources.map((s) => {
+      const providerLabel = formatProviderBadge(s.provider, lang, providerMap)
+      return {
+        value: s.id,
+        label: isDuplicateProviderBadge(s.name, providerLabel)
+          ? t('settings.llm.reuseOptSimple', { name: s.name })
+          : t('settings.llm.reuseOpt', {
+              name: s.name,
+              provider: providerLabel,
+            }),
+      }
+    }),
   ]
 
   const maskedKeyHint =

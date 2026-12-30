@@ -843,23 +843,22 @@ export const SourcesTab: React.FC<{
         }}
         title={
           editingSource
-            ? `${t('edit')} · ${
-                selectedProvider
-                  ? formatProviderBadge(selectedProvider.provider, lang, providerMap, cfgValues.site)
-                  : ''
-              }`
+            ? `${t('edit')} · ${editingSource.name}`
             : t('connectSource')
         }
         subtitle={
-          selectedProvider
-            ? t('settings.sources.modalEditSub', {
-                name: formatProviderBadge(
+          editingSource && selectedProvider
+            ? (() => {
+                const provLabel = formatProviderBadge(
                   selectedProvider.provider,
                   lang,
                   providerMap,
                   cfgValues.site
-                ),
-              })
+                )
+                return isDuplicateProviderBadge(editingSource.name, provLabel)
+                  ? t('settings.sources.modalEditSubSimple')
+                  : t('settings.sources.modalEditSub', { name: provLabel })
+              })()
             : undefined
         }
         maxWidth={selectedProvider ? 'max-w-2xl' : 'max-w-3xl'}

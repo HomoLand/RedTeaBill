@@ -1,7 +1,12 @@
 import React from 'react'
 import { Server, Zap, AlertTriangle, ArrowUpRight, ChevronRight } from 'lucide-react'
 import { fmtMoney } from '../../lib/api'
-import { formatVendor, formatProviderBadge, isMultiVendorPanel } from '../../lib/providers'
+import {
+  formatVendor,
+  formatProviderBadge,
+  isDuplicateProviderBadge,
+  isMultiVendorPanel,
+} from '../../lib/providers'
 import { Lang, createTranslator } from '../../i18n'
 import { PageKey, SettingsSection, InfraSection } from '../../components/Layout'
 import { FluentBadge, EmptyState } from '../../components/FluentUI'
@@ -141,10 +146,15 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
             const high = trafficCollected && !unlimited && pct >= 85
             const mid = trafficCollected && !unlimited && !high && pct >= 60
             const badge = getSourceBadge(v)
+            const showSourceBadge = Boolean(
+              badge.label && !isDuplicateProviderBadge(v.name, badge.label),
+            )
             const isSharedPack = String(v?.subscription_id || '').startsWith('cloud:')
             const formattedVendor = formatVendor(v?.vendor, lang)
             const distinctVendor =
-              formattedVendor && formattedVendor.toLowerCase() !== badge.label.toLowerCase()
+              formattedVendor &&
+              !isDuplicateProviderBadge(formattedVendor, badge.label) &&
+              !isDuplicateProviderBadge(v.name, formattedVendor)
                 ? formattedVendor
                 : ''
             const subText = isSharedPack
@@ -183,9 +193,11 @@ export const UsageSnapshotCard: React.FC<UsageSnapshotCardProps> = ({
                       </div>
                     )}
                   </div>
-                  <FluentBadge color={badge.color} appearance="tint" className="shrink-0 !text-[10px]">
-                    {badge.label}
-                  </FluentBadge>
+                  {showSourceBadge && (
+                    <FluentBadge color={badge.color} appearance="tint" className="shrink-0 !text-[10px]">
+                      {badge.label}
+                    </FluentBadge>
+                  )}
                 </div>
 
                 <div className="pt-2 border-t border-[var(--border)]/70 space-y-1.5 mt-auto">

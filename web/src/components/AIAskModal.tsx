@@ -35,6 +35,7 @@ import {
   CartesianGrid,
 } from 'recharts'
 import { api, apiStream, fmtMoney, isAbortError } from '../lib/api'
+import { formatVendor, isDuplicateProviderBadge } from '../lib/providers'
 import { Lang, createTranslator, type I18nKey } from '../i18n'
 import { Modal } from './Modal'
 import { FluentBadge, FluentInfoBar, type ToastFn } from './FluentUI'
@@ -1167,7 +1168,10 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                           : '—'}
                       </td>
                       <td className="px-2 py-1 text-[var(--text-secondary)] min-w-[90px]">
-                        {pc.note || pc.vendor || ''}
+                        {pc.note ||
+                          (pc.vendor && !isDuplicateProviderBadge(pc.name, pc.vendor)
+                            ? formatVendor(pc.vendor, lang)
+                            : '')}
                       </td>
                     </tr>
                   ))}
@@ -1941,11 +1945,21 @@ export const AIAskModal: React.FC<AIAskModalProps> = ({
                         <span className={`font-medium truncate ${item.kind === 'command' ? 'w-[4.5rem] font-mono text-[var(--accent)] shrink-0' : 'text-[var(--text)]'}`}>
                           {item.label}
                         </span>
-                        {item.detail && (
-                          <span className="text-[11px] text-[var(--text-muted)] truncate flex-1">
-                            {item.detail}
-                          </span>
-                        )}
+                        {(() => {
+                          if (!item.detail) return null
+                          const displayDetail =
+                            item.kind === 'subscription' || item.kind === 'domain'
+                              ? formatVendor(item.detail, lang)
+                              : item.detail
+                          if (!displayDetail || isDuplicateProviderBadge(item.label, displayDetail)) {
+                            return null
+                          }
+                          return (
+                            <span className="text-[11px] text-[var(--text-muted)] truncate flex-1">
+                              {displayDetail}
+                            </span>
+                          )
+                        })()}
                         {kindLabel && (
                           <FluentBadge appearance="outline" color="neutral" className="!text-[9.5px] shrink-0 ml-auto">
                             {kindLabel}
